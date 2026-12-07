@@ -238,6 +238,29 @@ pnpm build
 - CI 固定使用 `registry.npmjs.org`；本地 `npm publish` 若沿用了国内镜像（`registry.npmmirror.com` 只读），需要显式加 `--registry=https://registry.npmjs.org`。
 - 以后可以切换到 npm **Trusted Publishing**（OIDC）并删除 `NPM_TOKEN`；首次发布仍需 token。
 
+## 在 DSH 中发现（插件索引）
+
+DSH 没有中心化的插件商店；**发现**标签读取的是用户自己添加的索引。本仓库通过 GitHub Pages 发布了一份格式 1 的索引：
+
+```text
+https://solomonfang.github.io/helios-dsh/index.json
+```
+
+使用步骤：
+
+1. 打开 **插件 → 实验性插件 → 自定义插件索引** 并启用。
+2. 进入 **发现 → 添加索引源**，粘贴上面的 URL。
+3. 搜索 `Helios`，确认版本与来源后安装。
+
+索引由 [scripts/market-index.mjs](scripts/market-index.mjs) 从 `package.json` 与 `locale/*.json` 生成，[scripts/market-check.mjs](scripts/market-check.mjs) 用 DSH 官方格式校验器验证；[.github/workflows/market.yml](.github/workflows/market.yml) 在 `main` 推送或 release 成功后部署到 Pages，并且只在 `package.json` 的版本已发布到 npm 时才部署，避免索引指向不存在的版本。
+
+维护者首次启用需要在仓库 **Settings → Pages → Source** 选择 **GitHub Actions**。本地预览：
+
+```bash
+pnpm market:index   # 生成 market/index.json 与 market/icons/
+pnpm market:check   # 生成到 .tmp/ 并用官方校验器验证
+```
+
 ## 推荐冒烟路径
 
 1. **构建设置页**：进入“设置 → Helios开发链”，确认能看到自动派工、流程节点和提示词编辑。

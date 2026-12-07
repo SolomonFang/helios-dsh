@@ -1,0 +1,72 @@
+name: market
+
+# Publishes the DSH plugin-market index for this bundle to GitHub Pages.
+# Runs on main pushes and after a successful release (the release workflow's
+# GITHUB_TOKEN push does not trigger a push event, so workflow_run covers it).
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  index:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Generate and validate the index
+        run: |
+          node scripts/market-index.mjs
+          node scripts/market-check.mjs
+
+      - name: Check the version is on npm
+        id: published
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if npm view "helios-dsh@$version" version >/dev/null 2>&1; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::helios-dsh@$version is not on npm yet; skipping the Pages deployment"
+          fi
+
+      - uses: actions/configure-pages@v5
+        if: steps.published.outputs.value == 'true'
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.published.outputs.value == 'true'
+        with:
+          path: market
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+        if: steps.published.outputs.value == 'true'

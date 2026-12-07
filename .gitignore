@@ -15,3 +15,7 @@ dist/
 
 # Editor-local tooling; keep shared settings opt-in.
 .vscode/
+
+# Generated plugin-market index (published to GitHub Pages).
+market/index.json
+market/icons/
