@@ -20,6 +20,16 @@ describe('host bundle', () => {
     }
   })
 
+  it('never bundles the Host session module', () => {
+    // `appendPluginRecord` reaches Session's private `#appendRecord`; a bundled
+    // copy cannot serve a Session created by the Host's class copy.
+    for (const file of hostBundles()) {
+      // `commitPluginRecord` only exists inside a bundled dsh-session; the
+      // runtime require of the Host copy is intentional and stays external.
+      expect(readFileSync(file, 'utf8').includes('commitPluginRecord'), `${file} bundles dsh-session`).toBe(false)
+    }
+  })
+
   it('only imports Node builtins and declared runtime dependencies', () => {
     const allowed = new Set(['zod', 'js-yaml'])
     for (const file of hostBundles()) {

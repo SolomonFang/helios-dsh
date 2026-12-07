@@ -6,6 +6,7 @@ import { commandWithRunId } from '../format.js'
 import { actionLabel, formatDateTime, formatDuration, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import type { CardKey } from './locales/card.js'
 import { Icon } from './icons.js'
+import { RUN_RECORD } from '../records.js'
 import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 
@@ -15,7 +16,6 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   }
 }
 
-const RUN_RECORD = 'plugin:helios/run'
 
 export const runNodeDefinition: ConversationNodeDefinition<RunSnapshot> = {
   kind: 'helios-run',

@@ -433,7 +433,7 @@ Slash Command 不再是主要入口，但可用于调试和自动化：
 - 不同 Profile 共用 `$DSH_HOME/helios.sqlite`，因此同一时刻运行多个 DSH 进程是安全的；跨进程的控制仍应回到原会话执行。
 - 只有最新快照参与恢复，历史中的早期 `running` 快照不会重复生成恢复事件。
 - 对未安装插件的旧 Harness，这些记录可忽略，不会进入模型上下文。
-- 会话回放记录依赖 DSH 的 `appendPluginRecord`（官方标注为实验性 API，Session 格式迁移只做 best-effort 保留）。写入失败只影响刷新后的卡片回放，不影响运行本身；读取到无法解析的旧记录时会跳过并告警，不会阻断会话或运行中心；完整状态始终以 SQLite 为准。
+- 会话回放记录依赖 DSH 的 `appendPluginRecord`（官方标注为实验性 API，Session 格式迁移只做 best-effort 保留）。该函数在运行时从 DSH 安装目录解析 Host 自己的 `dsh-session` 模块：打包副本无法访问 Host Session 的私有方法，会把记录写丢（这正是 npm 包早期卡片不渲染的原因）。写入失败只影响刷新后的卡片回放，不影响运行本身；读取到无法解析的旧记录时会跳过并告警，不会阻断会话或运行中心；完整状态始终以 SQLite 为准。
 
 ### 早期开发快照说明
 

@@ -1,5 +1,4 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -7,12 +6,8 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
 import { attentionKindOf, type RunCenterItem } from './format.js'
-
-declare module '@deepseek-ai/dsh-session/types' {
-  interface PluginRecordMap {
-    'plugin:helios/run': RunSnapshot
-  }
-}
+import { hostAppendPluginRecord } from './host-session.js'
+import { runRecordOf } from './records.js'
 
 export interface RunQuery {
   status?: RunStatus
@@ -25,6 +20,10 @@ export interface RunQuery {
 const attentionCondition = `(status IN ('waiting_approval', 'paused', 'failed') OR (status = 'completed' AND delivery_state = 'pending'))`
 const maxLoadedSessions = 64
 const heartbeatIntervalMs = 30_000
+
+// Resolved once from the Host installation; undefined disables only the replayed card.
+const appendRecord = hostAppendPluginRecord()
+let recordWarningShown = false
 const staleHeartbeatMs = 120_000
 
 function defaultPidProbe(pid: number): boolean {
@@ -280,9 +279,8 @@ export class RunStore {
     }
     const imported = new Set<string>()
     for (const event of agent.session.snapshotEvents()) {
-      const record = pluginRecordOf(event)
-      if (record?.type !== 'plugin:helios/run') continue
-      const data = record.data as { version?: unknown; id?: unknown; updatedAt?: unknown }
+      const data = runRecordOf(event) as { version?: unknown; id?: unknown; updatedAt?: unknown } | undefined
+      if (!data || typeof data !== 'object') continue
       if (data?.version !== 1 || typeof data.id !== 'string' || typeof data.updatedAt !== 'string') continue
       const previous = stored.get(data.id)
       // Cheap freshness check first: a full schema parse of every historical
@@ -402,13 +400,23 @@ export class RunStore {
     run.updatedAt = new Date().toISOString()
     const snapshot = runSnapshotSchema.parse(JSON.parse(JSON.stringify(run)))
     this.upsert(snapshot)
-    try {
-      // `appendPluginRecord` is DSH's experimental plugin-record API. SQLite is
-      // the source of truth, so a session-format change may cost the replayed
-      // card but must never fail the run itself.
-      appendPluginRecord(agent.session, 'plugin:helios/run', snapshot)
-    } catch (error) {
-      console.warn('helios: could not append the session run record:', error)
+    if (!appendRecord) {
+      // Without the Host's own dsh-session copy the record cannot be written
+      // (the bundled copy fails on the Session's private brand). SQLite still
+      // holds the run; only the in-conversation card is unavailable.
+      if (!recordWarningShown) {
+        recordWarningShown = true
+        console.warn('helios: could not resolve the Host session module; the run card will not replay (runs remain available in the run center).')
+      }
+    } else {
+      try {
+        // `appendPluginRecord` is DSH's experimental plugin-record API. SQLite is
+        // the source of truth, so a session-format change may cost the replayed
+        // card but must never fail the run itself.
+        appendRecord(agent.session, 'plugin:helios/run', snapshot)
+      } catch (error) {
+        console.warn('helios: could not append the session run record:', error)
+      }
     }
     this.sessions.get(String(agent.session.id))?.set(run.id, run)
     this.touch(String(agent.session.id))
