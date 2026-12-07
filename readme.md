@@ -1,5 +1,9 @@
 # helios-dsh
 
+[![npm](https://img.shields.io/npm/v/helios-dsh)](https://www.npmjs.com/package/helios-dsh)
+[![ci](https://github.com/SolomonFang/helios-dsh/actions/workflows/ci.yml/badge.svg)](https://github.com/SolomonFang/helios-dsh/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/helios-dsh)](LICENSE)
+
 把 Helios 风格的“自定义 Agent + 团队流程控制”原生接入 DeepSeek Harness（DSH）。
 
 这不是 Helios 桌面端的移植版，也不需要另开一套工作台：用户继续在 DSH 主会话中提需求，主 Agent 自动识别交付任务并派工，阶段进度和人工审批直接显示在会话里。
@@ -131,7 +135,33 @@ Preset 是能力组合，不是完整安全沙箱。更严格的权限控制应�
 
 ## 安装
 
-当前推荐从 GitHub 源码安装（需要本地构建）：
+要求 `@deepseek-ai/dsh >=0.2.2-rc.3 <0.2.3`（已在 `0.2.2-rc.5` 验证）。
+
+### 从 npm 安装（推荐）
+
+```bash
+dsh plugin --profile web add helios-dsh
+```
+
+重启 Web 服务，并打开命令输出中带 token 的完整 URL：
+
+```bash
+dsh web --no-open --port 3081
+```
+
+也可以创建独立 Profile：
+
+```bash
+dsh --profile helios --from-default-profile web --dump-config >/dev/null
+dsh plugin --profile helios add helios-dsh
+dsh --profile helios --no-open --port 3081
+```
+
+Profile 已包含 Web 应用，因此启动时不要再追加 `web` 参数。
+
+发布包已包含 `dist` 构建产物和 Host 运行时依赖，安装时不需要本地 `pnpm install` / `pnpm build`。
+
+### 从源码安装（开发）
 
 ```bash
 git clone https://github.com/SolomonFang/helios-dsh.git
@@ -141,40 +171,16 @@ pnpm build
 dsh plugin --profile web add "$PWD"
 ```
 
-重新启动 Web 服务：
+源码目录安装会链接当前 checkout，改动后需要重新 `pnpm build` 并刷新页面。
 
-```bash
-dsh web --no-open --port 3081
-```
-
-打开命令输出的完整 `3081` URL（包含 token），不要继续使用旧端口页面。
-
-也可以创建独立 Profile：
-
-```bash
-dsh --profile helios --from-default-profile web --dump-config >/dev/null
-dsh plugin --profile helios add "$PWD"
-dsh --profile helios --no-open --port 3081
-```
-
-Profile 已包含 Web 应用，因此启动时不要再追加 `web` 参数。
-
-### 打包安装（已验证）
-
-Host 侧运行时依赖已打进 `dist/index.mjs`，因此常用安装方式不再需要额外解析 `@deepseek-ai/*`：
+### 离线或内网打包安装
 
 ```bash
 pnpm pack
 dsh plugin --profile web add ./helios-dsh-0.1.0.tgz
 ```
 
-安装后在**干净 Profile** 中可直接启动并加载卡片、运行中心与设置页。发布到 npm 后，同一条命令可以换成包名：
-
-```bash
-dsh plugin --profile web add helios-dsh
-```
-
-维护者注意：如果把这些 import 重新改成外置 peer 依赖，打包安装会在加载时报 `ERR_MODULE_NOT_FOUND`；`test/host-bundle.test.ts` 会阻止这种回归。
+Host 侧运行时依赖已打进 `dist/index.mjs`，三种安装方式都不需要额外解析 `@deepseek-ai/*`。维护者注意：如果把这些 import 改回外置 peer 依赖，打包安装会在加载时报 `ERR_MODULE_NOT_FOUND`；`test/host-bundle.test.ts` 会阻止这种回归。
 
 ### 第三方 LiteLLM / OpenAI 兼容网关
 
@@ -212,18 +218,18 @@ pnpm build
 
 ## 发布到 npm
 
-发布由 GitHub Actions 完成，不需要本地 `npm login`。
+当前已发布 `0.1.0`（`https://www.npmjs.com/package/helios-dsh`）。发布由 GitHub Actions 完成，不需要本地 `npm login`。
 
 1. 在仓库 **Settings → Secrets and variables → Actions** 新建 `NPM_TOKEN`，使用 npm Automation token（只勾选 publish 权限即可）。
 2. 修改 `package.json` 的 `version`，提交后打 tag 并推送：
 
    ```bash
-   git tag v0.1.0
+   git tag vX.Y.Z
    git push origin main --tags
    ```
 
 3. [.github/workflows/release.yml](.github/workflows/release.yml) 会依次执行：安装依赖 → `pnpm check` → 校验 tag 与 `package.json` 版本一致 → 拒绝已发布的版本 → `npm publish --provenance`。
-4. 想先演练不发布：在 Actions 里手动运行 **release**，保持 `dry_run = true`，执行 `npm publish --dry-run` 并输出文件清单。
+4. 想先演练不发布：在 Actions 里手动运行 **release**，保持 `dry_run = true`，执行 `npm publish --dry-run` 并输出文件清单；`dry_run = false` 会直接发布当前 `package.json` 版本，正式发版建议走 tag。
 
 发布成功后可直接安装：
 
@@ -233,6 +239,8 @@ dsh plugin --profile web add helios-dsh
 
 注意：
 
+- **先 bump 再打 tag**：workflow 拒绝覆盖已发布版本，给已发布的版本补 tag 会让该次 release 失败。若要为历史版本补 GitHub Release，请手动创建或先调整该检查。
+- npm 页面上的 readme 是发布时的快照；修改 readme 需要在下一个版本发布后才会同步到 npm。
 - CI 固定使用 `registry.npmjs.org`；本地 `npm publish` 若沿用了国内镜像（`registry.npmmirror.com` 只读），需要显式加 `--registry=https://registry.npmjs.org`。
 - 以后可以切换到 npm **Trusted Publishing**（OIDC）并删除 `NPM_TOKEN`；首次发布仍需 token。
 - `--provenance` 依赖公开仓库与 `id-token: write`，二者都已配置。
