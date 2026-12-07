@@ -159,25 +159,22 @@ dsh --profile helios --no-open --port 3081
 
 Profile 已包含 Web 应用，因此启动时不要再追加 `web` 参数。
 
-### 暂不支持直接用包安装
+### 打包安装（已验证）
 
-Host 侧运行时依赖 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-typert-protocol` 和 `@deepseek-ai/schemastery`，它们声明为 `peerDependencies`。DSH Profile 的 `pnpm-workspace.yaml` 使用 `autoInstallPeers: false`，因此 `dsh plugin add github:SolomonFang/helios-dsh`、`pnpm pack` 后的 tarball 以及 npm 安装都会在加载时报：
-
-```text
-ERR_MODULE_NOT_FOUND: Cannot find package '@deepseek-ai/schemastery'
-```
-
-在这些运行时依赖能以不破坏 Host 单例身份的方式随包解析之前，请使用上面的源码目录（link）安装方式。这是当前已知限制，不是使用方式问题。
-
-## 开发与测试
+Host 侧运行时依赖已打进 `dist/index.mjs`，因此常用安装方式不再需要额外解析 `@deepseek-ai/*`：
 
 ```bash
-pnpm test        # vitest：流程校验、多仓聚合、配置合并、仓库发现、Worktree 应用/回滚、恢复策略、界面文案与交付摘要本地化、客户端产物与挂载契约
-pnpm typecheck
-pnpm build
+pnpm pack
+dsh plugin --profile web add ./helios-dsh-0.1.0.tgz
 ```
 
-`test/client-bundle.test.ts` 会检查 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）。把任何 Host 包外置到客户端产物都会让页面加载失败且不报可见错误。
+安装后在**干净 Profile** 中可直接启动并加载卡片、运行中心与设置页。发布到 npm 后，同一条命令可以换成包名：
+
+```bash
+dsh plugin --profile web add helios-dsh
+```
+
+维护者注意：如果把这些 import 重新改成外置 peer 依赖，打包安装会在加载时报 `ERR_MODULE_NOT_FOUND`；`test/host-bundle.test.ts` 会阻止这种回归。
 
 ### 第三方 LiteLLM / OpenAI 兼容网关
 
@@ -202,6 +199,16 @@ AsyncCompletions.create() got an unexpected keyword argument 'dsh_session_log'
 然后重启 DSH。修改只影响下一次模型请求，不会修复已经产生的历史错误。
 
 CLI 的 `web` 与桌面端的 `desktop` 是独立 Profile。若错误来自桌面端，应修改 `desktop/cordis.patch.yml`，完全退出并重新打开应用。
+
+## 开发与测试
+
+```bash
+pnpm test        # vitest：流程校验、多仓聚合、配置合并、仓库发现、Worktree 应用/回滚、恢复策略、界面文案与交付摘要本地化、Host/客户端产物契约
+pnpm typecheck
+pnpm build
+```
+
+两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
 
 ## 推荐冒烟路径
 

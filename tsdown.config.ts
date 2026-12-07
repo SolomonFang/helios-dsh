@@ -8,6 +8,12 @@ export default defineConfig([
     platform: 'node',
     target: 'node22',
     outDir: 'dist',
+    deps: {
+      // DSH packages are bundled: a Profile does not install the plugin's peers,
+      // so leaving them external makes every packed install fail at import time.
+      neverBundle: ['zod', 'js-yaml'],
+      alwaysBundle: [/^@deepseek-ai\//],
+    },
     sourcemap: true,
     clean: true,
   },
