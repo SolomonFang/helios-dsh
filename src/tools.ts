@@ -1,0 +1,93 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { publicRun } from './format.js'
+import { isRootAgent, type HeliosService } from './runner.js'
+import { captureWorkspaceDiff } from './revision.js'
+
+const objectOutput = {
+  schema: { type: 'json' },
+  render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
+} as const
+
+function json(value: unknown): JsonValue {
+  return JSON.parse(JSON.stringify(value)) as JsonValue
+}
+
+function requireAgent(exec: { agent?: Agent }): Agent {
+  if (!exec.agent) throw new Error('Helios tools require an active agent.')
+  return exec.agent
+}
+
+export function registerTools(ctx: Context, service: HeliosService): void {
+  ctx.tools.register(defineTool({
+    name: 'helios_git_diff',
+    description: 'Read Git HEAD, status and a bounded textual diff without modifying the repository or following untracked symbolic links. Check complete and warnings; an incomplete diff must not be treated as a complete review.',
+    parameters: {},
+    output: objectOutput,
+    async execute(_args, exec) {
+      return json(await captureWorkspaceDiff(requireAgent(exec).session.header.cwd ?? process.cwd()))
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'helios_start',
+    description: 'Start a configurable multi-agent software delivery workflow. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
+    parameters: {
+      task: { type: 'string', required: true, description: 'Complete user task and relevant context' },
+      workflow: { type: 'string', description: 'Workflow id; defaults to default' },
+      mode: { type: 'string', enum: ['fast', 'standard', 'strict'], description: 'Default workflow delivery mode: fast skips design and review; standard follows current configuration; strict enables all built-in stages and adds a review approval gate.' },
+    },
+    output: objectOutput,
+    async execute(args, exec) {
+      return publicRun(await service.start(requireAgent(exec), args.task, args.workflow, args.mode))
+    },
+  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+
+  ctx.tools.register(defineTool({
+    name: 'helios_status',
+    description: 'Read the current Helios workflow status, stage, summary and error. Approval, rejection, pause, resume and cancellation are human-only slash commands.',
+    parameters: {
+      run_id: { type: 'string', description: 'Optional run id; defaults to the latest run in this session' },
+    },
+    output: objectOutput,
+    async execute(args, exec) {
+      return publicRun(await service.get(requireAgent(exec), args.run_id))
+    },
+  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+
+  ctx.tools.register(defineTool({
+    name: 'helios_list',
+    description: 'List effective Helios agents, workflows, or runs in the current session.',
+    parameters: {
+      kind: { type: 'string', enum: ['agents', 'workflows', 'runs'], required: true },
+    },
+    output: objectOutput,
+    async execute(args, exec) {
+      const agent = requireAgent(exec)
+      if (args.kind === 'runs') {
+        return { runs: (await service.listRuns(agent)).map(publicRun) }
+      }
+      const config = service.config(agent)
+      return json(args.kind === 'agents' ? { agents: config.agents, sources: config.sources } : { workflows: config.workflows, sources: config.sources })
+    },
+  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+
+  ctx.tools.register(defineTool({
+    name: 'helios_artifact',
+    description: 'Read a structured Markdown artifact produced by an Helios workflow stage.',
+    parameters: {
+      stage: { type: 'string', description: 'Stage id; defaults to the current stage' },
+      run_id: { type: 'string', description: 'Optional run id; defaults to the latest run' },
+    },
+    output: objectOutput,
+    async execute(args, exec) {
+      const run = await service.get(requireAgent(exec), args.run_id)
+      const stage = args.stage ?? run.currentStage
+      const output = run.stages[stage]?.history.findLast((execution) => execution.output)?.output
+      if (!output) throw new Error(`No artifact for stage ${stage}.`)
+      return json({ runId: run.id, stage, ...output })
+    },
+  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+}

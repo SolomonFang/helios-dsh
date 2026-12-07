@@ -1,0 +1,414 @@
+# helios-dsh
+
+把 Helios 风格的“自定义 Agent + 团队流程控制”原生接入 DeepSeek Harness（DSH）。
+
+这不是 Helios 桌面端的移植版，也不需要另开一套工作台：用户继续在 DSH 主会话中提需求，主 Agent 自动识别交付任务并派工，阶段进度和人工审批直接显示在会话里。
+
+当前兼容范围：`@deepseek-ai/dsh >=0.2.2-rc.3 <0.2.3`。Host 侧在 `0.2.2-rc.3` 完成开发基线检查，并在 `0.2.2-rc.5` 验证工具、命令、5 个 Agent 预设和 SQLite 持久化；Client 侧（会话卡片、运行中心、设置页）在 `0.2.2-rc.5` Web 页面中确认已挂载，客户端产物只依赖浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）。
+
+## 使用体验
+
+### 主会话自动派工
+
+输入完整的软件交付任务即可，不需要输入 `/helios`：
+
+> 为当前项目增加用户登录功能，并完成需求分析、技术设计、开发、评审和测试。
+
+主 Agent 会判断任务是否适合团队流程：
+
+- 完整功能交付、跨模块改造、需要多阶段验证的任务：自动启动 Helios。
+- 普通问答、代码解释、小修改、单条命令：仍由主 Agent 直接处理。
+- 可以在设置中关闭自动派工。
+- 主 Agent 会按任务范围和风险选择快速、标准或严格模式；用户显式指定的模式优先，无法判断时使用设置中的默认模式。
+
+任务识别由主 Agent 完成；一旦启动，后续阶段迁移、返工、暂停和审批都由插件代码控制，不依赖模型自觉遵守流程提示词。
+
+### 会话内运行卡片
+
+运行过程中，会话会显示 **Helios开发链**卡片：
+
+- 当前运行状态、工作流 ID、模型和总耗时。
+- 运行前检查：运行入口、实际执行链、仓库扫描结果、Git 基线和风险提醒；目标仓库确定后展示逐仓执行目录与隔离状态。
+- 阶段步进条、每个阶段的执行次数及跳过状态。
+- 可切换查看各阶段、各次执行的摘要、结构化 findings、验证证据、验收标准和完整 Markdown 产物；每条验收标准关联代码、评审和测试证据。
+- 人工门禁的当前 outcome、相关代码版本和一致性检查说明；批准和驳回均可附加意见，意见会进入持久化决策记录并传递给后续阶段。
+- 完成后生成最终交付摘要，汇总阶段结果、findings、代码版本、人工决策和启动风险，可复制或通过命令查看。
+- 模型或工具错误及所在阶段；失败后可增加一次当前阶段尝试并重试。
+- 批准、驳回、暂停、继续、重试和取消操作；隔离运行完成后可确认应用或丢弃更改，取消不会自动删除 Worktree。
+- 页面保持打开时，可授权浏览器通知，在页面切到后台后接收等待确认、补充、完成或失败提醒。
+- 桌面端使用阶段步进条；移动端使用完整阶段选择器，操作区吸底展示，已完成运行不再显示空操作栏。
+
+卡片由持久记录回放生成，刷新页面或恢复会话后仍能显示，不依赖浏览器内存中的临时状态。启动时若工作区已有未提交修改，卡片会提示评审和测试可能包含任务之外的改动。
+
+### 独立设置页
+
+打开 **设置 → Helios开发链**：
+
+- **自动派工**：控制主 Agent 是否自动启动团队流程。
+- **默认交付模式**：设置自动派工和未指定模式的手动运行默认使用快速、标准或严格模式。
+- **Worktree 隔离**：控制干净 Git 仓库是否默认在独立 Worktree 中开发和验证。
+- **全局任务并发**：允许同一会话创建多个独立任务，超出上限的运行按创建时间排队，默认同时执行 2 个。
+- **仓库发现**：配置允许自动扫描 Git 仓库的本机目录。
+- **流程编排**：需求、设计、开发、评审和测试节点均可选择“跟随 YAML / 启用 / 跳过”；关闭设计、开发、评审或测试时会显示对应的门禁影响。
+- **Agent 提示词**：追加每个内置 Agent 的工作指令、团队约定和质量要求，并一次性保存全部修改。
+
+设置通过 DSH `configForms` 保存到当前 Profile。“跟随 YAML”会清除当前 Profile 的节点覆盖，不再把默认启用状态强行写入 YAML 配置；显式启用或跳过对所有工作流的同名阶段生效。正在运行的流程使用启动时冻结的配置快照，后续修改只影响新运行。
+
+### 跨仓库交付与 Worktree 隔离
+
+在 **设置 → Helios开发链 → 仓库发现** 中填写授权扫描目录，每行一个，支持绝对路径和 `~/`。也可以在全局或项目 YAML 中配置：
+
+```yaml
+repositoryRoots:
+  - ~/code
+  - /absolute/path/to/projects
+```
+
+启动运行时，插件会扫描当前工作区和授权目录中的 Git 仓库，不需要用户通过命令逐项指定项目。需求 Agent 会根据原始任务自行筛选候选仓库、读取必要代码，在需求产物中说明选择依据，并通过 `repositoryPaths` 返回绝对路径；无法判断或扫描不完整时必须请求补充信息。
+
+当前工作区是运行入口和 `.helios.yml` 项目配置的来源，不限制候选仓库范围。因此，只要授权目录覆盖了相关项目，选择其中任一相关项目作为工作区即可；选择无配置的其他目录时，流程配置可能不同。
+
+发现最多向下扫描 5 层、访问 20000 个目录并返回 200 个仓库，不进入 `node_modules`、常见构建产物和隐藏目录，不跟随目录符号链接。扫描警告会保存在运行快照中。
+
+需求确定目标仓库后，设计和评审按仓库并行执行（最多同时 4 个），开发和测试按仓库串行执行；每次阶段尝试保存各仓库独立的产物、findings、检查证据和版本指纹。最终验收会逐仓检查评审与测试版本是否仍然新鲜。
+
+干净 Git 仓库默认创建 detached Worktree，不修改原仓库，也不自动提交、推送或合并。流程完成后状态为“等待应用”：
+
+- **应用到原仓库**：先检查所有原仓库仍与启动基线一致，并确认各 Worktree 的 HEAD 未产生新提交（apply 只覆盖未提交改动，Worktree 内的提交会阻止应用并给出明确错误，避免交付内容静默丢失），再执行补丁预检并逐仓应用；任何仓库变化都会在写入前阻止整个操作，应用中途失败会逆序撤销本次已应用内容，撤销不完整时会显式列出未回滚的仓库和文件。成功后清理 Worktree。
+- **丢弃隔离更改**：显式删除本次 Worktree 及未应用更改，原仓库保持不变。
+- 原仓库已有未提交修改时，不自动 stash、复制或覆盖用户改动，而是回退到原工作区执行并显示风险提醒。非 Git 目录同样回退，但没有版本一致性保证。
+- 取消或重启不会自动删除 Worktree，便于恢复；关闭 Worktree 隔离时，所有写入直接发生在原工作区。
+
+## 交付模式
+
+三种模式仅调整内置 `default` 流程，自定义流程始终保留 YAML 中的完整编排：
+
+- **快速 `fast`**：需求 → 开发 → 测试 → 人工验收，跳过设计与评审，适合边界清晰、低风险、局部修改。
+- **标准 `standard`**：跟随当前 YAML 和 Profile 节点设置，默认在设计和测试通过后人工确认。
+- **严格 `strict`**：强制启用需求、设计、开发、评审和测试，在设计、评审和测试后分别人工确认，适合权限、安全、数据完整性和大范围回归风险任务。
+
+每次运行会冻结所选模式及调整后的流程快照。快速和严格模式不能用于自定义流程；自定义流程无需指定模式。
+
+## 默认流程
+
+```text
+需求分析 → 技术设计 → [人工批准] → 代码开发 → 代码评审 → 测试验证 → [人工验收]
+                              ↑              ↑             │
+                              │              │ 要求修改     │ 失败
+                              │              └──────────────┤
+                              └──────────── 人工驳回 ────────┘
+```
+
+具体规则：
+
+- `needs_clarification` 暂停流程；用户必须补充信息后重新执行当前阶段，上一轮产物和本次回答会一起提供给 Agent。
+- 评审要求修改、测试失败都会直接回到开发阶段；默认只有测试通过才进入最终人工验收。
+- 达到阶段 `maxVisits` 后运行失败，避免无限返工。可在卡片或 `/helios retry` 中明确增加一次当前阶段尝试，不重复前序阶段；模型或工具异常后的“重试并继续”也会自动为当前阶段补充一次尝试上限。
+- 开发阶段负责实现和补测试；测试阶段默认负责执行验证。
+- 评审和测试必须针对当前代码版本，否则不能通过最终验收；版本指纹曾经存在但当前无法计算（例如 Worktree 被删除）时，也会先触发重新验证，而不是静默放行。
+- 多仓库运行时，验收标准按全局语义聚合：任一仓库标记 `unmet` 则整体 `unmet`，否则任一仓库 `met` 即整体 `met`，证据跨仓库合并并标注来源；无需改动的仓库可以用 `pending` 说明依据，不会拖垮其他仓库已完成的验收。证据完整性在聚合后统一校验。聚合结果超出长度或条数上限时会记录截断警告。
+- 评审返回 `approved` 时不得包含 `critical` 或 `high` 级别 findings，否则本次执行失败并等待重试。
+- 测试返回 `passed` 时，`checks` 至少需要一项 `passed` 检查且不能包含 `failed` 检查；仅写“测试通过”而没有证据不能进入最终验收。
+- 需求 Agent 用 `AC-001` 等稳定 ID 输出 `acceptanceCriteria`，后续阶段沿用。评审批准要求每条标准为 `met` 且具备 `code` 和 `review` 证据；测试通过要求每条标准为 `met` 且具备 `code` 和 `test` 证据。
+- 非 Git 工作区无法计算版本指纹时，不执行这项版本一致性检查。
+- 关闭节点时使用该节点的 `skipTo` 跳转，不启动对应 Agent。
+
+## 权限与安全边界
+
+- 只有根会话可以启动或查询 Helios 工作流，子 Agent 不能嵌套派工。
+- 同一 Session 可以创建多个独立运行；全局并发数默认 2，超出后按创建时间进入 `queued`，槽位释放自动启动。等待审批和暂停不占用执行槽位。同一 Session 中任务文本完全相同的活跃运行（排队、执行、待审批、暂停）会被拒绝创建，防止重复派工。
+- 卡片与运行中心的控制命令都携带 `runId`，多任务下不会误操作 Session 最新运行。
+- 模型侧只有启动、状态、配置和产物查询工具，没有审批或重试工具。
+- 批准、驳回、暂停、恢复、取消、应用和丢弃只能通过人类 UI 或 Slash Command 执行。
+- 需求、设计和评审 Preset 不提供文件写入工具或 Shell。
+- 评审通过只读的 `helios_git_diff` 检查实际差异，包括未跟踪的新文件内容；`complete` 和 `warnings` 会标明截断或遗漏，且不会跟随未跟踪符号链接读取工作区外内容。
+- 开发 Preset 提供文件写入和 Shell。
+- 测试 Preset 提供 Shell 和只读文件工具；Shell 命令仍受 DSH 沙箱与审批策略约束。
+- 需求阶段在运行入口分析候选仓库；后续阶段显式使用逐仓 `cwd`。干净 Git 仓库默认使用独立 Worktree，脏仓库和非 Git 目录按上述规则回退。
+- 只读设计和评审采用逐仓有界并行，写入开发和测试验证采用逐仓串行；不自动提交、推送或合并代码，暂停和取消不会自动应用或丢弃更改。
+
+Preset 是能力组合，不是完整安全沙箱。更严格的权限控制应继续由 DSH 的文件系统、Shell 沙箱和审批策略实现。
+
+## 安装
+
+构建与检查：
+
+```bash
+pnpm install
+pnpm check   # typecheck + build + test
+```
+
+安装到现有 Web Profile：
+
+```bash
+dsh plugin --profile web add "$PWD"
+```
+
+重新启动 Web 服务：
+
+```bash
+dsh web --no-open --port 3081
+```
+
+打开命令输出的完整 `3081` URL（包含 token），不要继续使用旧端口页面。
+
+也可以创建独立 Profile：
+
+```bash
+dsh --profile helios --from-default-profile web --dump-config >/dev/null
+dsh plugin --profile helios add "$PWD"
+dsh --profile helios --no-open --port 3081
+```
+
+Profile 已包含 Web 应用，因此启动时不要再追加 `web` 参数。
+
+### 当前只支持目录安装
+
+Host 侧运行时依赖 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-typert-protocol` 和 `@deepseek-ai/schemastery`，它们声明为 `peerDependencies`。DSH Profile 的 `pnpm-workspace.yaml` 使用 `autoInstallPeers: false`，因此 `pnpm pack` 后用 tarball 安装会在加载时报：
+
+```text
+ERR_MODULE_NOT_FOUND: Cannot find package '@deepseek-ai/schemastery'
+```
+
+在这些运行时依赖能以不破坏 Host 单例身份的方式随包解析之前，请使用上面的目录（link）安装方式；`pnpm pack` 产物目前仅用于检查文件清单，不建议直接安装。
+
+## 开发与测试
+
+```bash
+pnpm test        # vitest：流程校验、多仓聚合、配置合并、仓库发现、Worktree 应用/回滚、恢复策略、界面文案与交付摘要本地化、客户端产物与挂载契约
+pnpm typecheck
+pnpm build
+```
+
+`test/client-bundle.test.ts` 会检查 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）。把任何 Host 包外置到客户端产物都会让页面加载失败且不报可见错误。
+
+### 第三方 LiteLLM / OpenAI 兼容网关
+
+如果出现：
+
+```text
+AsyncCompletions.create() got an unexpected keyword argument 'dsh_session_log'
+```
+
+说明网关不接受 DSH 给官方 DeepSeek API 添加的扩展字段。编辑实际使用的 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`，增加或覆盖：
+
+```yaml
+- id: session-log-deepseek
+  name: '@deepseek-ai/dsh-session-log-deepseek'
+  config:
+    enabled: false
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+  disabled: true
+```
+
+然后重启 DSH。修改只影响下一次模型请求，不会修复已经产生的历史错误。
+
+CLI 的 `web` 与桌面端的 `desktop` 是独立 Profile。若错误来自桌面端，应修改 `desktop/cordis.patch.yml`，完全退出并重新打开应用。
+
+## 推荐冒烟路径
+
+1. **构建设置页**：进入“设置 → Helios开发链”，确认能看到自动派工、流程节点和提示词编辑。
+2. **设置持久化**：修改需求提示词并保存，将“代码评审”设为“跳过”，刷新页面确认仍然有效；再恢复“跟随 YAML”，确认不会覆盖 YAML 中的节点设置。
+3. **普通会话不派工**：新建会话，问“这个项目是做什么的？”，不应出现 Helios 运行卡片。
+4. **完整任务自动派工**：在允许修改的测试工作区输入“新增一个 add(a, b) 函数，完成需求分析、技术设计、实现、评审和测试”。
+5. **人工批准**：需求与设计完成后，在卡片中查看产物并点击“批准并继续”。
+6. **节点跳过**：后续流程应显示评审节点已跳过，不启动评审 Agent。
+7. **最终验收**：测试通过后再次批准，卡片变为“已完成”；若测试失败，应直接回到开发，而不是出现“批准失败结果”。
+8. **运行控制**：另跑一次任务，验证暂停、继续和取消；让阶段达到 `maxVisits` 后，验证“重试当前阶段”只增加一次尝试。
+9. **关闭自动派工**：在设置中关闭自动派工，再发同样的任务，主 Agent 不应自动启动团队。
+
+如果模型请求失败，卡片应显示失败阶段和原因。模型错误不代表流程通过。
+
+## Agent 自定义配置
+
+UI 负责五个内置 Agent 的提示词和节点开关。更完整的配置可以复制 `helios.example.yml`：
+
+- 项目级：`<project>/.helios.yml`
+- 全局级：`$DSH_HOME/helios.yml`
+
+Agent 和流程的项目配置覆盖全局配置，`repositoryRoots` 则累加全局与项目目录，内置配置作为默认值。也可以在插件 `configPath` 中指定唯一配置文件。
+
+```yaml
+agents:
+  requirements:
+    instructions: 输出范围、非目标、验收标准和风险。
+  development:
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: high
+    instructions: 遵循现有项目结构，不提交、不推送。
+  review:
+    preset: helios-review
+    instructions: 重点关注并发、权限和回归风险。
+  security-review:
+    description: 安全专项评审
+    preset: helios-review
+    instructions: 检查认证、授权、注入和敏感信息泄漏。
+```
+
+字段说明：
+
+| 字段 | 含义 |
+|---|---|
+| `description` | Agent 职责，也用于运行提示词 |
+| `instructions` | 用户追加的工作指令 |
+| `preset` | 已注册的 DSH Agent Preset，决定提示词、工具和技能 |
+| `backend` | `spawn` 全新上下文；`fork` 继承父 Agent 已完成历史 |
+| `provider` + `model` | 可选模型路由，必须成对配置；省略则继承 |
+| `reasoningEffort` | 可选推理强度，由模型适配器解释 |
+| `maxTokens` | 单次模型请求的输出 token 上限 |
+| `timeoutMs` | 单次阶段执行超时，默认 600000 |
+
+内置 Preset：
+
+- `helios-requirements`
+- `helios-design`
+- `helios-development`
+- `helios-review`
+- `helios-testing`
+
+## 自定义流程
+
+默认流程可以只覆盖需要修改的字段：
+
+```yaml
+workflows:
+  default:
+    stages:
+      design:
+        approval: true
+        rejectTo: design
+      development:
+        maxVisits: 5
+      review:
+        enabled: false
+        skipTo: testing
+      testing:
+        approval: true
+        approvalOn: [passed]
+        rejectTo: development
+        finalCheck: true
+        freshStages: [review]
+```
+
+新流程需要完整声明每个阶段的 `outcomes` 和 `on`：
+
+```yaml
+workflows:
+  secure-delivery:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed, needs_clarification]
+        on:
+          completed: development
+          needs_clarification: "@pause"
+      development:
+        agent: development
+        outcomes: [completed, needs_clarification]
+        on:
+          completed: security
+          needs_clarification: "@pause"
+      security:
+        agent: security-review
+        outcomes: [approved, changes_requested]
+        on:
+          approved: testing
+          changes_requested: development
+      testing:
+        agent: testing
+        approval: true
+        approvalOn: [passed]
+        rejectTo: development
+        finalCheck: true
+        freshStages: [security]
+        outcomes: [passed, failed]
+        on:
+          passed: "@complete"
+          failed: development
+```
+
+流转目标可以是另一个阶段，或：
+
+- `@complete`：完成运行。
+- `@pause`：暂停等待人工处理。
+- `@fail`：失败终止。
+
+其他阶段字段：
+
+- `enabled: false`：跳过阶段，此时必须配置 `skipTo`。
+- `approval: true`：阶段产物出来后先等待人工批准，此时必须配置 `rejectTo`。
+- `approvalOn`：只对列出的 outcome 等待人工批准，其他 outcome 直接按 `on` 流转；省略则全部 outcome 都需要批准。默认测试阶段使用 `[passed]`。
+- `finalCheck` + `freshStages`：验收前检查当前代码版本是否仍与指定阶段的评审/测试版本一致。
+- `maxVisits`：单阶段最大执行次数，防止无限返工。
+
+配置加载时会校验未知 Agent、未知目标、缺失流转、重复 outcome、不可达阶段和禁用阶段跳转环；Profile 节点覆盖合并后会再次校验。单个流程最多 50 个阶段，每阶段最多 20 种 outcome。
+
+## 跨会话运行中心
+
+在会话视图中打开 **运行中心**，可以查看当前 DSH Profile 下所有会话的 Helios 运行：
+
+- 按状态、工作区、仓库和交付模式筛选；“待我处理”集中展示审批、需求补充、异常重试和待应用交付。
+- 快捷批准、重试、应用、丢弃，或查看完整运行详情；详情复用会话内卡片，保留逐仓证据、人工决策和最终摘要。
+- “回原会话”通过 DSH Session Controller 打开原 Session；跨会话控制仍发送到原 Session，并显式携带 `runId`，不会误操作该 Session 的最新运行。
+- 顶部入口显示待处理数量，页面保持打开时每 5 秒刷新；授权浏览器通知后，后台状态变化会提醒。
+- 全局列表最多返回最近更新的 500 条记录，筛选在 SQLite 中执行。
+
+## 高级命令（兜底）
+
+Slash Command 不再是主要入口，但可用于调试和自动化：
+
+| 命令 | 作用 |
+|---|---|
+| `/helios run <task>` | 按默认模式启动默认流程 |
+| `/helios run --mode fast\|standard\|strict <task>` | 按指定交付模式启动默认流程 |
+| `/helios run --workflow <id> <task>` | 启动指定自定义流程 |
+| `/helios status [runId]` | 查看运行状态 |
+| `/helios runs` | 列出当前 Session 的运行 |
+| `/helios runs --all [--attention] [--status <status>] [--workspace <path>] [--repository <path>] [--mode <mode>] [--json]` | 查询跨会话运行 |
+| `/helios attention` | 查看全部待人工处理运行及数量 |
+| `/helios inspect <runId> [--json]` | 查看任意持久化运行的详情 |
+| `/helios approve [--run <runId>] [feedback]` | 批准当前或指定人工门禁，可附加记录并传递给后续阶段的意见 |
+| `/helios reject <feedback>` | 驳回并进入配置的返工阶段 |
+| `/helios pause` | 暂停并中断当前子 Agent |
+| `/helios resume [feedback]` | 恢复暂停的运行 |
+| `/helios retry [feedback]` | 重试失败阶段，并增加一次该阶段尝试上限 |
+| `/helios cancel` | 取消运行，保留当前代码与 Worktree |
+| `/helios apply` | 基线预检通过后，将隔离更改应用到原仓库 |
+| `/helios discard` | 丢弃隔离更改并删除对应 Worktree |
+| `/helios agents` | 查看生效的 Agent 配置 |
+| `/helios workflows` | 查看生效的流程 |
+| `/helios artifact [stage]` | 查看阶段产物 |
+| `/helios summary [runId]` | 查看已完成运行的最终交付摘要 |
+
+`approve`、`reject`、`resume`、`retry`、`pause`、`cancel`、`apply` 和 `discard` 均支持 `--run <runId>`，用于运行中心或明确控制非最新运行。
+
+模型侧工具：`helios_start`、`helios_status`、`helios_list`、`helios_artifact`、`helios_git_diff`。
+
+## 界面语言
+
+卡片、运行中心和设置页的文案走 DSH 客户端 locale 服务，随「设置 → 通用 → 语言」切换；内置英文与简体中文字典，其他语言回退到英文。状态、阶段、模式和动作标签由同一套共享文案模块生成，卡片与运行中心不会各写一套措辞。日期时间使用当前 DSH 语言的 `Intl` 格式，不再写死中文格式。
+
+## 持久化与恢复
+
+- 运行状态采用双写：SQLite 保存跨会话索引和完整快照，DSH 官方 `appendPluginRecord` 继续写入 `plugin:helios/run`，用于原会话卡片回放与兼容。
+- SQLite 使用 Node 内置 `node:sqlite`，默认位于 `$DSH_HOME/helios.sqlite`，启用 WAL、外键和 5 秒 busy timeout；`runs` 保存索引字段与 JSON 快照，`run_repositories` 保存逐仓筛选索引。数据库和 Worktree 路径会从 Git 版本指纹中排除，避免保存状态触发重复验收。
+- 旧 Session 事件在对应会话首次加载时自动并入 SQLite，不要求一次性扫描或迁移所有历史文件；未打开过的旧会话不会提前出现在全局列表。
+- 记录包含交付模式、工作流与 Agent 快照、目标仓库与 Worktree、逐仓执行、结构化产物、人工决策、子 Session ID、逐仓代码版本和错误；读写均经过运行时 schema 校验，损坏记录会给出明确错误。
+- 数据库中的运行带进程归属与心跳。DSH 重启后，只把**归属进程已消失或心跳过期**（2 分钟）的 `running` 运行转为 `paused`；另一个仍在运行的 DSH 进程持有的任务不会被误改。排队中的孤儿运行同样转为 `paused`，避免在不提示的情况下自动产生模型调用，检查后用 UI 或 `/helios resume` 明确恢复。
+- 不同 Profile 共用 `$DSH_HOME/helios.sqlite`，因此同一时刻运行多个 DSH 进程是安全的；跨进程的控制仍应回到原会话执行。
+- 只有最新快照参与恢复，历史中的早期 `running` 快照不会重复生成恢复事件。
+- 对未安装插件的旧 Harness，这些记录可忽略，不会进入模型上下文。
+- 会话回放记录依赖 DSH 的 `appendPluginRecord`（官方标注为实验性 API，Session 格式迁移只做 best-effort 保留）。写入失败只影响刷新后的卡片回放，不影响运行本身；读取到无法解析的旧记录时会跳过并告警，不会阻断会话或运行中心；完整状态始终以 SQLite 为准。
+
+### 早期开发快照说明
+
+早期开发版本曾使用普通 `helios/run` SessionEvent。新版 DSH 会把这种历史记录视为未知事件并拒绝加载对应会话。当前实现已改为 `plugin:helios/run`，不会自动改写旧日志；遇到这种旧开发会话时请新建会话。
+
+## 后续规划
+
+1. 自定义 Agent 和完整流程的可视化编辑器。
+2. 更多执行后端和外部 Agent。
+3. 任务来源、聊天平台和通知等 Helios 桌面端能力。

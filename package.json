@@ -1,0 +1,122 @@
+{
+  "name": "helios-dsh",
+  "version": "0.1.0",
+  "description": "Configurable multi-agent software delivery workflows for DeepSeek Harness",
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./client": {
+      "types": "./src/client/public.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./remote": {
+      "types": "./dist/remote.d.mts",
+      "default": "./dist/remote.mjs"
+    },
+    "./typert": {
+      "types": "./dist/typert.d.mts",
+      "default": "./dist/typert.mjs"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "helios.example.yml",
+    "src/client/public.d.ts",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "engines": {
+    "node": ">=22.13.0",
+    "dsh": ">=0.2.2-rc.3 <0.2.3"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm typecheck && pnpm build && pnpm test",
+    "prepare": "pnpm build"
+  },
+  "dependencies": {
+    "js-yaml": "^4.3.2",
+    "zod": "4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-api-remotes": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-chat": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-conversation": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-commands": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-subagent": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/dsh-util-values": ">=0.2.2-rc.3 <0.2.3",
+    "@deepseek-ai/schemastery": "~3.19.0",
+    "react": "^18.2.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-api-remotes": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-client-locale": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-client-ui-chat": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-commands": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-subagent": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-util-values": "0.2.2-rc.3",
+    "@deepseek-ai/schemastery": "~3.19.0",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^24.10.1",
+    "@types/react": "^18.3.12",
+    "react": "^18.2.0",
+    "tsdown": "^0.22.2",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@10.33.1",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "multi-agent",
+    "workflow"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
+  }
+}

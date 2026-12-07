@@ -1,0 +1,416 @@
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
+import { attentionKindOf, type RunCenterItem } from './format.js'
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface PluginRecordMap {
+    'plugin:helios/run': RunSnapshot
+  }
+}
+
+export interface RunQuery {
+  status?: RunStatus
+  workspace?: string
+  repository?: string
+  mode?: DeliveryMode
+  attention?: boolean
+}
+
+const attentionCondition = `(status IN ('waiting_approval', 'paused', 'failed') OR (status = 'completed' AND delivery_state = 'pending'))`
+const maxLoadedSessions = 64
+const heartbeatIntervalMs = 30_000
+const staleHeartbeatMs = 120_000
+
+function defaultPidProbe(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/**
+ * Decide whether the process that owned a stored run is still running.
+ * Owners are written as `<pid>-<suffix>` by {@link RunStore}; a stale heartbeat
+ * also counts as dead so a reused pid cannot keep a crashed run alive forever.
+ */
+export function ownerIsAlive(
+  owner: string | null | undefined,
+  heartbeatAt: string | null | undefined,
+  now = Date.now(),
+  probe: (pid: number) => boolean = defaultPidProbe,
+): boolean {
+  if (!owner) return false
+  const pid = Number.parseInt(owner, 10)
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  const heartbeat = heartbeatAt ? Date.parse(heartbeatAt) : Number.NaN
+  if (Number.isFinite(heartbeat) && now - heartbeat > staleHeartbeatMs) return false
+  return probe(pid)
+}
+
+interface RunCenterRow {
+  id: string
+  session_id: string
+  task: string
+  status: string
+  current_stage: string
+  workflow_id: string
+  mode: string
+  workspace: string
+  delivery_state: string | null
+  created_at: string
+  updated_at: string
+  error: string | null
+  summary: string | null
+  attention_kind: string | null
+  repository_paths: string | null
+}
+
+export class RunStore {
+  private readonly sessions = new Map<string, Map<string, RunSnapshot>>()
+  private readonly ownerId = `${process.pid}-${randomUUID().slice(0, 8)}`
+  private database: DatabaseSync | undefined
+  private recovered = false
+  private heartbeat: NodeJS.Timeout | undefined
+
+  constructor(private readonly databasePath = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.sqlite')) {}
+
+  private ensureOpen(): DatabaseSync {
+    if (this.database) return this.database
+    mkdirSync(dirname(this.databasePath), { recursive: true })
+    const database = new DatabaseSync(this.databasePath)
+    database.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        task TEXT NOT NULL,
+        status TEXT NOT NULL,
+        current_stage TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        delivery_state TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        snapshot TEXT NOT NULL,
+        error TEXT,
+        summary TEXT,
+        attention_kind TEXT,
+        owner TEXT,
+        heartbeat_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS runs_session_idx ON runs(session_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS runs_status_idx ON runs(status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS runs_workspace_idx ON runs(workspace, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS runs_attention_idx ON runs(delivery_state, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS run_repositories (
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        source_path TEXT NOT NULL,
+        PRIMARY KEY (run_id, source_path)
+      );
+      CREATE INDEX IF NOT EXISTS run_repositories_path_idx ON run_repositories(source_path, run_id);
+    `)
+    const columns = new Set((database.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map(column => column.name))
+    for (const column of ['error', 'summary', 'attention_kind', 'owner', 'heartbeat_at']) {
+      if (!columns.has(column)) database.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`)
+    }
+    this.database = database
+    this.recoverGlobal()
+    this.startHeartbeat()
+    return database
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeat) return
+    this.heartbeat = setInterval(() => this.touchOwned(), heartbeatIntervalMs)
+    this.heartbeat.unref()
+  }
+
+  private touchOwned(): void {
+    try {
+      this.database
+        ?.prepare(`UPDATE runs SET heartbeat_at = ? WHERE owner = ? AND status IN ('running', 'queued')`)
+        .run(new Date().toISOString(), this.ownerId)
+    } catch {
+      // A locked or closed database only delays the next heartbeat.
+    }
+  }
+
+  close(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat)
+    this.heartbeat = undefined
+    this.database?.close()
+    this.database = undefined
+  }
+
+  private parse(value: unknown): RunSnapshot {
+    return runSnapshotSchema.parse(value)
+  }
+
+  private fromRow(row: unknown): RunSnapshot {
+    const value = row as { snapshot: string }
+    return this.parse(JSON.parse(value.snapshot))
+  }
+
+  private interruptRun(run: RunSnapshot): void {
+    const wasQueued = run.status === 'queued'
+    run.status = 'paused'
+    run.error = wasQueued
+      ? 'DSH restarted while this run was queued; resume it to start.'
+      : 'DSH restarted while this run was active; resume when ready.'
+    run.updatedAt = new Date().toISOString()
+    const execution = run.stages[run.currentStage]?.history.at(-1)
+    if (execution?.status === 'running') {
+      execution.status = 'failed'
+      execution.error = 'Interrupted by DSH restart.'
+      execution.endedAt = run.updatedAt
+    }
+  }
+
+  private ownerIsRunning(owner: string | null | undefined, heartbeatAt: string | null | undefined): boolean {
+    if (owner === this.ownerId) return true
+    return ownerIsAlive(owner, heartbeatAt)
+  }
+
+  private recoverGlobal(): void {
+    if (this.recovered || !this.database) return
+    this.recovered = true
+    const rows = this.database
+      .prepare(`SELECT snapshot, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued')`)
+      .all() as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>
+    for (const row of rows) {
+      // Another live DSH process owns this run: never touch it from here.
+      if (this.ownerIsRunning(row.owner, row.heartbeat_at)) continue
+      const run = this.fromRow(row)
+      this.interruptRun(run)
+      this.upsert(run)
+    }
+  }
+
+  private upsert(run: RunSnapshot): void {
+    const database = this.ensureOpen()
+    const currentOutput = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
+    database.exec('BEGIN IMMEDIATE')
+    const heartbeatAt = new Date().toISOString()
+    try {
+      database.prepare(`
+        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          session_id = excluded.session_id,
+          task = excluded.task,
+          status = excluded.status,
+          current_stage = excluded.current_stage,
+          workflow_id = excluded.workflow_id,
+          mode = excluded.mode,
+          workspace = excluded.workspace,
+          delivery_state = excluded.delivery_state,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          snapshot = excluded.snapshot,
+          error = excluded.error,
+          summary = excluded.summary,
+          attention_kind = excluded.attention_kind,
+          owner = excluded.owner,
+          heartbeat_at = excluded.heartbeat_at
+      `).run(
+        run.id,
+        run.sessionId,
+        run.task,
+        run.status,
+        run.currentStage,
+        run.workflowId,
+        run.mode,
+        run.preflight?.workspace ?? '',
+        run.deliveryState ?? null,
+        run.createdAt,
+        run.updatedAt,
+        JSON.stringify(run),
+        run.error ?? null,
+        currentOutput?.summary ?? null,
+        attentionKindOf(run) ?? null,
+        this.ownerId,
+        heartbeatAt,
+      )
+      database.prepare('DELETE FROM run_repositories WHERE run_id = ?').run(run.id)
+      const insertRepository = database.prepare('INSERT INTO run_repositories (run_id, source_path) VALUES (?, ?)')
+      for (const target of run.repositoryTargets) insertRepository.run(run.id, target.sourcePath)
+      database.exec('COMMIT')
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private touch(sessionId: string): void {
+    const runs = this.sessions.get(sessionId)
+    if (!runs) return
+    this.sessions.delete(sessionId)
+    this.sessions.set(sessionId, runs)
+  }
+
+  async ensureLoaded(agent: Agent): Promise<void> {
+    const sessionId = String(agent.session.id)
+    if (this.sessions.has(sessionId)) {
+      this.touch(sessionId)
+      return
+    }
+    const database = this.ensureOpen()
+    const runs = new Map<string, RunSnapshot>()
+    interface StoredRun {
+      updatedAt: string
+      owner: string | null
+      heartbeatAt: string | null
+    }
+    const stored = new Map<string, StoredRun>()
+    for (const row of database.prepare('SELECT snapshot, owner, heartbeat_at FROM runs WHERE session_id = ?').all(sessionId) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>) {
+      const run = this.parse(JSON.parse(row.snapshot))
+      runs.set(run.id, run)
+      stored.set(run.id, { updatedAt: run.updatedAt, owner: row.owner, heartbeatAt: row.heartbeat_at })
+    }
+    const imported = new Set<string>()
+    for (const event of agent.session.snapshotEvents()) {
+      const record = pluginRecordOf(event)
+      if (record?.type !== 'plugin:helios/run') continue
+      const data = record.data as { version?: unknown; id?: unknown; updatedAt?: unknown }
+      if (data?.version !== 1 || typeof data.id !== 'string' || typeof data.updatedAt !== 'string') continue
+      const previous = stored.get(data.id)
+      // Cheap freshness check first: a full schema parse of every historical
+      // record dominates session open on long-lived sessions.
+      if (previous && Date.parse(data.updatedAt) <= Date.parse(previous.updatedAt)) continue
+      const parsed = runSnapshotSchema.safeParse(data)
+      if (!parsed.success) {
+        // Session records are a best-effort replay source: a record written by
+        // another plugin version must never block the session or the SQLite copy.
+        const issue = parsed.error.issues[0]
+        console.warn(`helios: ignored an invalid run record at ${issue?.path.join('.') || 'root'}: ${issue?.message ?? 'unknown error'}`)
+        continue
+      }
+      runs.set(parsed.data.id, parsed.data)
+      stored.set(parsed.data.id, { updatedAt: parsed.data.updatedAt, owner: null, heartbeatAt: null })
+      imported.add(parsed.data.id)
+    }
+    this.sessions.set(sessionId, runs)
+    while (this.sessions.size > maxLoadedSessions) {
+      const oldest = this.sessions.keys().next().value
+      if (oldest === undefined || oldest === sessionId) break
+      this.sessions.delete(oldest)
+    }
+    for (const [id, run] of runs) {
+      if (imported.has(id)) this.upsert(run)
+      if (run.status !== 'running' && run.status !== 'queued') continue
+      const record = stored.get(id)
+      // Never touch a run that a live process still owns, including this one:
+      // reloading an evicted session must not pause its own active work.
+      if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
+      this.interruptRun(run)
+      this.save(agent, run)
+    }
+  }
+
+  get(sessionId: string, runId: string): RunSnapshot | undefined {
+    this.touch(sessionId)
+    return this.sessions.get(sessionId)?.get(runId)
+  }
+
+  latest(sessionId: string): RunSnapshot | undefined {
+    return this.list(sessionId)[0]
+  }
+
+  list(sessionId: string): RunSnapshot[] {
+    this.touch(sessionId)
+    return [...(this.sessions.get(sessionId)?.values() ?? [])]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  }
+
+  private whereClause(query: RunQuery): { where: string; parameters: string[] } {
+    const conditions: string[] = []
+    const parameters: string[] = []
+    if (query.status) {
+      conditions.push('runs.status = ?')
+      parameters.push(query.status)
+    }
+    if (query.workspace) {
+      conditions.push('runs.workspace = ?')
+      parameters.push(query.workspace)
+    }
+    if (query.repository) {
+      conditions.push('EXISTS (SELECT 1 FROM run_repositories WHERE run_repositories.run_id = runs.id AND run_repositories.source_path = ?)')
+      parameters.push(query.repository)
+    }
+    if (query.mode) {
+      conditions.push('runs.mode = ?')
+      parameters.push(query.mode)
+    }
+    if (query.attention) conditions.push(attentionCondition)
+    return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', parameters }
+  }
+
+  listAll(query: RunQuery = {}): RunSnapshot[] {
+    const { where, parameters } = this.whereClause(query)
+    return this.ensureOpen().prepare(`SELECT runs.snapshot FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500`).all(...parameters).map(row => this.fromRow(row))
+  }
+
+  listAllItems(query: RunQuery = {}): RunCenterItem[] {
+    const { where, parameters } = this.whereClause(query)
+    const rows = this.ensureOpen().prepare(`
+      SELECT runs.id, runs.session_id, runs.task, runs.status, runs.current_stage, runs.workflow_id, runs.mode,
+        runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.error, runs.summary, runs.attention_kind,
+        (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths
+      FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500
+    `).all(...parameters) as unknown as RunCenterRow[]
+    return rows.map(row => ({
+      id: row.id,
+      sessionId: row.session_id,
+      task: row.task,
+      status: row.status as RunStatus,
+      currentStage: row.current_stage,
+      workflowId: row.workflow_id,
+      mode: row.mode as DeliveryMode,
+      workspace: row.workspace,
+      repositories: row.repository_paths ? row.repository_paths.split('\x1f') : [],
+      deliveryState: (row.delivery_state ?? undefined) as RunCenterItem['deliveryState'],
+      attentionKind: (row.attention_kind ?? undefined) as RunCenterItem['attentionKind'],
+      summary: row.summary ?? undefined,
+      error: row.error ?? undefined,
+      updatedAt: row.updated_at,
+      createdAt: row.created_at,
+    }))
+  }
+
+  getGlobal(runId: string): RunSnapshot | undefined {
+    const row = this.ensureOpen().prepare('SELECT snapshot FROM runs WHERE id = ?').get(runId)
+    return row ? this.fromRow(row) : undefined
+  }
+
+  attentionCount(): number {
+    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition}`).get() as { count: number }
+    return row.count
+  }
+
+  save(agent: Agent, run: RunSnapshot): void {
+    run.updatedAt = new Date().toISOString()
+    const snapshot = runSnapshotSchema.parse(JSON.parse(JSON.stringify(run)))
+    this.upsert(snapshot)
+    try {
+      // `appendPluginRecord` is DSH's experimental plugin-record API. SQLite is
+      // the source of truth, so a session-format change may cost the replayed
+      // card but must never fail the run itself.
+      appendPluginRecord(agent.session, 'plugin:helios/run', snapshot)
+    } catch (error) {
+      console.warn('helios: could not append the session run record:', error)
+    }
+    this.sessions.get(String(agent.session.id))?.set(run.id, run)
+    this.touch(String(agent.session.id))
+  }
+}

@@ -1,0 +1,54 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { ReactElement } from 'react'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
+
+/** Translate function injected by the DSH locale-aware slot renderer. */
+type Translate = (key: string, params?: Record<string, unknown>) => string
+
+export declare const inject: string[]
+
+/** Client entry: registers dictionaries, mounts the Remote contribution and every Helios slot. */
+export declare function apply(ctx: Context): void
+
+/** Conversation card rendered for `plugin:helios/run` records. */
+export declare function HeliosRunCard(props: ChatNodeViewProps & {
+  execute: (sessionId: string, command: string) => Promise<void>
+  t: Translate
+}): ReactElement | null
+
+/** Card body without the chat-node wrapper; the run center reuses it for its dialog. */
+export declare function HeliosRunCardContent(props: {
+  run: unknown
+  execute: (sessionId: string, command: string) => Promise<void>
+  t: Translate
+}): ReactElement | null
+
+export declare const runNodeDefinition: ConversationNodeDefinition<unknown>
+
+/** Attention count shared by the run-center header and view. */
+export declare class RunCenterStore {
+  getSnapshot(): number
+  setCount(count: number): void
+  subscribe(listener: () => void): () => void
+}
+
+export declare function RunCenterHeader(props: {
+  sessionId: string
+  driver: unknown
+  store: RunCenterStore
+  t: Translate
+  onOpen: () => void
+}): ReactElement | null
+
+export declare function RunCenterView(props: {
+  sessionId: string
+  driver: unknown
+  store: RunCenterStore
+  t: Translate
+}): ReactElement | null
+
+export declare function HeliosSettings(props: {
+  form: unknown
+  t: Translate
+}): ReactElement | null

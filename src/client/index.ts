@@ -1,0 +1,122 @@
+import { createElement } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import { runSnapshotSchema, type RunSnapshot } from '../domain.js'
+import heliosRemoteContribution from '../remote.js'
+import { setActiveLocale, type HeliosTranslate } from './copy.js'
+import { dictionaries, HELIOS_LOCALE } from './locales/index.js'
+import { HeliosRunCard, runNodeDefinition, type RunCommandExecutor } from './run-card.js'
+import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
+import { ensureThemedControlStyles } from './theme.js'
+import { RunCenterHeader, RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
+
+export { HeliosRunCard, runNodeDefinition } from './run-card.js'
+export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
+
+interface HeliosRemote {
+  listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
+  inspectRun(agentId: SessionId, runId: string): Promise<RemoteResult<RunSnapshot>>
+  attentionCount(agentId: SessionId): Promise<RemoteResult<number>>
+}
+
+export const inject = ['slots', 'uiConversation', 'remote', 'remote.commands', 'configForms', 'locale']
+
+function unwrap<T>(result: RemoteResult<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+  return result.value
+}
+
+export function apply(ctx: Context): void {
+  ctx.effect(() => ctx.locale.register(HELIOS_LOCALE, dictionaries), 'helios: dictionaries')
+  const t: HeliosTranslate = ctx.locale.bind(HELIOS_LOCALE)
+  setActiveLocale(ctx.locale.getSnapshot().active)
+  ctx.effect(() => ctx.locale.subscribe(() => setActiveLocale(ctx.locale.getSnapshot().active)), 'helios: locale tracking')
+  // A rejected Remote contribution must not take the run card and settings down
+  // with it: the card replays session records and works without the Remote API.
+  ctx.effect(() => {
+    try {
+      const mounted = ctx.remote.$mount(heliosRemoteContribution)
+      if (mounted && typeof (mounted as Promise<unknown>).catch === 'function') {
+        void (mounted as Promise<unknown>).catch(error => console.error('Helios remote mount failed:', error))
+      }
+      return mounted
+    } catch (error) {
+      console.error('Helios remote mount failed:', error)
+      return () => {}
+    }
+  }, 'helios: remote API')
+  try {
+    ensureThemedControlStyles()
+  } catch {
+    // 样式注入失败不应阻断运行卡片注册
+  }
+  ctx.uiConversation.events.register(runNodeDefinition)
+  const executeText = async (sessionId: string, command: string): Promise<string> => {
+    const result = await ctx.remote.commands.execute(sessionId as SessionId, command, [])
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+    if (!result.value) throw new Error('Helios command was not accepted.')
+    if (result.value.result.kind === 'error') throw new Error(result.value.result.text)
+    return result.value.result.text
+  }
+  const execute: RunCommandExecutor = async (sessionId, command) => {
+    await executeText(sessionId, command)
+  }
+  const runCenterStore = new RunCenterStore()
+  let heliosRemote: HeliosRemote | undefined
+  ctx.inject(['remote.helios'], scope => {
+    heliosRemote = (scope.remote as unknown as { helios: HeliosRemote }).helios
+  })
+  let openSession: RunCenterDriver['openSession']
+  const runCenterDriver: RunCenterDriver = {
+    execute: executeText,
+    query: async (sessionId, query) => {
+      if (!heliosRemote) throw new Error('Helios remote API is not available in the current DSH host.')
+      const remote = heliosRemote
+      const [runs, attentionCount] = await Promise.all([
+        remote.listAllRunItems(sessionId as SessionId, query),
+        remote.attentionCount(sessionId as SessionId),
+      ])
+      return { runs: unwrap(runs), attentionCount: unwrap(attentionCount) }
+    },
+    inspect: async (sessionId, runId) => {
+      if (!heliosRemote) throw new Error('Helios remote API is not available in the current DSH host.')
+      const remote = heliosRemote
+      return runSnapshotSchema.parse(unwrap(await remote.inspectRun(sessionId as SessionId, runId)))
+    },
+    openSession: sessionId => openSession?.(sessionId),
+  }
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: 'helios-run',
+    locale: HELIOS_LOCALE,
+  }, props => createElement(HeliosRunCard, { ...props, execute })))
+  ctx.slots.inject('conversation.view', () => ctx.slots.register({
+    name: 'conversation.view',
+    id: 'helios-runs',
+    locale: HELIOS_LOCALE,
+    label: () => t('nav.runCenter'),
+  }, props => createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t })))
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'helios-run-center',
+    locale: HELIOS_LOCALE,
+  }, props => {
+    openSession = sessionId => props.open(sessionId as SessionId)
+    return createElement(RunCenterHeader, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t, onOpen: () => props.selectView('helios-runs') })
+  }))
+  ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'helios',
+    order: 50,
+    locale: HELIOS_LOCALE,
+    label: () => t('nav.settings'),
+  }, props => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t })))), 'helios: settings')
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.tmp/
+.test-dist/
+*.tgz
+*.log
+.DS_Store
+
+# Local smoke/verification profiles contain auth grants and cookies; never commit them.
+.dsh-smoke/
+.dsh-ued-smoke/
+.vibe-images/
+.ued-*.png
+.vibe-images/
+
+# Editor-local tooling; keep shared settings opt-in.
+.vscode/

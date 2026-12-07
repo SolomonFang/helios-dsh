@@ -1,0 +1,82 @@
+import type { Context, Volatile } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import { registerCommands } from './commands.js'
+import { HeliosService } from './runner.js'
+import { registerTools } from './tools.js'
+import type { DeliveryMode } from './domain.js'
+
+export const name = 'helios'
+export const inject = ['commands', 'tools', 'subagents', 'sessionPersistence', 'systemPrompt']
+
+export const AGENT_IDS = ['requirements', 'design', 'development', 'review', 'testing'] as const
+export type BuiltinAgentId = typeof AGENT_IDS[number]
+
+export interface Config {
+  configPath: string
+  repositoryRoots: Volatile<string>
+  autoDispatch: Volatile<boolean | null>
+  defaultMode: Volatile<DeliveryMode>
+  worktreeIsolation: Volatile<boolean>
+  maxConcurrentRuns: Volatile<number>
+  requirementsPrompt: Volatile<string>
+  designPrompt: Volatile<string>
+  developmentPrompt: Volatile<string>
+  reviewPrompt: Volatile<string>
+  testingPrompt: Volatile<string>
+  requirementsEnabled: Volatile<boolean | undefined>
+  designEnabled: Volatile<boolean | undefined>
+  developmentEnabled: Volatile<boolean | undefined>
+  reviewEnabled: Volatile<boolean | undefined>
+  testingEnabled: Volatile<boolean | undefined>
+}
+
+const stageOverride = () => z.boolean().volatile()
+
+export const Config = z.object({
+  configPath: z.string().default(''),
+  repositoryRoots: z.string().default('').volatile(),
+  autoDispatch: z.boolean().default(true).volatile(),
+  defaultMode: z.string().default('standard').volatile(),
+  worktreeIsolation: z.boolean().default(true).volatile(),
+  maxConcurrentRuns: z.number().default(2).volatile(),
+  requirementsPrompt: z.string().default('').volatile(),
+  designPrompt: z.string().default('').volatile(),
+  developmentPrompt: z.string().default('').volatile(),
+  reviewPrompt: z.string().default('').volatile(),
+  testingPrompt: z.string().default('').volatile(),
+  requirementsEnabled: stageOverride(),
+  designEnabled: stageOverride(),
+  developmentEnabled: stageOverride(),
+  reviewEnabled: stageOverride(),
+  testingEnabled: stageOverride(),
+})
+
+const AUTO_DISPATCH_GUIDANCE = `Helios multi-agent delivery is available. When the user asks for a substantial software delivery task that benefits from requirements analysis, technical design, implementation, review and testing, call helios_start once with the complete original task and relevant context. Do not require the user to type a slash command.
+
+Do not start Helios for ordinary Q&A, repository explanation, a small direct edit, a single command, or when the user explicitly asks you to handle the task directly. Use the default workflow unless the user explicitly requests another configured workflow; use helios_list with kind=workflows to discover valid ids and never invent one. For the default workflow, grade the task: fast is for well-defined, low-risk and localized delivery; standard is for normal feature delivery; strict is for high-risk changes involving security, permissions, data integrity or broad regressions. Honor an explicitly requested mode; otherwise omit mode when uncertain to use the configured default. Fast and strict modes do not apply to custom workflows. Before starting, use helios_status when a similar run may already exist and never start a duplicate task; independent tasks may run concurrently or enter the global queue. Once started, briefly tell the user which workflow and delivery mode are running and that the card will show progress and any required human approval. Do not approve, reject, pause, resume, retry or cancel on the user's behalf unless they explicitly request that exact control action.`
+
+export function apply(ctx: Context, config: Config): void {
+  const service = new HeliosService(ctx, {
+    ...(config.configPath ? { configPath: config.configPath } : {}),
+    repositoryRoots: () => config.repositoryRoots.get().split(/\r?\n/).map(path => path.trim()).filter(Boolean),
+    promptFor: (id) => AGENT_IDS.includes(id as BuiltinAgentId) ? config[`${id as BuiltinAgentId}Prompt`].get() : '',
+    enabledFor: (id) => AGENT_IDS.includes(id as BuiltinAgentId) ? config[`${id as BuiltinAgentId}Enabled`].get() : undefined,
+    defaultMode: () => config.defaultMode.get(),
+    isolationEnabled: () => config.worktreeIsolation.get(),
+    maxConcurrentRuns: () => config.maxConcurrentRuns.get(),
+  })
+  registerCommands(ctx, service)
+  registerTools(ctx, service)
+  ctx.systemPrompt.section({
+    name: 'helios:auto-dispatch',
+    order: 650,
+    text: () => config.autoDispatch.get() ? AUTO_DISPATCH_GUIDANCE : '',
+  })
+}
+
+export { HeliosService } from './runner.js'
+export { loadResolvedConfig } from './config.js'
+export { buildDeliverySummary, commandWithRunId } from './format.js'
+export { discoverRepositories } from './repository.js'
+export type { DiscoveredRepository, RepositoryDiscovery } from './repository.js'
+export type { AgentDefinition, ResolvedConfig, RunSnapshot, WorkflowDefinition } from './domain.js'

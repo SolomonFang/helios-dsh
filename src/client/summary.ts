@@ -1,0 +1,140 @@
+/** Locale-aware delivery summary for the run card; the host command keeps its plain-text form. */
+import type { AcceptanceCriterion, RunSnapshot } from '../domain.js'
+import type { HeliosKey } from './locales/index.js'
+import { formatDateTime, formatDuration, stageLabel, type HeliosTranslate } from './copy.js'
+
+const OUTCOME_KEYS: Record<string, HeliosKey> = {
+  completed: 'card.outcome.completed',
+  needs_clarification: 'card.outcome.needsClarification',
+  approved: 'card.outcome.approved',
+  changes_requested: 'card.outcome.changesRequested',
+  passed: 'card.outcome.passed',
+  failed: 'card.outcome.failed',
+}
+
+const SEVERITY_KEYS: Record<string, HeliosKey> = {
+  critical: 'card.severity.critical',
+  high: 'card.severity.high',
+  medium: 'card.severity.medium',
+  low: 'card.severity.low',
+  info: 'card.severity.info',
+}
+
+const CHECK_KEYS: Record<string, HeliosKey> = {
+  passed: 'card.check.passed',
+  failed: 'card.check.failed',
+  warning: 'card.check.warning',
+  skipped: 'card.check.skipped',
+}
+
+const CRITERION_KEYS: Record<string, HeliosKey> = {
+  met: 'card.criterion.met',
+  unmet: 'card.criterion.unmet',
+  pending: 'card.criterion.pending',
+}
+
+const EVIDENCE_KEYS: Record<string, HeliosKey> = {
+  code: 'card.evidence.code',
+  review: 'card.evidence.review',
+  test: 'card.evidence.test',
+}
+
+const DELIVERY_KEYS: Record<string, HeliosKey> = {
+  pending: 'summary.delivery.pending',
+  applied: 'summary.delivery.applied',
+  discarded: 'summary.delivery.discarded',
+}
+
+function label(t: HeliosTranslate, keys: Record<string, HeliosKey>, value: string): string {
+  const key = keys[value]
+  return key ? t(key) : value
+}
+
+function evidenceText(t: HeliosTranslate, criterion: AcceptanceCriterion): string {
+  const parts = criterion.evidence.map(item =>
+    `${label(t, EVIDENCE_KEYS, item.kind)}${item.reference ? `:${item.reference}` : ''} ${item.detail}`)
+  return parts.join('; ')
+}
+
+/** Markdown summary whose labels follow the active locale; run data is never translated. */
+export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): string {
+  const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
+  const revision = Object.values(run.stages)
+    .flatMap(stage => stage.history)
+    .filter(execution => execution.revision)
+    .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]?.revision
+  const targets = run.repositoryTargets.length
+    ? run.repositoryTargets
+      .map(target => `${target.sourcePath} ${target.isolated ? t('summary.isolatedTarget') : t('summary.workspaceTarget')}`)
+      .join(', ')
+    : t('summary.mainWorkspace')
+  const lines: string[] = [
+    `# ${t('summary.title')}`,
+    '',
+    `- ${t('summary.task')}: ${run.task}`,
+    `- ${t('summary.workflow')}: ${run.workflowId}`,
+    `- ${t('summary.mode')}: ${t(`mode.${run.mode}` as HeliosKey)}`,
+    `- ${t('summary.completedAt')}: ${formatDateTime(t, run.updatedAt)}`,
+    `- ${t('summary.duration')}: ${formatDuration(t, durationSeconds)}`,
+    `- ${t('summary.revision')}: ${revision ?? t('summary.noRecord')}`,
+    `- ${t('summary.approvals')}: ${run.approvalHistory.length}`,
+    `- ${t('summary.deliveryState')}: ${run.deliveryState ? label(t, DELIVERY_KEYS, run.deliveryState) : t('summary.nonIsolated')}`,
+    `- ${t('summary.targets')}: ${targets}`,
+    '',
+    `## ${t('summary.stages')}`,
+  ]
+  for (const [stageId, definition] of Object.entries(run.workflow.stages)) {
+    const state = run.stages[stageId]
+    const execution = state?.history.findLast(item => item.output)
+    lines.push('', `### ${stageLabel(t, stageId)}`)
+    if (!definition.enabled) {
+      lines.push(`- ${t('summary.skipped')}`)
+      continue
+    }
+    lines.push(`- ${t('summary.executions', { count: state?.visits ?? 0 })}`)
+    if (!execution?.output) {
+      lines.push(`- ${t('summary.noArtifact')}`)
+      continue
+    }
+    const output = execution.output
+    lines.push(
+      `- ${t('summary.outcome')}: ${label(t, OUTCOME_KEYS, output.outcome)}`,
+      `- ${t('summary.stageSummary')}: ${output.summary}`,
+    )
+    if (execution.revision) lines.push(`- ${t('summary.codeVersion')}: ${execution.revision}`)
+    for (const repository of execution.repositoryExecutions) {
+      if (repository.revision) lines.push(`- ${t('summary.repositoryVersion')}: ${repository.sourcePath} ${repository.revision}`)
+    }
+    if (output.findings.length) {
+      lines.push(`- ${t('summary.findings')}:`, ...output.findings.map(finding =>
+        `  - ${label(t, SEVERITY_KEYS, finding.severity)} ${finding.message}${finding.file ? ` (${finding.file}${finding.line ? `:${finding.line}` : ''})` : ''}`))
+    }
+    if (output.checks.length) {
+      lines.push(`- ${t('summary.checks')}:`, ...output.checks.map(check =>
+        `  - ${check.name} [${label(t, CHECK_KEYS, check.status)}]${check.command ? ` · ${check.command}` : ''}`))
+    }
+    if (output.acceptanceCriteria.length) {
+      lines.push(`- ${t('summary.criteria')}:`, ...output.acceptanceCriteria.map(criterion => {
+        const evidence = evidenceText(t, criterion)
+        return `  - ${criterion.id} [${label(t, CRITERION_KEYS, criterion.status)}] ${criterion.text}${evidence ? `\n    ${t('summary.evidence')}: ${evidence}` : ''}`
+      }))
+    }
+  }
+  if (run.approvalHistory.length) {
+    lines.push('', `## ${t('summary.approvalDecisions')}`)
+    for (const decision of run.approvalHistory) {
+      lines.push(
+        '',
+        `### ${stageLabel(t, decision.stage)} · ${decision.action === 'approved' ? t('summary.approved') : t('summary.rejected')}`,
+        `- ${t('summary.time')}: ${formatDateTime(t, decision.decidedAt)}`,
+        `- ${t('summary.attempt')}: ${decision.attempt}`,
+        `- ${t('summary.destination')}: ${decision.outcome} → ${decision.target}`,
+        ...(decision.feedback ? [`- ${t('summary.feedback')}: ${decision.feedback}`] : []),
+      )
+    }
+  }
+  if (run.preflight?.warnings.length) {
+    lines.push('', `## ${t('summary.startupWarnings')}`, ...run.preflight.warnings.map(warning => `- ${warning}`))
+  }
+  return lines.join('\n')
+}

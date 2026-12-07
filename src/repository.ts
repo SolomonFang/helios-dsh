@@ -1,0 +1,150 @@
+import { execFile } from 'node:child_process'
+import { lstat, readdir, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+
+const execute = promisify(execFile)
+const maxDepth = 5
+const maxRepositories = 200
+const maxDirectories = 20000
+const skippedDirectories = new Set([
+  '.git', '.hg', '.svn', '.cache', '.next', '.nuxt', '.turbo', '.venv',
+  'node_modules', 'dist', 'build', 'out', 'target', 'coverage', 'vendor',
+])
+
+/** Canonicalize an agent-selected path so trailing slashes and symlinks match discovery results. */
+export async function normalizeRepositoryPath(path: string, cwd: string): Promise<string> {
+  const absolute = resolve(cwd, path)
+  try {
+    return await realpath(absolute)
+  } catch {
+    return absolute
+  }
+}
+
+/** Whether `path` is `root` itself or a directory inside it. */
+export function pathCovers(root: string, path: string): boolean {
+  const comparable = process.platform === 'win32' ? { root: root.toLowerCase(), path: path.toLowerCase() } : { root, path }
+  return comparable.path === comparable.root || comparable.path.startsWith(`${comparable.root}${sep}`)
+}
+
+export interface DiscoveredRepository {
+  name: string
+  path: string
+  primary: boolean
+}
+
+export interface RepositoryDiscovery {
+  roots: string[]
+  repositories: DiscoveredRepository[]
+  complete: boolean
+  warnings: string[]
+}
+
+async function repositoryRoot(cwd: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execute('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+    })
+    const path = stdout.trim()
+    return path ? realpath(path) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function expandRoot(root: string, cwd: string): string {
+  const expanded = root === '~' ? homedir() : root.startsWith('~/') ? resolve(homedir(), root.slice(2)) : root
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded)
+}
+
+async function hasGitMarker(path: string): Promise<boolean> {
+  try {
+    await lstat(resolve(path, '.git'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function discoverRepositories(cwd: string, configuredRoots: string[]): Promise<RepositoryDiscovery> {
+  const primary = await repositoryRoot(cwd)
+  const roots: string[] = []
+  const warnings: string[] = []
+  const repositories = new Map<string, DiscoveredRepository>()
+  let complete = true
+  let visited = 0
+  let stopped = false
+
+  for (const configuredRoot of [cwd, ...configuredRoots]) {
+    const expanded = expandRoot(configuredRoot.trim(), cwd)
+    if (!expanded || roots.includes(expanded)) continue
+    try {
+      const canonical = await realpath(expanded)
+      if (!roots.includes(canonical)) roots.push(canonical)
+    } catch {
+      complete = false
+      warnings.push(`无法访问授权目录：${expanded}`)
+    }
+  }
+
+  if (primary) repositories.set(primary, { name: basename(primary), path: primary, primary: true })
+
+  const queue = roots.map(path => ({ path, depth: 0 }))
+  const queued = new Set(roots)
+  for (let index = 0; index < queue.length && !stopped; index += 1) {
+    const item = queue[index]
+    if (!item) continue
+    visited += 1
+    if (visited > maxDirectories) {
+      complete = false
+      warnings.push(`扫描目录超过 ${maxDirectories} 个，结果可能不完整；请缩小授权目录范围。`)
+      break
+    }
+
+    if (await hasGitMarker(item.path)) {
+      const root = await repositoryRoot(item.path) ?? await realpath(item.path)
+      if (!repositories.has(root)) {
+        if (repositories.size >= maxRepositories) {
+          complete = false
+          warnings.push(`发现仓库超过 ${maxRepositories} 个，结果可能不完整；请缩小授权目录范围。`)
+          stopped = true
+          break
+        }
+        repositories.set(root, { name: basename(root), path: root, primary: root === primary })
+      }
+    }
+
+    if (item.depth >= maxDepth) continue
+    let entries
+    try {
+      entries = await readdir(item.path, { withFileTypes: true })
+    } catch {
+      complete = false
+      warnings.push(`无法读取目录：${item.path}`)
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || skippedDirectories.has(entry.name) || entry.name.startsWith('.')) continue
+      const path = resolve(item.path, entry.name)
+      if (queued.has(path)) continue
+      if (queued.size >= maxDirectories) {
+        complete = false
+        warnings.push(`扫描目录超过 ${maxDirectories} 个，结果可能不完整；请缩小授权目录范围。`)
+        stopped = true
+        break
+      }
+      queued.add(path)
+      queue.push({ path, depth: item.depth + 1 })
+    }
+  }
+
+  return {
+    roots,
+    repositories: [...repositories.values()].sort((left, right) => Number(right.primary) - Number(left.primary) || left.path.localeCompare(right.path)),
+    complete,
+    warnings: [...new Set(warnings)],
+  }
+}

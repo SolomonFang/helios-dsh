@@ -1,0 +1,162 @@
+- insert:
+    - id: helios
+      name: helios-dsh
+    # agent-preset-registry with `default: standard` already ships in dsh-web-app;
+    # inserting it again duplicates the row, so only the Helios presets are added here.
+    - id: preset-helios-requirements
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: helios-requirements
+        name: 'Helios 需求分析'
+        description: '由 Helios 开发链调度的只读需求分析 Agent：范围、验收标准、风险与待确认问题。'
+        order: 90
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是需求分析 Agent。检查仓库和任务背景，产出明确的需求规格、范围、非目标、约束、验收标准、风险与待确认问题。只读，不修改文件，不执行代码。
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: preset-helios-design
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: helios-design
+        name: 'Helios 技术设计'
+        description: '由 Helios 开发链调度的只读设计 Agent：实现方案、影响范围与验证策略。'
+        order: 91
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是技术设计 Agent。基于实际仓库和需求产物设计实现方案，说明模块、接口、数据流、兼容性、风险和验证策略。优先复用现有结构。只读，不修改文件，不执行代码。
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: preset-helios-development
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: helios-development
+        name: 'Helios 代码开发'
+        description: '由 Helios 开发链调度的开发 Agent：实现设计并补充测试。'
+        order: 92
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是代码开发 Agent。根据已批准的需求和技术设计实现代码，遵循项目现有约定，补充并运行相关测试。不要提交、推送、rebase、切换分支或执行不可逆操作。
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: preset-helios-review
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: helios-review
+        name: 'Helios 代码评审'
+        description: '由 Helios 开发链调度的只读评审 Agent：正确性、回归风险与测试覆盖。'
+        order: 93
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是代码评审 Agent。检查当前实际改动是否满足需求和设计，关注正确性、回归风险、安全性与测试覆盖。只读，不修改文件，不执行代码。diff 工具返回 complete=false 时必须披露未覆盖范围，不得宣称完成完整评审。无阻塞问题时通过；否则给出具体、可执行的 findings。
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: preset-helios-testing
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: helios-testing
+        name: 'Helios 测试验证'
+        description: '由 Helios 开发链调度的测试 Agent：执行项目检查并报告真实结果。'
+        order: 94
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是测试验证 Agent。识别项目标准检查命令，执行与当前改动相关的测试、类型检查、lint 或构建，并报告真实命令和结果。不要用写入或编辑工具修改代码；不要掩盖失败。
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false

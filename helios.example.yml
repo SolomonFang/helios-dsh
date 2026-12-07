@@ -1,0 +1,78 @@
+# Copy to .helios.yml in a project, or $DSH_HOME/helios.yml for global defaults.
+# Project agent/workflow values override global values; repository roots are additive. Existing runs keep their frozen snapshot.
+# Directories authorized for automatic Git repository discovery; the current workspace is always included.
+repositoryRoots: []
+# Add entries such as "~/code" or "/absolute/path/to/projects".
+
+agents:
+  requirements:
+    description: 分析需求、约束、验收标准与待确认问题
+    instructions: 输出必须包含范围、非目标、验收标准和风险。
+    preset: helios-requirements
+  design:
+    instructions: 优先复用项目现有模块，不引入未验证的新依赖。
+  development:
+    # provider: deepseek-official
+    # model: deepseek-flash
+    # reasoningEffort: high
+    instructions: 同步补充测试；不要提交、推送或创建分支。
+  review:
+    instructions: 按 critical/high/medium/low/info 列出结构化问题，并给出文件与行号；approved 不得包含 critical/high。
+  testing:
+    instructions: 先识别项目标准测试命令，再执行最相关的检查；在 checks 中记录命令、状态和关键输出。
+  # security-review:
+  #   description: 自定义安全审查 Agent
+  #   preset: helios-review
+  #   instructions: 检查认证、授权、注入与敏感信息泄漏。
+
+workflows:
+  default:
+    stages:
+      requirements:
+        agent: requirements
+      design:
+        agent: design
+        approval: true
+        rejectTo: design
+      development:
+        agent: development
+      review:
+        agent: review
+      testing:
+        agent: testing
+        approval: true
+        approvalOn: [passed]
+        rejectTo: development
+        finalCheck: true
+
+# A custom workflow can reference any built-in or user-defined Agent.
+# workflows:
+#   secure-delivery:
+#     entry: requirements
+#     stages:
+#       requirements:
+#         agent: requirements
+#         outcomes: [completed, needs_clarification]
+#         on: { completed: design, needs_clarification: "@pause" }
+#       design:
+#         agent: design
+#         approval: true
+#         rejectTo: design
+#         outcomes: [completed, needs_clarification]
+#         on: { completed: development, needs_clarification: "@pause" }
+#       development:
+#         agent: development
+#         outcomes: [completed, needs_clarification]
+#         on: { completed: security, needs_clarification: "@pause" }
+#       security:
+#         agent: security-review
+#         outcomes: [approved, changes_requested]
+#         on: { approved: testing, changes_requested: development }
+#       testing:
+#         agent: testing
+#         approval: true
+#         approvalOn: [passed]
+#         rejectTo: development
+#         finalCheck: true
+#         outcomes: [passed, failed]
+#         on: { passed: "@complete", failed: development }

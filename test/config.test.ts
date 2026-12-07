@@ -1,0 +1,98 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { loadResolvedConfig } from '../src/config.js'
+
+let root = ''
+let home = ''
+let project = ''
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'helios-config-'))
+  home = join(root, 'home')
+  project = join(root, 'project')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(project, { recursive: true })
+  process.env.DSH_HOME = home
+})
+
+afterEach(() => {
+  delete process.env.DSH_HOME
+  rmSync(root, { recursive: true, force: true })
+})
+
+describe('loadResolvedConfig', () => {
+  it('falls back to the built-in workflow', () => {
+    const config = loadResolvedConfig(project)
+    expect(config.sources).toEqual(['built-in'])
+    expect(config.workflows.default?.entry).toBe('requirements')
+    expect(config.workflows.default?.stages.testing?.approval).toBe(true)
+    expect(config.repositoryRoots).toEqual([])
+  })
+
+  it('merges the global and project files with project values winning', () => {
+    writeFileSync(join(home, 'helios.yml'), 'repositoryRoots: [~/code]\nagents:\n  requirements:\n    instructions: global\n')
+    writeFileSync(join(project, '.helios.yml'), 'repositoryRoots: [/srv/repos]\nagents:\n  requirements:\n    instructions: project\n')
+    const config = loadResolvedConfig(project)
+    expect(config.sources).toEqual(['built-in', join(home, 'helios.yml'), join(project, '.helios.yml')])
+    expect(config.repositoryRoots).toEqual(['~/code', '/srv/repos'])
+    expect(config.agents.requirements?.instructions).toBe('project')
+    expect(config.agents.requirements?.preset).toBe('helios-requirements')
+    expect(config.agents.requirements?.backend).toBe('spawn')
+    expect(config.agents.requirements?.timeoutMs).toBe(600000)
+  })
+
+  it('keeps built-in stage settings that the override does not name', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'workflows:',
+      '  default:',
+      '    stages:',
+      '      development:',
+      '        agent: development',
+      '      review:',
+      '        agent: review',
+      '      testing:',
+      '        agent: testing',
+    ].join('\n'))
+    const config = loadResolvedConfig(project)
+    const testing = config.workflows.default?.stages.testing
+    expect(testing?.approval).toBe(true)
+    expect(testing?.finalCheck).toBe(true)
+    expect(testing?.freshStages).toEqual(['review'])
+    expect(testing?.maxVisits).toBe(4)
+    expect(config.workflows.default?.stages.development?.maxVisits).toBe(5)
+    expect(config.workflows.default?.stages.review?.maxVisits).toBe(4)
+  })
+
+  it('loads the shipped example config without weakening the built-in workflow', async () => {
+    const { copyFileSync } = await import('node:fs')
+    copyFileSync(new URL('../helios.example.yml', import.meta.url), join(project, '.helios.yml'))
+    const config = loadResolvedConfig(project)
+    expect(config.workflows.default?.stages.testing?.approval).toBe(true)
+    expect(config.workflows.default?.stages.testing?.freshStages).toEqual(['review'])
+    expect(config.agents.design?.preset).toBe('helios-design')
+    expect(config.agents.design?.instructions).toContain('优先复用项目现有模块')
+  })
+
+  it('supports an explicit config path instead of the default files', () => {
+    const explicit = join(root, 'custom.yml')
+    writeFileSync(explicit, 'agents:\n  testing:\n    instructions: custom checks\n')
+    writeFileSync(join(project, '.helios.yml'), 'agents:\n  testing:\n    instructions: ignored\n')
+    const config = loadResolvedConfig(project, explicit)
+    expect(config.agents.testing?.instructions).toBe('custom checks')
+    expect(config.sources).toEqual(['built-in', explicit])
+  })
+
+  it('rejects an invalid workflow with the offending path', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'workflows:',
+      '  default:',
+      '    stages:',
+      '      requirements:',
+      '        on: { completed: nowhere, needs_clarification: "@pause" }',
+    ].join('\n'))
+    expect(() => loadResolvedConfig(project)).toThrow(/Invalid Helios config/)
+    expect(() => loadResolvedConfig(project)).toThrow(/Unknown target stage nowhere/)
+  })
+})

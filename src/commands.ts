@@ -1,0 +1,196 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { CommandResult } from '@deepseek-ai/dsh-commands'
+import { buildDeliverySummary, renderAgents, renderRun, renderRunList, renderWorkflows, runCenterItem } from './format.js'
+import { deliveryModeSchema, type DeliveryMode, type RunStatus } from './domain.js'
+import type { RunQuery } from './run-store.js'
+import type { HeliosService } from './runner.js'
+
+const runStatuses = ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed']
+
+function tokenize(input: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let quoted = false
+  let escaped = false
+  let present = false
+  for (const char of input) {
+    if (escaped) {
+      current += char
+      escaped = false
+      continue
+    }
+    if (char === '\\') {
+      escaped = true
+      present = true
+      continue
+    }
+    if (char === '"') {
+      quoted = !quoted
+      present = true
+      continue
+    }
+    if (!quoted && /\s/.test(char)) {
+      if (present) tokens.push(current)
+      current = ''
+      present = false
+      continue
+    }
+    current += char
+    present = true
+  }
+  if (escaped) current += '\\'
+  if (quoted) throw new Error('Unterminated quoted argument.')
+  if (present) tokens.push(current)
+  return tokens
+}
+
+const HELP = `Helios commands:
+  /helios run <task>                 Start the default workflow
+  /helios run --mode <mode> <task>   Start with fast, standard, or strict mode
+  /helios run --workflow <id> <task> Start a selected custom workflow
+  /helios status [runId]             Show the latest or selected run
+  /helios runs                       List runs in this session
+  /helios runs --all [--attention]   List runs across sessions
+  /helios attention                  List runs waiting for human action
+  /helios inspect <runId> [--json]   Inspect any persisted run
+  /helios approve [feedback]         Approve the current gate with optional feedback
+  /helios reject <feedback>          Reject and route to its rework stage
+  /helios pause                      Pause and interrupt the active stage
+  /helios resume [feedback]          Resume a paused run
+  /helios retry [feedback]           Retry the failed stage with one more attempt
+  /helios cancel                     Cancel the current run
+  /helios apply                      Apply isolated changes to source repositories
+  /helios discard                    Discard isolated changes and remove worktrees
+  /helios agents                     List effective Agent definitions
+  /helios workflows                  List effective workflows
+  /helios artifact [stage]           Print the latest stage artifact
+  /helios summary [runId]            Print the final delivery summary`
+
+export function registerCommands(ctx: Context, service: HeliosService): void {
+  ctx.commands.register({
+    name: 'helios',
+    description: 'Run and control configurable multi-agent delivery workflows',
+    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | retry | apply | discard | summary' },
+    recordInput: false,
+    async handler({ agent, rawInput }): Promise<CommandResult> {
+      try {
+        const input = rawInput.trim()
+        const [action = 'help', ...rest] = input.split(/\s+/)
+        const remainder = input.slice(action.length).trim()
+        const controlRunId = rest[0] === '--run' ? rest[1] : undefined
+        const controlFeedback = controlRunId ? rest.slice(2).join(' ') : remainder
+        switch (action) {
+          case 'help':
+            return { kind: 'success', text: HELP }
+          case 'run': {
+            let workflow = 'default'
+            let mode: DeliveryMode | undefined
+            let task = remainder
+            while (task.startsWith('--')) {
+              const option = /^--(workflow|mode)\s+(\S+)(?:\s+|$)/.exec(task)
+              if (!option) break
+              if (option[1] === 'workflow') {
+                workflow = option[2] ?? ''
+              } else {
+                const parsed = deliveryModeSchema.safeParse(option[2])
+                if (!parsed.success) throw new Error('Mode must be fast, standard, or strict.')
+                mode = parsed.data
+              }
+              task = task.slice(option[0].length)
+            }
+            const run = await service.start(agent, task, workflow, mode)
+            return { kind: 'success', text: `Started Helios run.\n${renderRun(run)}\nUse /helios status to follow progress.` }
+          }
+          case 'status':
+            return { kind: 'success', text: renderRun(await service.get(agent, rest[0])) }
+          case 'runs': {
+            const args = tokenize(remainder)
+            if (args[0] !== '--all') {
+              if (args.includes('--json')) throw new Error('--json is only supported with /helios runs --all.')
+              const runs = await service.listRuns(agent)
+              return { kind: 'success', text: renderRunList(runs) }
+            }
+            const query: RunQuery = {}
+            let json = false
+            for (let index = 1; index < args.length; index += 1) {
+              const option = args[index]
+              const value = args[index + 1]
+              if (option === '--json') json = true
+              else if (option === '--attention') query.attention = true
+              else if (option === '--status') {
+                if (!runStatuses.includes(value ?? '')) throw new Error(`Invalid status: ${value ?? '(missing)'}`)
+                query.status = value as RunStatus
+                index += 1
+              } else if (option === '--workspace' && value) {
+                query.workspace = value
+                index += 1
+              } else if (option === '--repository' && value) {
+                query.repository = value
+                index += 1
+              } else if (option === '--mode' && value) {
+                const parsed = deliveryModeSchema.safeParse(value)
+                if (!parsed.success) throw new Error('Mode must be fast, standard, or strict.')
+                query.mode = parsed.data
+                index += 1
+              } else {
+                throw new Error(`Invalid runs option: ${option}`)
+              }
+            }
+            if (json) {
+              const items = await service.listAllRunItems(agent, query)
+              return { kind: 'success', text: JSON.stringify({ runs: items, attentionCount: await service.attentionCount(agent) }) }
+            }
+            const runs = await service.listAllRuns(agent, query)
+            const text = runs.length ? runs.map(run => `${runCenterItem(run).attentionKind ? '!' : ' '} ${run.id}  ${run.status}  ${run.sessionId}\n  ${run.task}`).join('\n') : 'No Helios runs.'
+            return { kind: 'success', text }
+          }
+          case 'attention': {
+            const items = await service.listAllRunItems(agent, { attention: true })
+            return { kind: 'success', text: JSON.stringify({ runs: items, attentionCount: await service.attentionCount(agent) }) }
+          }
+          case 'inspect': {
+            if (!rest[0]) throw new Error('Usage: /helios inspect <runId> [--json]')
+            const run = await service.inspectRun(agent, rest[0])
+            return { kind: 'success', text: rest[1] === '--json' ? JSON.stringify(run) : renderRun(run) }
+          }
+          case 'approve':
+            return { kind: 'success', text: renderRun(await service.approve(agent, controlRunId, controlFeedback)) }
+          case 'reject':
+            return { kind: 'success', text: renderRun(await service.reject(agent, controlFeedback, controlRunId)) }
+          case 'pause':
+            return { kind: 'success', text: renderRun(await service.pause(agent, controlRunId ?? rest[0])) }
+          case 'resume':
+            return { kind: 'success', text: renderRun(await service.resume(agent, controlFeedback, controlRunId)) }
+          case 'retry':
+            return { kind: 'success', text: renderRun(await service.retry(agent, controlFeedback, controlRunId)) }
+          case 'cancel':
+            return { kind: 'success', text: renderRun(await service.cancel(agent, controlRunId ?? rest[0])) }
+          case 'apply':
+            return { kind: 'success', text: renderRun(await service.apply(agent, controlRunId ?? rest[0])) }
+          case 'discard':
+            return { kind: 'success', text: renderRun(await service.discard(agent, controlRunId ?? rest[0])) }
+          case 'agents':
+            return { kind: 'success', text: renderAgents(service.config(agent)) }
+          case 'workflows':
+            return { kind: 'success', text: renderWorkflows(service.config(agent)) }
+          case 'artifact': {
+            const run = await service.get(agent)
+            const stage = rest[0] ?? run.currentStage
+            const output = run.stages[stage]?.history.findLast((execution) => execution.output)?.output
+            if (!output) return { kind: 'error', text: `No artifact for stage ${stage}.` }
+            return { kind: 'success', text: `# ${stage}\n\n${output.artifact}` }
+          }
+          case 'summary': {
+            const run = await service.get(agent, rest[0])
+            if (run.status !== 'completed') return { kind: 'error', text: `Run ${run.id} is ${run.status}; the delivery summary is available after completion.` }
+            return { kind: 'success', text: buildDeliverySummary(run) }
+          }
+          default:
+            return { kind: 'error', text: `Unknown action: ${action}\n\n${HELP}` }
+        }
+      } catch (error) {
+        return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  })
+}

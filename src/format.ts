@@ -1,0 +1,204 @@
+import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot, StageFinding, StageOutput, ValidationCheck } from './domain.js'
+
+export function formatAcceptanceCriterion(criterion: AcceptanceCriterion): string {
+  const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
+  return `${criterion.id} [${criterion.status}] ${criterion.text}${evidence ? `\n证据：${evidence}` : ''}`
+}
+
+export function formatFinding(finding: StageFinding | string): string {
+  const normalized: StageFinding = typeof finding === 'string' ? { severity: 'info', message: finding } : finding
+  const location = normalized.file ? `（${normalized.file}${normalized.line ? `:${normalized.line}` : ''}）` : ''
+  return `${normalized.repository ? `${normalized.repository} ` : ''}[${normalized.severity.toUpperCase()}] ${normalized.message}${location}`
+}
+
+export function formatValidationCheck(check: ValidationCheck): string {
+  return `${check.repository ? `${check.repository} ` : ''}${check.name} [${check.status}]${check.command ? ` · ${check.command}` : ''}${check.output ? `\n${check.output}` : ''}`
+}
+
+export function commandWithRunId(command: string, runId: string): string {
+  if (command.includes('--run ')) return command
+  const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|apply|discard)(?:\s+([\s\S]*))?$/.exec(command.trim())
+  if (!match) return command
+  return `/helios ${match[1]} --run ${runId}${match[2] ? ` ${match[2]}` : ''}`
+}
+
+export function attentionKindOf(run: RunSnapshot): 'approval' | 'apply' | 'retry' | 'clarification' | 'paused' | undefined {
+  const output = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
+  return run.status === 'waiting_approval' ? 'approval'
+    : run.status === 'completed' && run.deliveryState === 'pending' ? 'apply'
+      : run.status === 'failed' || (run.status === 'paused' && run.error) ? 'retry'
+        : run.status === 'paused' && output?.outcome === 'needs_clarification' ? 'clarification'
+          : run.status === 'paused' ? 'paused' : undefined
+}
+
+export function runCenterItem(run: RunSnapshot) {
+  const current = run.stages[run.currentStage]
+  const output = current?.history.findLast(execution => execution.output)?.output
+  const attentionKind = attentionKindOf(run)
+  return {
+    id: run.id,
+    sessionId: run.sessionId,
+    task: run.task,
+    status: run.status,
+    currentStage: run.currentStage,
+    workflowId: run.workflowId,
+    mode: run.mode,
+    workspace: run.preflight?.workspace ?? '',
+    repositories: run.repositoryTargets.map(target => target.sourcePath),
+    deliveryState: run.deliveryState,
+    attentionKind,
+    summary: output?.summary,
+    error: run.error,
+    updatedAt: run.updatedAt,
+    createdAt: run.createdAt,
+  }
+}
+
+export type RunCenterItem = ReturnType<typeof runCenterItem>
+
+export function publicRun(run: RunSnapshot) {
+  const stage = run.stages[run.currentStage]
+  const execution = stage?.history.at(-1)
+  return {
+    id: run.id,
+    workflow: run.workflowId,
+    mode: run.mode,
+    status: run.status,
+    currentStage: run.currentStage,
+    visits: stage?.visits ?? 0,
+    maxVisits: run.workflow.stages[run.currentStage]?.maxVisits ?? 0,
+    repositories: run.repositoryDiscovery?.repositories ?? [],
+    repositoryWarnings: run.repositoryDiscovery?.warnings ?? [],
+    repositoryTargets: run.repositoryTargets.map(target => ({
+      sourcePath: target.sourcePath,
+      path: target.path,
+      isolated: target.isolated,
+      ...(target.baseRevision ? { baseRevision: target.baseRevision } : {}),
+      ...(target.warning ? { warning: target.warning } : {}),
+    })),
+    ...(run.deliveryState ? { deliveryState: run.deliveryState } : {}),
+    ...(run.preflight ? { preflight: run.preflight } : {}),
+    approvalCount: run.approvalHistory?.length ?? 0,
+    ...(execution?.output?.summary ? { summary: execution.output.summary } : {}),
+    ...(run.error ? { error: run.error } : {}),
+    ...(run.feedback ? { feedback: run.feedback } : {}),
+  }
+}
+
+export function buildDeliverySummary(run: RunSnapshot): string {
+  const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
+  const minutes = Math.floor(durationSeconds / 60)
+  const duration = minutes ? `${minutes} 分 ${durationSeconds % 60} 秒` : `${durationSeconds} 秒`
+  const revision = Object.values(run.stages)
+    .flatMap(stage => stage.history)
+    .filter(execution => execution.revision)
+    .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]?.revision
+  const lines = [
+    '# Helios 最终交付摘要',
+    '',
+    `- 任务：${run.task}`,
+    `- 工作流：${run.workflowId}`,
+    `- 交付模式：${run.mode}`,
+    `- 完成时间：${run.updatedAt}`,
+    `- 总耗时：${duration}`,
+    `- 最后记录代码版本：${revision ?? '无记录'}`,
+    `- 人工决策：${run.approvalHistory?.length ?? 0} 次`,
+    `- 隔离交付状态：${run.deliveryState ?? '非隔离运行'}`,
+    `- 目标仓库：${(run.repositoryTargets ?? []).map(target => `${target.sourcePath}${target.isolated ? '（Worktree）' : '（原工作区）'}`).join('、') || '主工作区'}`,
+    '',
+    '## 阶段结果',
+  ]
+  for (const [stageId, definition] of Object.entries(run.workflow.stages)) {
+    const state = run.stages[stageId]
+    const execution = state?.history.findLast(item => item.output)
+    lines.push('', `### ${stageId}`)
+    if (!definition.enabled) {
+      lines.push('- 状态：已跳过')
+      continue
+    }
+    lines.push(`- 执行次数：${state?.visits ?? 0}`)
+    if (!execution?.output) {
+      lines.push('- 状态：无产物')
+      continue
+    }
+    lines.push(`- 结果：${execution.output.outcome}`, `- 摘要：${execution.output.summary}`)
+    if (execution.revision) lines.push(`- 代码版本：${execution.revision}`)
+    for (const repository of execution.repositoryExecutions ?? []) {
+      if (repository.revision) lines.push(`- 仓库版本：${repository.sourcePath} ${repository.revision}`)
+    }
+    if (execution.output.findings?.length) {
+      lines.push('- 发现：', ...execution.output.findings.map(finding => `  - ${formatFinding(finding)}`))
+    }
+    if (execution.output.checks?.length) {
+      lines.push('- 验证证据：', ...execution.output.checks.map(check => `  - ${formatValidationCheck(check)}`))
+    }
+    if (execution.output.acceptanceCriteria?.length) {
+      lines.push('- 验收标准：', ...execution.output.acceptanceCriteria.map(criterion => `  - ${formatAcceptanceCriterion(criterion)}`))
+    }
+  }
+  if (run.approvalHistory?.length) {
+    lines.push('', '## 人工决策')
+    for (const decision of run.approvalHistory) {
+      lines.push(
+        '',
+        `### ${decision.stage} · ${decision.action === 'approved' ? '批准' : '驳回'}`,
+        `- 时间：${decision.decidedAt}`,
+        `- 执行次数：第 ${decision.attempt} 次`,
+        `- 结果与去向：${decision.outcome} → ${decision.target}`,
+        ...(decision.revision ? [`- 代码版本：${decision.revision}`] : []),
+        ...(decision.feedback ? [`- 意见：${decision.feedback}`] : []),
+      )
+    }
+  }
+  if (run.preflight?.warnings.length) {
+    lines.push('', '## 启动时风险提醒', ...run.preflight.warnings.map(warning => `- ${warning}`))
+  }
+  return lines.join('\n')
+}
+
+export function renderRun(run: RunSnapshot): string {
+  const value = publicRun(run)
+  const lines = [
+    `Run: ${value.id}`,
+    `Workflow: ${value.workflow}`,
+    `Mode: ${value.mode}`,
+    `Status: ${value.status}`,
+    `Stage: ${value.currentStage} (${value.visits}/${value.maxVisits})`,
+  ]
+  if (run.repositoryDiscovery) lines.push(`Repositories: ${run.repositoryDiscovery.repositories.length} discovered`)
+  if (value.summary) lines.push(`Summary: ${value.summary}`)
+  if (value.error) lines.push(`Error: ${value.error}`)
+  if (value.feedback) lines.push(`Feedback: ${value.feedback}`)
+  if (run.status === 'waiting_approval') lines.push('Next: /helios approve or /helios reject <feedback>')
+  if (run.status === 'paused') lines.push('Next: /helios resume [feedback], /helios status or /helios cancel')
+  if (run.status === 'failed') lines.push('Next: /helios retry [feedback] or start a new run')
+  if (run.deliveryState === 'pending') lines.push('Next: /helios apply to apply isolated changes, or /helios discard to remove them.')
+  else if (run.status === 'completed') lines.push('Next: /helios summary to view the delivery summary.')
+  return lines.join('\n')
+}
+
+export function renderRunList(runs: RunSnapshot[]): string {
+  if (!runs.length) return 'No Helios runs.'
+  return runs.map((run) => {
+    const stage = run.stages[run.currentStage]
+    return `${run.id}  ${run.status}  ${run.workflowId}/${run.currentStage}  ${stage?.visits ?? 0} visit(s)\n  ${run.task}`
+  }).join('\n')
+}
+
+export function renderAgents(config: ResolvedConfig): string {
+  return Object.entries(config.agents).map(([id, agent]: [string, AgentDefinition]) => [
+    `${id}: ${agent.description}`,
+    `  preset=${agent.preset}, backend=${agent.backend}, model=${agent.provider && agent.model ? `${agent.provider}/${agent.model}` : 'inherit'}`,
+  ].join('\n')).join('\n')
+}
+
+export function renderWorkflows(config: ResolvedConfig): string {
+  return Object.entries(config.workflows).map(([id, workflow]) => {
+    const stages = Object.entries(workflow.stages).map(([stageId, stage]) => `${stageId}(${stage.agent}${stage.enabled ? '' : ', skipped'})`).join(' -> ')
+    return `${id}: entry=${workflow.entry}\n  ${stages}`
+  }).join('\n')
+}
+
+export function latestOutput(run: RunSnapshot, stageId: string): StageOutput | undefined {
+  return run.stages[stageId]?.history.findLast((execution) => execution.output)?.output
+}

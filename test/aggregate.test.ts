@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest'
+import { aggregateRepositoryOutputs } from '../src/aggregate.js'
+import { stageOutputSchema, type RepositoryExecution } from '../src/domain.js'
+
+function execution(sourcePath: string, output: unknown): RepositoryExecution {
+  return {
+    sourcePath,
+    path: sourcePath,
+    isolated: false,
+    status: 'completed',
+    startedAt: '2026-12-01T00:00:00.000Z',
+    endedAt: '2026-12-01T00:01:00.000Z',
+    output: stageOutputSchema.parse(output),
+  }
+}
+
+const criterion = (id: string, status: 'met' | 'unmet' | 'pending', kinds: Array<'code' | 'review' | 'test'> = []) => ({
+  id,
+  text: `criterion ${id}`,
+  status,
+  evidence: kinds.map(kind => ({ kind, detail: `${kind} evidence` })),
+})
+
+describe('aggregateRepositoryOutputs', () => {
+  it('merges evidence across repositories and tags its source', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'approved', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'met', ['code', 'review'])] }),
+      execution('/repo/b', { outcome: 'approved', summary: 'b', artifact: 'B', acceptanceCriteria: [criterion('AC-001', 'met', ['code'])] }),
+    ])
+    expect(output.acceptanceCriteria).toHaveLength(1)
+    expect(output.acceptanceCriteria[0]?.status).toBe('met')
+    expect(output.acceptanceCriteria[0]?.evidence.map(item => item.repository)).toEqual(['/repo/a', '/repo/a', '/repo/b'])
+  })
+
+  it('lets unmet dominate met for the same criterion', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'approved', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'met', ['code', 'review'])] }),
+      execution('/repo/b', { outcome: 'approved', summary: 'b', artifact: 'B', acceptanceCriteria: [criterion('AC-001', 'unmet')] }),
+    ])
+    expect(output.acceptanceCriteria[0]?.status).toBe('unmet')
+  })
+
+  it('keeps pending when every repository is pending', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'pending')] }),
+      execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', acceptanceCriteria: [criterion('AC-001', 'pending')] }),
+    ])
+    expect(output.acceptanceCriteria[0]?.status).toBe('pending')
+  })
+
+  it('applies strictest-wins outcome precedence', () => {
+    const cases: Array<[string[], string]> = [
+      [['approved', 'changes_requested'], 'changes_requested'],
+      [['passed', 'failed'], 'failed'],
+      [['completed', 'needs_clarification'], 'needs_clarification'],
+      [['completed', 'completed'], 'completed'],
+    ]
+    for (const [outcomes, expected] of cases) {
+      const { output } = aggregateRepositoryOutputs(outcomes.map((outcome, index) =>
+        execution(`/repo/${index}`, { outcome, summary: 's', artifact: 'a' })))
+      expect(output.outcome).toBe(expected)
+    }
+  })
+
+  it('rejects more than 50 unique acceptance criteria across repositories', () => {
+    const first = Array.from({ length: 40 }, (_, index) => criterion(`AC-${String(index).padStart(3, '0')}`, 'met'))
+    const second = Array.from({ length: 20 }, (_, index) => criterion(`AC-${String(index + 40).padStart(3, '0')}`, 'met'))
+    expect(() => aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 's', artifact: 'a', acceptanceCriteria: first }),
+      execution('/repo/b', { outcome: 'completed', summary: 's', artifact: 'a', acceptanceCriteria: second }),
+    ])).toThrow(/50 unique ID/)
+  })
+
+  it('warns instead of failing when aggregated text is truncated', () => {
+    const { output, warnings } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 's'.repeat(3000), artifact: 'a'.repeat(150000) }),
+      execution('/repo/b', { outcome: 'completed', summary: 's'.repeat(3000), artifact: 'a'.repeat(150000) }),
+    ])
+    expect(output.summary.length).toBeLessThanOrEqual(4000)
+    expect(output.artifact.length).toBeLessThanOrEqual(200000)
+    expect(warnings.join('\n')).toMatch(/聚合摘要超过 4000/)
+    expect(warnings.join('\n')).toMatch(/聚合产物超过 200000/)
+  })
+
+  it('annotates findings and checks with their repository', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', {
+        outcome: 'changes_requested',
+        summary: 's',
+        artifact: 'a',
+        findings: [{ severity: 'high', message: 'bug' }],
+        checks: [{ name: 'unit', status: 'failed' }],
+      }),
+    ])
+    expect(output.findings[0]?.repository).toBe('/repo/a')
+    expect(output.checks[0]?.repository).toBe('/repo/a')
+  })
+})
