@@ -40,6 +40,48 @@ const defaultAgents: Record<string, AgentDefinition> = {
     preset: 'helios-testing',
     instructions: '识别项目标准测试命令并执行相关检查。不要修改产品代码或测试来掩盖失败。checks 必须逐项记录真实检查的 name、status、实际 command 和关键 output；全部通过返回 passed，否则返回 failed。passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。沿用全部验收标准 ID；passed 时每条标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。',
   }),
+  // Conflict fix is not a workflow stage: it is spawned on demand inside an
+  // isolated worktree and defaults to the development preset.
+  'conflict-fix': agentDefinitionSchema.parse({
+    description: '冲突修复：在隔离 Worktree 内解决变基冲突',
+    preset: 'helios-development',
+    instructions: '只解决当前隔离 Worktree 中的 Git 冲突，不修改原始仓库，也不执行改变历史或状态的 git 命令。直接编辑冲突文件并删除冲突标记，完成后说明每个文件的解决方式。',
+  }),
+}
+
+/** Built-in conflict-fix definition; differences from it are user overrides. */
+export const BUILTIN_CONFLICT_FIX: AgentDefinition = defaultAgents['conflict-fix'] as AgentDefinition
+
+/**
+ * Resolve the agent that fixes a rebase conflict. It inherits the development
+ * model settings (preset/backend/provider/model/limits) and only fields the
+ * user explicitly changed on `agents.conflict-fix` override them.
+ */
+export function resolveConflictFixAgent(agents: Record<string, AgentDefinition>, prompt = ''): AgentDefinition | undefined {
+  const development = agents.development
+  const conflict = agents['conflict-fix']
+  if (!development && !conflict) return undefined
+  const profile: AgentDefinition = { ...(development ?? (conflict as AgentDefinition)) }
+  if (conflict) {
+    profile.description = conflict.description
+    profile.instructions = conflict.instructions
+    if (conflict.preset !== BUILTIN_CONFLICT_FIX.preset) profile.preset = conflict.preset
+    if (conflict.backend !== BUILTIN_CONFLICT_FIX.backend) profile.backend = conflict.backend
+    if (conflict.provider && conflict.model) {
+      profile.provider = conflict.provider
+      profile.model = conflict.model
+    }
+    if (conflict.reasoningEffort !== BUILTIN_CONFLICT_FIX.reasoningEffort && conflict.reasoningEffort) {
+      profile.reasoningEffort = conflict.reasoningEffort
+    }
+    if (conflict.maxTokens !== BUILTIN_CONFLICT_FIX.maxTokens && conflict.maxTokens) {
+      profile.maxTokens = conflict.maxTokens
+    }
+    if (conflict.timeoutMs !== BUILTIN_CONFLICT_FIX.timeoutMs) profile.timeoutMs = conflict.timeoutMs
+  }
+  const trimmed = prompt.trim()
+  if (trimmed) profile.instructions = `${profile.instructions}\n${trimmed}`
+  return profile
 }
 
 const defaultStage = (agent: string, outcomes: string[], on: Record<string, string>, extra: Partial<WorkflowStage> = {}): WorkflowStage => ({

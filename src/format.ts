@@ -17,7 +17,7 @@ export function formatValidationCheck(check: ValidationCheck): string {
 
 export function commandWithRunId(command: string, runId: string): string {
   if (command.includes('--run ')) return command
-  const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|apply|discard)(?:\s+([\s\S]*))?$/.exec(command.trim())
+  const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
   if (!match) return command
   return `/helios ${match[1]} --run ${runId}${match[2] ? ` ${match[2]}` : ''}`
 }
@@ -169,10 +169,18 @@ export function renderRun(run: RunSnapshot): string {
   if (value.summary) lines.push(`Summary: ${value.summary}`)
   if (value.error) lines.push(`Error: ${value.error}`)
   if (value.feedback) lines.push(`Feedback: ${value.feedback}`)
+  if (run.changes) lines.push(`Changed files: ${run.changes.totalFiles} (+${run.changes.totalAdditions}/-${run.changes.totalDeletions})`)
+  if (run.integration && run.integration.status !== 'idle') {
+    lines.push(`Integration: ${run.integration.action ?? 'operation'} ${run.integration.status}`)
+    if (run.integration.conflicts.length) lines.push(`Conflicts: ${run.integration.conflicts.map(conflict => conflict.path).join(', ')}`)
+    if (run.integration.message) lines.push(`Integration detail: ${run.integration.message}`)
+  }
   if (run.status === 'waiting_approval') lines.push('Next: /helios approve or /helios reject <feedback>')
   if (run.status === 'paused') lines.push('Next: /helios resume [feedback], /helios status or /helios cancel')
   if (run.status === 'failed') lines.push('Next: /helios retry [feedback] or start a new run')
-  if (run.deliveryState === 'pending') lines.push('Next: /helios apply to apply isolated changes, or /helios discard to remove them.')
+  if (run.integration?.status === 'conflict') lines.push('Next: /helios fix to resolve the conflict with AI, or /helios abort to cancel the edit.')
+  else if (run.integration?.status === 'failed') lines.push('Next: /helios abort to roll back, then retry the operation.')
+  if (run.deliveryState === 'pending') lines.push('Next: /helios rebase to rebase isolated changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.')
   else if (run.status === 'completed') lines.push('Next: /helios summary to view the delivery summary.')
   return lines.join('\n')
 }

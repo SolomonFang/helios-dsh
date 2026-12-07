@@ -1,9 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { applyRepositoryTargets, createRepositoryTarget, removeRepositoryTargets } from '../src/isolation.js'
+import {
+  applyRepositoryTargets,
+  captureConflictFingerprints,
+  captureUnmergedFiles,
+  createRepositoryTarget,
+  removeRepositoryTargets,
+  scanConflictMarkers,
+  verifyConflictResolution,
+} from '../src/isolation.js'
 
 let root = ''
 let repo = ''
@@ -90,5 +98,99 @@ describe('worktree isolation', () => {
     await expect(applyRepositoryTargets([target])).rejects.toThrow(/contains new commits/)
     expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v1\n')
     await removeRepositoryTargets([target])
+  })
+})
+
+describe('conflict verification', () => {
+  it('reports markers before staging and accepts a resolved file', async () => {
+    writeFileSync(join(repo, 'app.txt'), 'ours\n<<<<<<< HEAD\ntheirs\n=======\nours\n>>>>>>> other\n')
+    expect(await scanConflictMarkers(repo, ['app.txt'])).toEqual(['app.txt'])
+    const fingerprints = await captureConflictFingerprints(repo, ['app.txt'])
+    expect(fingerprints['app.txt']).toBeTruthy()
+    const unchanged = await verifyConflictResolution(repo, { conflicts: ['app.txt'], fingerprints })
+    expect(unchanged.ok).toBe(false)
+    expect(unchanged.unresolved).toEqual(['app.txt'])
+
+    writeFileSync(join(repo, 'app.txt'), 'resolved\n')
+    expect(await scanConflictMarkers(repo, ['app.txt'])).toEqual([])
+    expect((await verifyConflictResolution(repo, { conflicts: ['app.txt'], fingerprints })).ok).toBe(true)
+  })
+
+  it('treats a deleted conflict file as resolved', async () => {
+    const fingerprints = await captureConflictFingerprints(repo, ['gone.txt'])
+    expect(fingerprints).toEqual({})
+    expect((await verifyConflictResolution(repo, { conflicts: ['gone.txt'], fingerprints })).ok).toBe(true)
+  })
+
+  it('requires binary conflict files to change', async () => {
+    writeFileSync(join(repo, 'image.bin'), Buffer.from([0, 1, 2, 3]))
+    const fingerprints = await captureConflictFingerprints(repo, ['image.bin'])
+    expect(fingerprints['image.bin']).toBeTruthy()
+
+    const unchanged = await verifyConflictResolution(repo, { conflicts: ['image.bin'], fingerprints })
+    expect(unchanged.ok).toBe(false)
+    expect(unchanged.unresolved).toEqual(['image.bin'])
+
+    writeFileSync(join(repo, 'image.bin'), Buffer.from([9, 9]))
+    expect((await verifyConflictResolution(repo, { conflicts: ['image.bin'], fingerprints })).ok).toBe(true)
+  })
+
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('treats an unreadable conflict file as unresolved', async () => {
+    const locked = join(repo, 'locked.txt')
+    writeFileSync(locked, 'ours\n')
+    chmodSync(locked, 0o000)
+    try {
+      const result = await verifyConflictResolution(repo, { conflicts: ['locked.txt'] })
+      // Only ENOENT means "deleted by the resolution"; a permission error must
+      // never be mistaken for a resolved conflict.
+      expect(result.ok).toBe(false)
+      expect(result.unresolved).toEqual(['locked.txt'])
+      expect(result.output).toMatch(/could not be read/)
+      expect(await scanConflictMarkers(repo, ['locked.txt'])).toEqual(['locked.txt'])
+    } finally {
+      chmodSync(locked, 0o644)
+    }
+  })
+
+  it('accepts keeping one side of a binary conflict once the fix staged it', async () => {
+    // Build a real add/add-style binary conflict: both sides rewrite image.bin.
+    git(repo, ['checkout', '-q', '-b', 'side'])
+    writeFileSync(join(repo, 'image.bin'), Buffer.from([0, 1, 2, 3]))
+    git(repo, ['add', 'image.bin'])
+    git(repo, ['commit', '-m', 'side image'])
+    git(repo, ['checkout', '-q', '-'])
+    writeFileSync(join(repo, 'image.bin'), Buffer.from([0, 9, 9]))
+    git(repo, ['add', 'image.bin'])
+    git(repo, ['commit', '-m', 'main image'])
+    try {
+      git(repo, ['merge', 'side'])
+    } catch {
+      // The merge is expected to stop on the binary conflict.
+    }
+    expect(await captureUnmergedFiles(repo)).toEqual(['image.bin'])
+    const fingerprints = await captureConflictFingerprints(repo, ['image.bin'])
+    expect(fingerprints['image.bin']).toBeTruthy()
+
+    // Untouched bytes while the path is still unmerged stay unresolved.
+    expect((await verifyConflictResolution(repo, { conflicts: ['image.bin'], fingerprints, unmerged: ['image.bin'] })).ok).toBe(false)
+
+    // "Keep ours" leaves the bytes unchanged, but staging removes the unmerged
+    // entry: that explicit resolution must be accepted instead of being a dead end.
+    git(repo, ['checkout', '--ours', '--', 'image.bin'])
+    git(repo, ['add', 'image.bin'])
+    expect(await captureUnmergedFiles(repo)).toEqual([])
+    expect((await verifyConflictResolution(repo, { conflicts: ['image.bin'], fingerprints })).ok).toBe(false)
+    expect((await verifyConflictResolution(repo, { conflicts: ['image.bin'], fingerprints, unmerged: ['image.bin'] })).ok).toBe(true)
+  })
+
+  it('detects markers in files too large to read by asking Git', async () => {
+    const body = Array.from({ length: 2100 }, () => 'x'.repeat(1024)).join('\n')
+    writeFileSync(join(repo, 'big.txt'), `${body}\n<<<<<<< HEAD\ntheirs\n>>>>>>> other\n`)
+    git(repo, ['add', 'big.txt'])
+    git(repo, ['commit', '-m', 'big'])
+    expect(await scanConflictMarkers(repo, ['big.txt'])).toEqual(['big.txt'])
+
+    writeFileSync(join(repo, 'big.txt'), 'clean\n')
+    expect(await scanConflictMarkers(repo, ['big.txt'])).toEqual([])
   })
 })

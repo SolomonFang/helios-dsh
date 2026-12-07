@@ -1,16 +1,44 @@
 import { execFile } from 'node:child_process'
-import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { constants, existsSync } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { RepositoryTarget } from './domain.js'
-import { captureRevision, captureWorkspaceBaseline } from './revision.js'
+import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile } from './revision.js'
 
 const execute = promisify(execFile)
 
 async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
   return execute('git', args, { cwd, maxBuffer, windowsHide: true })
+}
+
+interface GitResult {
+  ok: boolean
+  code: number
+  stdout: string
+  stderr: string
+}
+
+/** Run git without throwing so callers can report raw output for conflicts. */
+async function gitResult(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024): Promise<GitResult> {
+  try {
+    const { stdout, stderr } = await execute('git', args, { cwd, maxBuffer, windowsHide: true })
+    return { ok: true, code: 0, stdout, stderr }
+  } catch (error) {
+    const failure = error as { code?: number | string; stdout?: string; stderr?: string; message?: string }
+    return {
+      ok: false,
+      code: typeof failure.code === 'number' ? failure.code : 1,
+      stdout: typeof failure.stdout === 'string' ? failure.stdout : '',
+      stderr: typeof failure.stderr === 'string' ? failure.stderr : (failure.message ?? ''),
+    }
+  }
+}
+
+function combinedOutput(...parts: Array<string | undefined>): string {
+  return parts.filter(part => part && part.trim()).join('\n').trim()
 }
 
 function worktreeRoot(runId: string): string {
@@ -55,11 +83,526 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
   }
 }
 
+/** Read the current HEAD commit of a worktree or repository. */
+export async function captureGitHead(cwd: string): Promise<string | undefined> {
+  const result = await gitResult(cwd, ['rev-parse', 'HEAD'])
+  return result.ok ? result.stdout.trim() || undefined : undefined
+}
+
+async function gitDirectory(cwd: string): Promise<string | undefined> {
+  const result = await gitResult(cwd, ['rev-parse', '--absolute-git-dir'])
+  return result.ok ? result.stdout.trim() || undefined : undefined
+}
+
+export async function rebaseInProgress(cwd: string): Promise<boolean> {
+  const directory = await gitDirectory(cwd)
+  if (!directory) return false
+  return existsSync(join(directory, 'rebase-merge')) || existsSync(join(directory, 'rebase-apply'))
+}
+
+export async function mergeInProgress(cwd: string): Promise<boolean> {
+  const directory = await gitDirectory(cwd)
+  if (!directory) return false
+  return existsSync(join(directory, 'MERGE_HEAD'))
+}
+
+/** Files with unmerged entries (conflict markers) in a worktree. */
+export async function captureUnmergedFiles(cwd: string): Promise<string[]> {
+  const result = await gitResult(cwd, ['diff', '--name-only', '--diff-filter=U', '-z'])
+  if (!result.ok) return []
+  return result.stdout.split('\0').filter(path => path.length > 0)
+}
+
+function parseStatusEntries(cwd: string, stdout: string): string[] {
+  const parts = stdout.split('\0')
+  const entries: string[] = []
+  for (let index = 0; index < parts.length;) {
+    const entry = parts[index]
+    if (!entry) {
+      index += 1
+      continue
+    }
+    const path = entry.slice(3)
+    if (entry[0] === 'R' || entry[0] === 'C') {
+      const fromPath = parts[index + 1] ?? ''
+      index += 2
+      if (!isHeliosInternalFile(cwd, path) && !isHeliosInternalFile(cwd, fromPath)) entries.push(entry)
+      continue
+    }
+    index += 1
+    if (!isHeliosInternalFile(cwd, path)) entries.push(entry)
+  }
+  return entries
+}
+
+/** Working tree status of a repository, excluding Helios' own artifacts. */
+export async function captureSourceStatus(cwd: string): Promise<string[]> {
+  const result = await gitResult(cwd, ['status', '--porcelain=v1', '-z'])
+  if (!result.ok) throw new Error(`Unable to read the Git status of ${cwd}: ${combinedOutput(result.stderr, result.stdout)}`)
+  return parseStatusEntries(cwd, result.stdout)
+}
+
+export interface RebaseResult {
+  status: 'succeeded' | 'conflict' | 'failed'
+  branch?: string
+  deliveryHead?: string
+  /** Patch baseline: the parent of the delivery commit until a rebase re-anchors it. */
+  deliveryBase?: string
+  /** True when this call created the delivery commit inside the worktree. */
+  committed?: boolean
+  conflicts: string[]
+  output: string
+  message?: string
+}
+
+export interface RebaseOptions {
+  targetHead: string
+  branch: string
+  message: string
+}
+
+/**
+ * Move the delivery changes of an isolated worktree onto `targetHead`.
+ *
+ * The worktree runs detached at the run baseline, so the changes are committed
+ * on a temporary branch before `git rebase`; the source repository is never
+ * touched. On a conflict the delivery commit stays reachable through the branch
+ * and the rebase left in progress so the caller can fix or abort it.
+ */
+export async function rebaseRepositoryTarget(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
+  const branch = options.branch
+  const created = await gitResult(target.path, ['switch', '-c', branch])
+  if (!created.ok) {
+    const switched = await gitResult(target.path, ['switch', branch])
+    if (!switched.ok) {
+      return {
+        status: 'failed',
+        branch,
+        committed: false,
+        conflicts: await captureUnmergedFiles(target.path),
+        output: combinedOutput(created.stderr, switched.stderr, created.stdout, switched.stdout),
+        message: `Unable to create or switch to the delivery branch ${branch} in ${target.path}.`,
+      }
+    }
+  }
+  const staged = await gitResult(target.path, ['add', '-A'])
+  if (!staged.ok) {
+    return {
+      status: 'failed',
+      branch,
+      committed: false,
+      conflicts: [],
+      output: combinedOutput(staged.stderr, staged.stdout),
+      message: `Unable to stage the delivery changes in ${target.path}.`,
+    }
+  }
+  const clean = await gitResult(target.path, ['diff', '--cached', '--quiet'])
+  const committed = !clean.ok
+  if (committed) {
+    const commit = await gitResult(target.path, [
+      '-c', 'user.name=Helios',
+      '-c', 'user.email=helios@localhost',
+      'commit', '--no-verify', '-m', options.message,
+    ])
+    if (!commit.ok) {
+      return {
+        status: 'failed',
+        branch,
+        committed: false,
+        conflicts: [],
+        output: combinedOutput(commit.stderr, commit.stdout),
+        message: `Unable to create the delivery commit in ${target.path}.`,
+      }
+    }
+  }
+  const deliveryHead = await captureGitHead(target.path)
+  // Until the rebase succeeds the patch baseline is the delivery commit's parent,
+  // so a later merge (after a failure or abort) still sees the delivered changes.
+  // A delivery commit may already exist: an aborted rebase leaves the worktree on
+  // it and a retry has no new changes to commit. Detect that from the recorded
+  // run baseline instead of only from this call, otherwise the retry would drop
+  // the patch baseline and permanently block merging the delivery.
+  // An empty delivery creates no commit: HEAD still sits on the run baseline, so
+  // `git diff HEAD` is the correct (empty) patch and HEAD^ must never be used —
+  // it is a commit *before* the delivery and would turn the source commits into a
+  // reversed patch.
+  const hasDeliveryCommit = committed
+    || (deliveryHead !== undefined && target.baseHead !== undefined && deliveryHead !== target.baseHead)
+  const deliveryBase = hasDeliveryCommit && deliveryHead
+    ? (await parentCommit(target.path, deliveryHead)) ?? undefined
+    : undefined
+  const rebase = await gitResult(target.path, [
+    '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
+    'rebase', options.targetHead,
+  ])
+  const output = combinedOutput(rebase.stdout, rebase.stderr)
+  if (rebase.ok) {
+    const head = await captureGitHead(target.path)
+    return {
+      status: 'succeeded',
+      branch,
+      committed,
+      ...(head ? { deliveryHead: head } : {}),
+      ...(deliveryBase ? { deliveryBase } : {}),
+      conflicts: [],
+      output,
+    }
+  }
+  if (await rebaseInProgress(target.path)) {
+    return {
+      status: 'conflict',
+      branch,
+      committed,
+      ...(deliveryHead ? { deliveryHead } : {}),
+      ...(deliveryBase ? { deliveryBase } : {}),
+      conflicts: await captureUnmergedFiles(target.path),
+      output,
+      message: `Rebase stopped on a conflict in ${target.path}.`,
+    }
+  }
+  return {
+    status: 'failed',
+    branch,
+    committed,
+    ...(deliveryHead ? { deliveryHead } : {}),
+    ...(deliveryBase ? { deliveryBase } : {}),
+    conflicts: await captureUnmergedFiles(target.path),
+    output,
+    message: `git rebase failed in ${target.path}.`,
+  }
+}
+
+/** Parent commit of `sha`, or `undefined` for a root commit or an unreadable object. */
+export async function parentCommit(cwd: string, sha: string): Promise<string | undefined> {
+  const result = await gitResult(cwd, ['rev-parse', `${sha}^`])
+  return result.ok ? result.stdout.trim() || undefined : undefined
+}
+
+/** True when `ancestor` is reachable from `descendant` (a commit equals itself). */
+export async function isAncestorCommit(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+  const result = await gitResult(cwd, ['merge-base', '--is-ancestor', ancestor, descendant])
+  return result.ok
+}
+
+/** Git conflict markers that can only survive in a file that is still unresolved. */
+const CONFLICT_MARKER = /^(?:<{7}|>{7}|\|{7})(?:[ \t]|$)/m
+const MAX_CONFLICT_SCAN_BYTES = 2 * 1024 * 1024
+
+interface ConflictFileState {
+  /** Hash of the raw bytes; absent for oversized files. */
+  fingerprint?: string
+  /** Decoded text, or `undefined` for binary and oversized files. */
+  content?: string
+  /** The path is gone, so a modify/delete conflict counts as resolved. */
+  missing: boolean
+  /** Too large to read into memory; markers are checked inside Git instead. */
+  oversized: boolean
+  /** The file exists but could not be read (permissions, I/O); never resolved. */
+  error?: string
+}
+
+function fingerprintOf(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16)
+}
+
+async function readConflictFile(path: string): Promise<ConflictFileState> {
+  try {
+    const info = await lstat(path)
+    if (!info.isFile()) return { missing: false, oversized: false }
+    if (info.size > MAX_CONFLICT_SCAN_BYTES) return { missing: false, oversized: true }
+    const bytes = await readFile(path)
+    return {
+      fingerprint: fingerprintOf(bytes),
+      missing: false,
+      oversized: false,
+      ...(bytes.includes(0) ? {} : { content: bytes.toString('utf8') }),
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    // Only a genuinely absent path is a modify/delete conflict; every other
+    // failure (EACCES, EIO) must stay unresolved instead of being skipped.
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { missing: true, oversized: false }
+    return { missing: false, oversized: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** True when a file still contains Git conflict markers. */
+export function hasConflictMarkers(content: string): boolean {
+  return CONFLICT_MARKER.test(content)
+}
+
+/** Marker check for files too large to read: let Git scan the working tree. */
+async function gitHasConflictMarkers(cwd: string, path: string): Promise<boolean> {
+  const result = await gitResult(cwd, ['grep', '-n', '-I', '-e', '^<<<<<<<', '-e', '^>>>>>>>', '--', `:(literal)${path}`])
+  return result.ok && result.stdout.trim().length > 0
+}
+
+async function fileHasConflictMarkers(cwd: string, path: string, state: ConflictFileState): Promise<boolean> {
+  // An unreadable file cannot be proven resolved.
+  if (state.error) return true
+  if (state.content !== undefined) return hasConflictMarkers(state.content)
+  if (state.oversized) return gitHasConflictMarkers(cwd, path)
+  return false
+}
+
+/**
+ * Fingerprint the conflict files that still need work before the fix agent runs.
+ *
+ * Text files that already lost their markers count as resolved from an earlier
+ * attempt and are skipped, otherwise a retry that only finishes the remaining
+ * files would be rejected for "not modifying" the already resolved ones.
+ */
+export async function captureConflictFingerprints(cwd: string, paths: string[]): Promise<Record<string, string>> {
+  const fingerprints: Record<string, string> = {}
+  for (const path of paths.slice(0, 200)) {
+    if (!safeRelativePath(path)) continue
+    const state = await readConflictFile(resolve(cwd, path))
+    if (state.missing || state.error) continue
+    const textUnresolved = await fileHasConflictMarkers(cwd, path, state)
+    // Binary conflicts carry no markers, so the "content changed" check is their
+    // only protection against staging an untouched file.
+    const binary = state.content === undefined && !state.oversized
+    if (!textUnresolved && !binary) continue
+    if (state.fingerprint) fingerprints[path] = state.fingerprint
+  }
+  return fingerprints
+}
+
+/** Conflict files that still contain markers, checked without touching the index. */
+export async function scanConflictMarkers(cwd: string, paths: string[]): Promise<string[]> {
+  const marked: string[] = []
+  for (const path of paths.slice(0, 200)) {
+    if (!safeRelativePath(path)) {
+      marked.push(path)
+      continue
+    }
+    const state = await readConflictFile(resolve(cwd, path))
+    if (await fileHasConflictMarkers(cwd, path, state)) marked.push(path)
+  }
+  return marked
+}
+
+export interface ConflictVerification {
+  /** False while any conflict file is unresolved or untouched. */
+  ok: boolean
+  unresolved: string[]
+  /** Per-file explanation, safe to show as raw output on the card. */
+  output: string
+  message?: string
+}
+
+/**
+ * Prove the conflict fix really resolved the conflicts.
+ *
+ * `git add -A` removes unmerged index entries regardless of the file content, so
+ * staging first would make every check pass. This helper reads the working tree
+ * before anything is staged: a file that still contains conflict markers, or a
+ * file whose content is byte-identical to the pre-fix snapshot, is unresolved.
+ * Deleted files (modify/delete conflicts) count as resolved.
+ *
+ * A binary conflict cannot be inspected for markers, so keeping one side
+ * verbatim ("ours") is a legitimate resolution: when the path was unmerged at
+ * capture time and is not unmerged any more, the fix explicitly staged it and
+ * the unchanged bytes are accepted.
+ */
+export async function verifyConflictResolution(
+  cwd: string,
+  options: { conflicts: string[]; fingerprints?: Record<string, string>; unmerged?: string[] },
+): Promise<ConflictVerification> {
+  const unresolved: string[] = []
+  const details: string[] = []
+  const wasUnmerged = new Set(options.unmerged ?? [])
+  let stillUnmerged: Set<string> | undefined
+  for (const path of options.conflicts.slice(0, 200)) {
+    if (!safeRelativePath(path)) {
+      unresolved.push(path)
+      details.push(`${path}: unsafe path`)
+      continue
+    }
+    const state = await readConflictFile(resolve(cwd, path))
+    if (state.missing) continue
+    if (state.error) {
+      unresolved.push(path)
+      details.push(`${path}: file could not be read (${state.error})`)
+      continue
+    }
+    if (await fileHasConflictMarkers(cwd, path, state)) {
+      unresolved.push(path)
+      details.push(`${path}: conflict markers remain`)
+      continue
+    }
+    const fingerprint = options.fingerprints?.[path]
+    if (fingerprint && fingerprint === state.fingerprint) {
+      if (state.content === undefined && wasUnmerged.has(path)) {
+        stillUnmerged ??= new Set(await captureUnmergedFiles(cwd))
+        // Staging the kept side clears the unmerged entry without changing bytes.
+        if (!stillUnmerged.has(path)) continue
+      }
+      unresolved.push(path)
+      details.push(`${path}: file was not modified`)
+    }
+  }
+  if (!unresolved.length) return { ok: true, unresolved, output: '' }
+  return {
+    ok: false,
+    unresolved,
+    output: details.join('\n'),
+    message: `The conflict fix did not resolve ${unresolved.length} file(s) in ${cwd}: ${unresolved.join(', ')}. Staging them would commit the unresolved content, so the rebase was not continued. Fix the conflicts again or cancel the edit.`,
+  }
+}
+
+export interface ContinueRebaseOptions {
+  /** Rebase target recorded before the rebase; the delivery commit must sit on it. */
+  expectedBase?: string
+}
+
+/**
+ * Stage whatever the conflict fix produced and continue the pending rebase.
+ *
+ * The unresolved check runs before `git add -A` on purpose: staging clears the
+ * unmerged index entries, so checking afterwards can never fail.
+ */
+export async function continueRepositoryRebase(target: RepositoryTarget, options: ContinueRebaseOptions = {}): Promise<RebaseResult> {
+  const inProgress = await rebaseInProgress(target.path)
+  const unmerged = await captureUnmergedFiles(target.path)
+  if (!inProgress) {
+    if (unmerged.length) {
+      return { status: 'conflict', conflicts: unmerged, output: `Unmerged paths:\n${unmerged.join('\n')}`, message: `Unmerged paths remain in ${target.path}.` }
+    }
+    const head = await captureGitHead(target.path)
+    if (options.expectedBase) {
+      const parent = head ? (await gitResult(target.path, ['rev-parse', `${head}^`])).stdout.trim() || undefined : undefined
+      if (parent !== options.expectedBase) {
+        return {
+          status: 'failed',
+          conflicts: [],
+          output: combinedOutput(`HEAD: ${head ?? 'unknown'}`, `HEAD^: ${parent ?? 'unknown'}`, `Expected base: ${options.expectedBase}`),
+          message: `The delivery commit in ${target.path} is not based on the rebase target ${options.expectedBase.slice(0, 12)} (parent ${parent ? parent.slice(0, 12) : 'unknown'}); the rebase was aborted inside the worktree. Cancel the edit and retry the rebase.`,
+        }
+      }
+    }
+    return { status: 'succeeded', committed: false, ...(head ? { deliveryHead: head } : {}), conflicts: [], output: '' }
+  }
+  if (unmerged.length) {
+    const marked = await scanConflictMarkers(target.path, unmerged)
+    if (marked.length) {
+      return {
+        status: 'conflict',
+        conflicts: unmerged,
+        output: combinedOutput(`Unresolved files:\n${marked.join('\n')}`),
+        message: `Conflict markers remain in ${target.path}: ${marked.join(', ')}.`,
+      }
+    }
+  }
+  // The child agent edits files but does not stage them; mark every path resolved
+  // before continuing the rebase.
+  const staged = await gitResult(target.path, ['add', '-A'])
+  if (!staged.ok) {
+    return {
+      status: 'failed',
+      conflicts: [],
+      output: combinedOutput(staged.stderr, staged.stdout),
+      message: `Unable to stage the resolved files in ${target.path}.`,
+    }
+  }
+  const stillUnmerged = await captureUnmergedFiles(target.path)
+  if (stillUnmerged.length) {
+    return {
+      status: 'conflict',
+      conflicts: stillUnmerged,
+      output: combinedOutput(`Unmerged paths:\n${stillUnmerged.join('\n')}`),
+      message: `Unmerged paths remain in ${target.path}.`,
+    }
+  }
+  const continued = await gitResult(target.path, [
+    '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
+    '-c', 'core.editor=true', 'rebase', '--continue',
+  ])
+  const output = combinedOutput(continued.stdout, continued.stderr)
+  if (continued.ok) {
+    const head = await captureGitHead(target.path)
+    if (options.expectedBase && head) {
+      const parent = (await gitResult(target.path, ['rev-parse', `${head}^`])).stdout.trim() || undefined
+      if (parent !== options.expectedBase) {
+        return {
+          status: 'failed',
+          ...(head ? { deliveryHead: head } : {}),
+          conflicts: [],
+          output: combinedOutput(output, `HEAD: ${head}`, `HEAD^: ${parent ?? 'unknown'}`, `Expected base: ${options.expectedBase}`),
+          message: `The continued delivery commit in ${target.path} is not based on the rebase target ${options.expectedBase.slice(0, 12)}; the source repositories were not changed. Cancel the edit and retry the rebase.`,
+        }
+      }
+    }
+    return { status: 'succeeded', committed: true, ...(head ? { deliveryHead: head } : {}), conflicts: [], output }
+  }
+  if (await rebaseInProgress(target.path)) {
+    if (/no changes|nothing to commit/i.test(output)) {
+      return {
+        status: 'failed',
+        conflicts: [],
+        output,
+        message: `The conflict fix left no changes to commit in ${target.path}, so the rebase could not continue. Resolve the conflict again or cancel the edit.`,
+      }
+    }
+    return {
+      status: 'conflict',
+      conflicts: await captureUnmergedFiles(target.path),
+      output,
+      message: `The rebase is still conflicted in ${target.path}.`,
+    }
+  }
+  return { status: 'failed', conflicts: [], output, message: `git rebase --continue failed in ${target.path}.` }
+}
+
+export interface AbortResult {
+  aborted: boolean
+  clean: boolean
+  errors: string[]
+  output: string
+}
+
+/** Idempotently abort a rebase or merge left behind in a worktree. */
+export async function abortRepositoryRebase(target: RepositoryTarget): Promise<AbortResult> {
+  const errors: string[] = []
+  const outputs: string[] = []
+  let aborted = false
+  if (await rebaseInProgress(target.path)) {
+    const result = await gitResult(target.path, ['rebase', '--abort'])
+    outputs.push(result.stdout, result.stderr)
+    if (result.ok) aborted = true
+    else errors.push(`git rebase --abort failed in ${target.path}: ${combinedOutput(result.stderr, result.stdout)}`)
+  }
+  if (await mergeInProgress(target.path)) {
+    const result = await gitResult(target.path, ['merge', '--abort'])
+    outputs.push(result.stdout, result.stderr)
+    if (result.ok) aborted = true
+    else errors.push(`git merge --abort failed in ${target.path}: ${combinedOutput(result.stderr, result.stdout)}`)
+  }
+  const clean = !(await rebaseInProgress(target.path)) && !(await mergeInProgress(target.path))
+  return { aborted, clean, errors, output: combinedOutput(...outputs) }
+}
+
 interface ApplyPlan {
   target: RepositoryTarget
   patchPath: string
   untracked: string[]
   copied: string[]
+  /** True once the patch itself reached the source working tree. */
+  patchApplied: boolean
+}
+
+export type { ApplyPlan }
+
+function expectedHead(target: RepositoryTarget): string | undefined {
+  return target.deliveryHead ?? target.baseHead
+}
+
+function expectedRevision(target: RepositoryTarget): string | undefined {
+  return target.deliveryBaseRevision ?? target.baseRevision
+}
+
+function patchBase(target: RepositoryTarget): string {
+  return target.deliveryBase ?? 'HEAD'
 }
 
 async function removeCopiedFiles(paths: string[], errors: string[]): Promise<void> {
@@ -70,68 +613,136 @@ async function removeCopiedFiles(paths: string[], errors: string[]): Promise<voi
   }
 }
 
+/** Remove untracked files that an interrupted merge copied into a source repository. */
+export async function removeCopiedPaths(paths: string[]): Promise<string[]> {
+  const errors: string[] = []
+  await removeCopiedFiles([...paths], errors)
+  return errors
+}
+
+/**
+ * Validate one isolated target and write its patch. Nothing is applied yet, so
+ * any baseline problem leaves both repositories untouched.
+ */
+export async function prepareRepositoryApply(target: RepositoryTarget): Promise<ApplyPlan> {
+  const expected = expectedRevision(target)
+  if (expected) {
+    const current = await captureRevision(target.sourcePath)
+    if (!current || current !== expected) {
+      throw new Error(`Source repository changed after the run started; apply was blocked: ${target.sourcePath} (expected ${expected.slice(0, 12)}, found ${current ? current.slice(0, 12) : 'none'})`)
+    }
+  }
+  const head = expectedHead(target)
+  const currentHead = await captureGitHead(target.path)
+  if (head) {
+    if (!currentHead) {
+      throw new Error(`Cannot read the isolated worktree HEAD; apply was blocked: ${target.path}`)
+    }
+    if (currentHead !== head) {
+      throw new Error(`The isolated worktree contains new commits (HEAD moved from ${head.slice(0, 12)} to ${currentHead.slice(0, 12)}). Apply only covers uncommitted changes, so applying now would silently drop those commits. Reset the worktree commits or discard this run: ${target.path}`)
+    }
+  }
+  // The patch must describe the delivery relative to something the worktree HEAD
+  // already contains. A baseline that is not an ancestor of HEAD (for example a
+  // stale `deliveryBase` recorded before an aborted rebase) would make
+  // `git diff <base>` the *reverse* of the source commits and silently revert
+  // them in the source working tree, so it is blocked instead.
+  if (target.deliveryBase) {
+    if (!currentHead || !(await isAncestorCommit(target.path, target.deliveryBase, currentHead))) {
+      throw new Error(`The recorded delivery baseline ${target.deliveryBase.slice(0, 12)} is not an ancestor of the isolated worktree HEAD ${currentHead ? currentHead.slice(0, 12) : 'unknown'}; apply was blocked: ${target.path}. Cancel the edit and rebase again, or discard this run.`)
+    }
+  } else if (target.deliveryHead && currentHead && currentHead !== target.baseHead) {
+    throw new Error(`The isolated worktree HEAD ${currentHead.slice(0, 12)} moved off the run baseline without a recorded delivery baseline; apply was blocked: ${target.path}. Cancel the edit and rebase again, or discard this run.`)
+  }
+  const base = patchBase(target)
+  const { stdout: diff } = await git(target.path, ['diff', '--binary', base, '--'])
+  const patchPath = `${target.path}.patch`
+  await writeFile(patchPath, diff, { flag: 'wx' }).catch(async error => {
+    if (error?.code !== 'EEXIST') throw error
+    await writeFile(patchPath, diff)
+  })
+  return { target, patchPath, untracked: await untrackedFiles(target.path), copied: [], patchApplied: false }
+}
+
+/** Apply one prepared plan to its source repository. Throws on the first error. */
+export async function applyPreparedTarget(plan: ApplyPlan): Promise<void> {
+  const { target, patchPath } = plan
+  const { stdout: diff } = await git(target.path, ['diff', '--binary', patchBase(target), '--'])
+  if (diff.trim()) {
+    await git(target.sourcePath, ['apply', patchPath])
+    plan.patchApplied = true
+  }
+  for (const relative of plan.untracked) {
+    const source = resolve(target.path, relative)
+    const destination = resolve(target.sourcePath, relative)
+    const info = await lstat(source)
+    await mkdir(dirname(destination), { recursive: true })
+    if (info.isSymbolicLink()) {
+      await symlink(await readlink(source), destination)
+    } else if (info.isFile()) {
+      await copyFile(source, destination, constants.COPYFILE_EXCL)
+    } else {
+      throw new Error(`Unsupported untracked file type: ${source}`)
+    }
+    plan.copied.push(destination)
+  }
+}
+
+/**
+ * Reverse one applied plan; errors are collected instead of thrown.
+ *
+ * Only the parts that actually reached the source repository are undone, so a
+ * plan that failed before its patch was applied does not report a bogus reversal
+ * error. Calling this on a plan whose patch was applied but whose untracked copy
+ * failed halfway removes exactly the copied files and reverses the patch.
+ */
+export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[]): Promise<void> {
+  if (plan.copied.length) await removeCopiedFiles(plan.copied, errors)
+  if (plan.patchApplied) {
+    await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath]).catch(error => {
+      errors.push(`Failed to reverse the patch in ${plan.target.sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+}
+
+/** Remove the temporary patch file of a plan. */
+export async function removePreparedPatch(plan: ApplyPlan): Promise<void> {
+  await unlink(plan.patchPath).catch(() => {})
+}
+
+/**
+ * Reverse one patch left on disk by an interrupted merge.
+ *
+ * `mergeRun` reverses a failure inline and deletes its patch, so a surviving
+ * patch file means the host died mid-apply; cancel must undo it explicitly.
+ */
+export async function reversePatchFile(sourcePath: string, patchPath: string): Promise<{ ok: boolean; output: string }> {
+  const result = await gitResult(sourcePath, ['apply', '-R', patchPath])
+  return { ok: result.ok, output: combinedOutput(result.stderr, result.stdout) }
+}
+
+/** Delete a patch file that a recovery step no longer needs. */
+export async function removePatchFile(patchPath: string): Promise<void> {
+  await unlink(patchPath).catch(() => {})
+}
+
 export async function applyRepositoryTargets(targets: RepositoryTarget[]): Promise<void> {
   const isolated = targets.filter(target => target.isolated)
   if (!isolated.length) return
-  for (const target of isolated) {
-    const current = await captureRevision(target.sourcePath)
-    if (!current || current !== target.baseRevision) {
-      throw new Error(`Source repository changed after the run started; apply was blocked: ${target.sourcePath}`)
-    }
-    if (target.baseHead) {
-      const { stdout } = await git(target.path, ['rev-parse', 'HEAD']).catch(() => ({ stdout: '' }))
-      const head = stdout.trim()
-      if (!head) {
-        throw new Error(`Cannot read the isolated worktree HEAD; apply was blocked: ${target.path}`)
-      }
-      if (head !== target.baseHead) {
-        throw new Error(`The isolated worktree contains new commits (HEAD moved from ${target.baseHead.slice(0, 12)} to ${head.slice(0, 12)}). Apply only covers uncommitted changes, so applying now would silently drop those commits. Reset the worktree commits or discard this run: ${target.path}`)
-      }
-    }
-  }
   const plans: ApplyPlan[] = []
   try {
-    for (const target of isolated) {
-      const { stdout: diff } = await git(target.path, ['diff', '--binary', 'HEAD', '--'])
-      const patchPath = `${target.path}.patch`
-      await writeFile(patchPath, diff, { flag: 'wx' }).catch(async error => {
-        if (error?.code !== 'EEXIST') throw error
-        await writeFile(patchPath, diff)
-      })
-      const plan: ApplyPlan = { target, patchPath, untracked: await untrackedFiles(target.path), copied: [] }
-      if (diff.trim()) await git(target.sourcePath, ['apply', '--check', patchPath])
-      plans.push(plan)
-    }
+    for (const target of isolated) plans.push(await prepareRepositoryApply(target))
     const applied: ApplyPlan[] = []
     try {
       for (const plan of plans) {
-        const { target, patchPath } = plan
-        const { stdout: diff } = await git(target.path, ['diff', '--binary', 'HEAD', '--'])
-        if (diff.trim()) await git(target.sourcePath, ['apply', patchPath])
+        // Record the plan before applying: a failure between the patch and the
+        // untracked copies must still undo the part that reached the source.
         applied.push(plan)
-        for (const relative of plan.untracked) {
-          const source = resolve(target.path, relative)
-          const destination = resolve(target.sourcePath, relative)
-          const info = await lstat(source)
-          await mkdir(dirname(destination), { recursive: true })
-          if (info.isSymbolicLink()) {
-            await symlink(await readlink(source), destination)
-          } else if (info.isFile()) {
-            await copyFile(source, destination, constants.COPYFILE_EXCL)
-          } else {
-            throw new Error(`Unsupported untracked file type: ${source}`)
-          }
-          plan.copied.push(destination)
-        }
+        await applyPreparedTarget(plan)
       }
     } catch (error) {
       const rollbackErrors: string[] = []
-      for (const plan of [...applied].reverse()) {
-        if (plan.copied.length) await removeCopiedFiles(plan.copied, rollbackErrors)
-        await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath]).catch(rollbackError => {
-          rollbackErrors.push(`Failed to reverse the patch in ${plan.target.sourcePath}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`)
-        })
-      }
+      for (const plan of [...applied].reverse()) await rollbackPreparedTarget(plan, rollbackErrors)
       const message = error instanceof Error ? error.message : String(error)
       if (rollbackErrors.length) {
         throw new Error(`${message}\nRollback was incomplete; the source repositories may contain partially applied changes:\n- ${rollbackErrors.join('\n- ')}`)
@@ -139,7 +750,7 @@ export async function applyRepositoryTargets(targets: RepositoryTarget[]): Promi
       throw error
     }
   } finally {
-    for (const plan of plans) await unlink(plan.patchPath).catch(() => {})
+    for (const plan of plans) await removePreparedPatch(plan)
   }
 }
 
@@ -154,6 +765,9 @@ export async function removeRepositoryTargets(targets: RepositoryTarget[]): Prom
       errors.push(`${target.sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
     }
     await git(target.sourcePath, ['worktree', 'prune']).catch(() => {})
+    if (target.deliveryBranch) {
+      await git(target.sourcePath, ['branch', '-D', target.deliveryBranch]).catch(() => {})
+    }
   }
   if (errors.length) throw new Error(`Some worktrees could not be removed: ${errors.join('; ')}`)
 }

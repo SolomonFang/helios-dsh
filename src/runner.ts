@@ -4,12 +4,14 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import { aggregateRepositoryOutputs, clipText } from './aggregate.js'
-import { loadResolvedConfig, outputJsonSchema } from './config.js'
+import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
 import { deliveryModeSchema, stageOutputSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type RepositoryExecution, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
 import { formatAcceptanceCriterion, formatFinding, formatValidationCheck, latestOutput, type RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
-import { applyRepositoryTargets, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { abortRepositoryRebase, applyRepositoryTargets, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
+import { integrationBusy } from './integration-rules.js'
 import { RunStore, type RunQuery } from './run-store.js'
 
 interface ActiveRun {
@@ -28,6 +30,7 @@ export interface HeliosRuntimeOptions {
   defaultMode?: () => DeliveryMode
   isolationEnabled?: () => boolean
   maxConcurrentRuns?: () => number
+  conflictFixPrompt?: () => string
 }
 
 function cwdOf(agent: Agent): string {
@@ -40,6 +43,23 @@ export function isRootAgent(ctx: Context, agent: Agent): boolean {
   } catch {
     return false
   }
+}
+
+export type InterruptionReason = 'pause' | 'cancel' | 'timeout'
+
+/**
+ * Turn an abort that no other code path persisted into an explicit paused state.
+ * `pause()` and `cancel()` already write their own status before aborting, so only
+ * timeouts (and rare races) reach this helper; leaving the run in `running` would
+ * make it look active forever and block `/helios resume`.
+ */
+export function pauseInterruptedStage(run: RunSnapshot, stageId: string, reason?: InterruptionReason): void {
+  const definition = run.workflow.stages[stageId]
+  const profile = definition ? run.agents[definition.agent] : undefined
+  run.status = 'paused'
+  run.error = reason === 'timeout'
+    ? `Stage ${stageId} timed out after ${profile?.timeoutMs ?? 0}ms.`
+    : `Stage ${stageId} was interrupted before its state could advance; resume when ready.`
 }
 
 async function mapConcurrent<T>(items: T[], limit: number, operation: (item: T, index: number) => Promise<void>): Promise<void> {
@@ -152,11 +172,14 @@ export class HeliosService extends TypertRemoteService {
   private readonly active = new Map<string, ActiveRun>()
   private readonly parents = new Map<string, Agent>()
   private readonly queues = new Map<string, Promise<void>>()
+  private readonly fixes = new Map<string, AbortController>()
 
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
     super(ctx, 'helios')
     ctx.effect(() => () => {
       for (const entry of this.active.values()) entry.controller.abort()
+      for (const controller of this.fixes.values()) controller.abort()
+      this.fixes.clear()
       this.store.close()
     })
   }
@@ -279,6 +302,7 @@ export class HeliosService extends TypertRemoteService {
     const run = runId ? this.store.get(String(agent.session.id), runId) : this.store.latest(String(agent.session.id))
     if (!run) throw new Error(runId ? `Unknown run: ${runId}` : 'No Helios run in this session.')
     this.parents.set(run.id, agent)
+    if (reconcileInterruptedIntegration(run, this.fixes.has(run.id))) this.store.save(agent, run)
     this.pump()
     return run
   }
@@ -364,13 +388,149 @@ export class HeliosService extends TypertRemoteService {
     this.store.save(agent, run)
   }
 
+  private conflictFixProfile(agent: Agent): AgentDefinition | undefined {
+    const config = this.config(agent)
+    return resolveConflictFixAgent(config.agents, this.options.conflictFixPrompt?.() ?? '')
+  }
+
+  private fixRunner(agent: Agent): FixRunner {
+    return async (options) => {
+      const agentOptions: AgentOptions = {
+        ...(options.profile.provider && options.profile.model ? { provider: options.profile.provider, model: options.profile.model } : {}),
+        ...(options.profile.reasoningEffort ? { reasoningEffort: options.profile.reasoningEffort as AgentOptions['reasoningEffort'] } : {}),
+        ...(options.profile.maxTokens ? { maxTokens: options.profile.maxTokens } : {}),
+      }
+      const activation = await this.ctx.subagents.startActivation({
+        provider: options.profile.backend,
+        parent: agent,
+        cwd: options.cwd,
+        label: options.label,
+        name: options.name,
+        prompt: [{ type: 'text', text: options.prompt }],
+        agentPreset: options.profile.preset,
+        agentOptions,
+        maxDepth: 1,
+        delivery: 'caller',
+        signal: options.signal,
+      })
+      return {
+        result: await activation.result,
+        dispose: () => activation.dispose(),
+        childId: String(activation.childId),
+      }
+    }
+  }
+
+  /** Refresh the changed-file list in the background, still through the queue. */
+  private refreshChangesLater(agent: Agent, run: RunSnapshot): void {
+    void this.serialized(agent, async () => {
+      await refreshChanges(run, this.integrationDeps(agent, run))
+    }).catch(error => this.ctx.logger.warn('Helios change collection failed: %o', error))
+  }
+
+  private integrationDeps(agent: Agent, run: RunSnapshot): IntegrationDependencies {
+    return {
+      persist: () => this.store.save(agent, run),
+      logger: this.ctx.logger,
+      fixRunner: this.fixRunner(agent),
+      fixProfile: () => this.conflictFixProfile(agent),
+    }
+  }
+
+  private conflictFixTimeout(agent: Agent): number {
+    return this.conflictFixProfile(agent)?.timeoutMs ?? 600000
+  }
+
+  async rebase(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      await rebaseRun(run, this.integrationDeps(agent, run))
+      return run
+    })
+  }
+
+  async merge(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      await mergeRun(run, this.integrationDeps(agent, run))
+      return run
+    })
+  }
+
+  async abort(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      await abortRun(run, this.integrationDeps(agent, run))
+      return run
+    })
+  }
+
+  async refreshChanges(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      await refreshChanges(run, this.integrationDeps(agent, run))
+      return run
+    })
+  }
+
+  /**
+   * Start the conflict-fix child agent. The command returns immediately; the
+   * child runs outside the queue and the Git writes plus state updates re-enter
+   * `serialized` when it finishes, so no command ever blocks on the model.
+   */
+  async fix(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      const timeout = this.conflictFixTimeout(agent)
+      await startConflictFix(run, this.integrationDeps(agent, run))
+      const controller = new AbortController()
+      this.fixes.set(run.id, controller)
+      const timer = setTimeout(() => controller.abort(), timeout)
+      timer.unref()
+      void this.finishConflictFix(agent, run, controller, timer)
+      return run
+    })
+  }
+
+  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout): Promise<void> {
+    let resolution: FixResolution
+    try {
+      resolution = await resolveConflictWithAgent(run, this.integrationDeps(agent, run), { signal: controller.signal })
+    } catch (error) {
+      resolution = { status: 'failed', error: error instanceof Error ? error.message : String(error) }
+    } finally {
+      clearTimeout(timer)
+      this.fixes.delete(run.id)
+    }
+    try {
+      await this.serialized(agent, async () => {
+        await completeConflictFix(run, this.integrationDeps(agent, run), resolution)
+      })
+    } catch (error) {
+      this.ctx.logger.warn('Helios conflict fix could not finish: %o', error)
+    }
+  }
+
+  private assertNoIntegration(run: RunSnapshot, action: 'apply' | 'discard'): void {
+    if (integrationBusy(run)) throw new Error(`Cannot ${action} while a rebase, merge, or conflict fix is running.`)
+    // Discard removes the worktree outright, so it may abort a conflicted rebase.
+    if (action !== 'discard' && run.integration?.status === 'conflict') {
+      throw new Error(`Cannot ${action} while the rebase is conflicted. Resolve it with AI fix or cancel the edit first.`)
+    }
+  }
+
   async apply(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       if (run.status !== 'completed') throw new Error(`Cannot apply a ${run.status} run.`)
       if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes waiting to be applied.')
+      this.assertNoIntegration(run, 'apply')
       await applyRepositoryTargets(run.repositoryTargets)
       run.deliveryState = 'applied'
+      // The integration state described the pending delivery; it is settled now.
+      delete run.integration
+      // Capture the applied file list before the worktrees disappear.
+      await refreshChanges(run, this.integrationDeps(agent, run))
       this.store.save(agent, run)
       try {
         await removeRepositoryTargets(run.repositoryTargets)
@@ -390,8 +550,14 @@ export class HeliosService extends TypertRemoteService {
         throw new Error('Cancel the active run before discarding its isolated changes.')
       }
       if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes to discard.')
+      this.assertNoIntegration(run, 'discard')
+      for (const target of run.repositoryTargets.filter(item => item.isolated)) {
+        await abortRepositoryRebase(target).catch(error => this.ctx.logger.warn('Helios discard could not abort a pending rebase: %o', error))
+      }
       await removeRepositoryTargets(run.repositoryTargets)
       run.deliveryState = 'discarded'
+      delete run.changes
+      delete run.integration
       this.store.save(agent, run)
       return run
     })
@@ -665,7 +831,9 @@ export class HeliosService extends TypertRemoteService {
       }
       if (!definition.enabled) {
         stage.status = 'completed'
-        this.applyTarget(agent, run, definition.skipTo ?? '@pause')
+        const skippedTo = definition.skipTo ?? '@pause'
+        this.applyTarget(agent, run, skippedTo)
+        if (skippedTo === '@complete') this.refreshChangesLater(agent, run)
         continue
       }
       const latestExecution = stage.history.at(-1)
@@ -678,7 +846,18 @@ export class HeliosService extends TypertRemoteService {
           return
         }
         const completed = await this.executeStage(entry, run, stageId)
-        if (!completed || run.status !== 'running' || entry.controller.signal.aborted) return
+        if (!completed || run.status !== 'running') return
+        if (entry.controller.signal.aborted) {
+          // A stage can still finish successfully after its controller was
+          // aborted (a timeout the provider did not honor, or an abort that
+          // raced completion). Returning here without writing a terminal state
+          // left the run stuck in `running` with a completed stage and no way to
+          // resume. Persist an explicit pause instead; the completed output is
+          // kept and resume continues from the next stage.
+          pauseInterruptedStage(run, stageId, entry.reason)
+          this.store.save(agent, run)
+          return
+        }
         output = stage.history.at(-1)?.output
       }
       if (!output) throw new Error(`Stage ${stageId} completed without output.`)
@@ -693,6 +872,7 @@ export class HeliosService extends TypertRemoteService {
       const target = transition(run, output.outcome)
       if (target === '@pause') run.feedback = output.artifact
       this.applyTarget(agent, run, target)
+      if (target === '@complete') this.refreshChangesLater(agent, run)
     }
   }
 
@@ -750,6 +930,9 @@ export class HeliosService extends TypertRemoteService {
       execution.endedAt = new Date().toISOString()
       stage.status = 'completed'
       this.store.save(agent, run)
+      // Capture the development changes early so review/testing can show a
+      // read-only preview before the run completes.
+      if (stageId === 'development') this.refreshChangesLater(agent, run)
       return true
     } catch (error) {
       execution.status = 'failed'

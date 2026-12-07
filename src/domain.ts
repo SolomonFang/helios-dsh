@@ -269,6 +269,115 @@ export const repositoryTargetSchema = z.object({
   baseRevision: z.string().optional(),
   baseHead: z.string().optional(),
   warning: z.string().optional(),
+  // Recorded when a delivery commit is created in the isolated worktree so the
+  // worktree HEAD may legitimately move off `baseHead` (see AC-023).
+  deliveryHead: z.string().optional(),
+  // Patch baseline for merges after a rebase: the source repository HEAD the
+  // delivery commit was rebased onto.
+  deliveryBase: z.string().optional(),
+  // Source repository content hash accepted as the new baseline after a rebase.
+  deliveryBaseRevision: z.string().optional(),
+  // Temporary branch that carries the delivery commit inside the worktree.
+  deliveryBranch: z.string().max(200).optional(),
+})
+
+export const changeTypeSchema = z.enum(['added', 'modified', 'deleted', 'renamed'])
+
+export const changeFileSchema = z.object({
+  path: z.string().min(1).max(1000),
+  fromPath: z.string().min(1).max(1000).optional(),
+  changeType: changeTypeSchema,
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+  binary: z.boolean().optional(),
+})
+
+export const repositoryChangeSetSchema = z.object({
+  sourcePath: z.string().min(1),
+  path: z.string().min(1),
+  isolated: z.boolean(),
+  base: z.string().min(1),
+  files: z.array(changeFileSchema).max(500).default([]),
+  fileCount: z.number().int().nonnegative().default(0),
+  additions: z.number().int().nonnegative().default(0),
+  deletions: z.number().int().nonnegative().default(0),
+  binaryFiles: z.number().int().nonnegative().default(0),
+  truncated: z.boolean().default(false),
+  warnings: z.array(z.string().max(2000)).max(20).default([]),
+  error: z.string().max(4000).optional(),
+})
+
+export const changeListSchema = z.object({
+  capturedAt: z.string().datetime(),
+  preview: z.boolean().default(false),
+  truncated: z.boolean().default(false),
+  sets: z.array(repositoryChangeSetSchema).max(20).default([]),
+  totalFiles: z.number().int().nonnegative().default(0),
+  totalAdditions: z.number().int().nonnegative().default(0),
+  totalDeletions: z.number().int().nonnegative().default(0),
+  warnings: z.array(z.string().max(2000)).max(20).default([]),
+})
+
+export const integrationActionSchema = z.enum(['rebase', 'merge'])
+
+export const integrationStatusSchema = z.enum(['idle', 'rebasing', 'merging', 'conflict', 'failed', 'fixing', 'succeeded', 'aborted'])
+
+export const integrationConflictSchema = z.object({
+  sourcePath: z.string().min(1),
+  path: z.string().min(1).max(1000),
+})
+
+export const fixAttemptSchema = z.object({
+  status: z.enum(['running', 'succeeded', 'failed']),
+  startedAt: z.string().datetime(),
+  endedAt: z.string().datetime().optional(),
+  model: z.string().max(200).optional(),
+  error: z.string().max(4000).optional(),
+  childSessionId: z.string().optional(),
+})
+
+export const integrationResumePointSchema = z.object({
+  action: integrationActionSchema,
+  sourcePath: z.string().min(1),
+  worktree: z.string().min(1),
+  head: z.string().optional(),
+  base: z.string().optional(),
+  branch: z.string().max(200).optional(),
+  patchPath: z.string().max(2000).optional(),
+  copiedFiles: z.array(z.string().max(2000)).max(200).default([]),
+  sourceStatus: z.string().max(12000).optional(),
+  recordedAt: z.string().datetime(),
+})
+
+export const integrationRollbackSchema = z.object({
+  attempted: z.boolean(),
+  complete: z.boolean(),
+  errors: z.array(z.string().max(4000)).max(50).default([]),
+})
+
+export const integrationStateSchema = z.object({
+  action: integrationActionSchema.optional(),
+  status: integrationStatusSchema,
+  stage: z.string().max(200).optional(),
+  message: z.string().max(12000).optional(),
+  conflicts: z.array(integrationConflictSchema).max(200).default([]),
+  rawOutput: z.string().max(12000).optional(),
+  rawTruncated: z.boolean().optional(),
+  startedAt: z.string().datetime().optional(),
+  endedAt: z.string().datetime().optional(),
+  attempt: z.number().int().nonnegative().default(0),
+  // One recovery point per repository: a multi-repository merge must be able to
+  // reverse every patch it applied, not only the last repository it prepared.
+  resumePoints: z.array(integrationResumePointSchema).max(20).optional(),
+  // Content fingerprint of every textual conflict file captured before the fix
+  // agent runs, so an unchanged file can never be recorded as resolved.
+  conflictFingerprints: z.record(z.string().max(1000), z.string().max(64)).optional(),
+  // Paths that were unmerged at the same moment: a binary file may legitimately
+  // be resolved by keeping one side, so "still unchanged" is accepted only when
+  // the fix staged it (its unmerged entry disappeared).
+  conflictUnmerged: z.array(z.string().max(1000)).max(200).optional(),
+  fixAttempts: z.array(fixAttemptSchema).max(10).default([]),
+  rollback: integrationRollbackSchema.optional(),
 })
 
 export const runPreflightSchema = z.object({
@@ -302,6 +411,8 @@ export const runSnapshotSchema = z.object({
   repositoryTargets: z.array(repositoryTargetSchema).default([]),
   isolationEnabled: z.boolean().optional(),
   deliveryState: z.enum(['pending', 'applied', 'discarded']).optional(),
+  changes: changeListSchema.optional(),
+  integration: integrationStateSchema.optional(),
   preflight: runPreflightSchema.optional(),
   approvalHistory: z.array(approvalDecisionSchema).default([]),
   workflow: workflowDefinitionSchema,
@@ -325,6 +436,17 @@ export type AcceptanceCriterion = z.infer<typeof acceptanceCriterionSchema>
 export type AcceptanceEvidence = z.infer<typeof acceptanceEvidenceSchema>
 export type RepositoryExecution = z.infer<typeof repositoryExecutionSchema>
 export type RepositoryTarget = z.infer<typeof repositoryTargetSchema>
+export type ChangeFile = z.infer<typeof changeFileSchema>
+export type ChangeType = ChangeFile['changeType']
+export type RepositoryChangeSet = z.infer<typeof repositoryChangeSetSchema>
+export type ChangeList = z.infer<typeof changeListSchema>
+export type IntegrationAction = z.infer<typeof integrationActionSchema>
+export type IntegrationStatus = z.infer<typeof integrationStatusSchema>
+export type IntegrationState = z.infer<typeof integrationStateSchema>
+export type IntegrationConflict = z.infer<typeof integrationConflictSchema>
+export type IntegrationResumePoint = z.infer<typeof integrationResumePointSchema>
+export type IntegrationRollback = z.infer<typeof integrationRollbackSchema>
+export type FixAttempt = z.infer<typeof fixAttemptSchema>
 export type StageFinding = z.infer<typeof findingSchema>
 export type ValidationCheck = z.infer<typeof validationCheckSchema>
 export type StageOutput = z.infer<typeof stageOutputSchema>

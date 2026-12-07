@@ -24,6 +24,13 @@ agents:
   #   description: 自定义安全审查 Agent
   #   preset: helios-review
   #   instructions: 检查认证、授权、注入与敏感信息泄漏。
+  # 冲突修复 Agent 不属于工作流阶段：仅在使用“AI 修复”时于隔离 Worktree 内启动。
+  # 默认沿用开发 Agent 的 preset/backend，provider 与 model 留空表示继承会话模型。
+  # conflict-fix:
+  #   preset: helios-development
+  #   provider: deepseek-official
+  #   model: deepseek-flash
+  #   instructions: 只解决冲突，不运行会改变 Git 状态的命令。
 
 workflows:
   default:

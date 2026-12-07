@@ -16,6 +16,14 @@ describe('commandWithRunId', () => {
     expect(commandWithRunId('/helios status', 'run-1')).toBe('/helios status')
     expect(commandWithRunId('/helios run fix the bug', 'run-1')).toBe('/helios run fix the bug')
   })
+
+  it('pins the run id on the integration commands', () => {
+    expect(commandWithRunId('/helios rebase', 'run-1')).toBe('/helios rebase --run run-1')
+    expect(commandWithRunId('/helios merge', 'run-1')).toBe('/helios merge --run run-1')
+    expect(commandWithRunId('/helios fix', 'run-1')).toBe('/helios fix --run run-1')
+    expect(commandWithRunId('/helios abort', 'run-1')).toBe('/helios abort --run run-1')
+    expect(commandWithRunId('/helios changes', 'run-1')).toBe('/helios changes --run run-1')
+  })
 })
 
 describe('attentionKindOf', () => {

@@ -16,6 +16,7 @@ export interface HeliosSettingsValue {
   developmentPrompt: string
   reviewPrompt: string
   testingPrompt: string
+  conflictFixPrompt: string
   requirementsEnabled: boolean | null | undefined
   designEnabled: boolean | null | undefined
   developmentEnabled: boolean | null | undefined
@@ -24,6 +25,12 @@ export interface HeliosSettingsValue {
 }
 
 const agents = ['requirements', 'design', 'development', 'review', 'testing'] as const
+
+/** Roles with editable prompts; conflict fix is not a workflow stage. */
+const promptAgents = [...agents, 'conflict-fix'] as const
+type PromptAgent = typeof promptAgents[number]
+
+const promptField = (id: PromptAgent) => id === 'conflict-fix' ? 'conflictFixPrompt' : `${id}Prompt` as const
 
 const deliveryModes = ['fast', 'standard', 'strict'] as const
 
@@ -110,7 +117,8 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
 
   useEffect(() => {
     if (!snapshot.value || promptsDirty) return
-    setPrompts(Object.fromEntries(agents.map(id => [id, snapshot.value?.[`${id}Prompt`] ?? ''])))
+    const value = snapshot.value
+    setPrompts(Object.fromEntries(promptAgents.map(id => [id, id === 'conflict-fix' ? value.conflictFixPrompt ?? '' : value[`${id}Prompt`] ?? ''])))
   }, [snapshot.value, promptsDirty])
 
   useEffect(() => {
@@ -149,9 +157,9 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
     setSavingPrompts(true)
     setNotice({ text: '', error: false, tab: 'agents' })
     try {
-      const operations = agents.map(id => ({
+      const operations = promptAgents.map(id => ({
         op: 'set' as const,
-        path: [`${id}Prompt`],
+        path: [promptField(id)],
         value: prompts[id] ?? '',
       }))
       const ok = await form.mutate(operations)
@@ -402,7 +410,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             <p style={{ margin: 0, fontSize: 12, lineHeight: 1.65, color: theme.tertiary }}>{t('settings.prompts.description')}</p>
           </div>
           <div style={{ display: 'grid', gap: 9 }}>
-            {agents.map((id, index) => {
+            {promptAgents.map((id, index) => {
               const label = t(`settings.agents.${id}.label`)
               const description = t(`settings.agents.${id}.description`)
               return (

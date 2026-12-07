@@ -60,7 +60,7 @@ function commandFor(item: CenterItem): string | undefined {
   if (item.status === 'waiting_approval') return 'approve'
   if (item.status === 'failed') return 'retry'
   if (item.status === 'paused' && item.error) return 'resume'
-  if (item.status === 'completed' && item.deliveryState === 'pending') return 'apply'
+  if (item.status === 'completed' && item.deliveryState === 'pending') return 'merge'
   return undefined
 }
 
@@ -352,7 +352,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   }, [driver, openDetail, sessionId, t])
 
   const operate = async (item: CenterItem, action: string) => {
-    if ((action === 'apply' || action === 'discard') && !window.confirm(action === 'apply' ? t('center.confirm.apply') : t('center.confirm.discard'))) return
+    if ((action === 'apply' || action === 'merge' || action === 'discard') && !window.confirm(action === 'discard' ? t('center.confirm.discard') : t('center.confirm.apply'))) return
     setBusy(item.id)
     try {
       await driver.execute(item.sessionId, `/helios ${action} --run ${item.id}`)

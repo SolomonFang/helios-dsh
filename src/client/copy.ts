@@ -37,6 +37,7 @@ const ACTION_KEYS: Record<string, HeliosKey> = {
   approve: 'action.approve',
   reject: 'action.reject',
   apply: 'action.apply',
+  merge: 'action.merge',
   discard: 'action.discard',
   retry: 'action.retry',
   resume: 'action.resume',

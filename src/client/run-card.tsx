@@ -6,9 +6,11 @@ import { commandWithRunId } from '../format.js'
 import { actionLabel, formatDateTime, formatDuration, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import type { CardKey } from './locales/card.js'
 import { Icon } from './icons.js'
+import { DeliveryIntegration } from './integration.js'
 import { RUN_RECORD } from '../records.js'
 import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
+import { buttonStyle } from './ui.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -115,28 +117,6 @@ const cardStyle: CSSProperties = {
   boxShadow: `0 1px 2px ${tone(theme.primary, 4)}, 0 10px 32px ${tone(theme.primary, 5)}`,
 }
 
-function buttonStyle(kind: 'primary' | 'secondary' | 'danger', disabled = false): CSSProperties {
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    border: `1px solid ${kind === 'secondary' ? theme.borderStrong : kind === 'danger' ? tone(theme.error, 20) : 'transparent'}`,
-    borderRadius: theme.radiusMedium,
-    minHeight: 38,
-    padding: '8px 14px',
-    font: 'inherit',
-    fontSize: 13,
-    fontWeight: 600,
-    whiteSpace: 'nowrap',
-    cursor: disabled ? 'default' : 'pointer',
-    opacity: disabled ? 0.42 : 1,
-    background: kind === 'primary' ? theme.button : kind === 'danger' ? tone(theme.error, 5) : theme.input,
-    color: kind === 'primary' ? theme.primaryForeground : kind === 'danger' ? theme.error : theme.primary,
-    boxShadow: kind === 'primary' && !disabled ? `0 3px 10px ${tone(theme.button, 16)}` : 'none',
-  }
-}
-
 function severityLabel(t: HeliosTranslate, severity: StageFinding['severity']): string {
   return t(severityKeys[severity])
 }
@@ -160,6 +140,9 @@ function waitingForClarification(run: RunSnapshot): boolean {
 }
 
 function statusText(t: HeliosTranslate, run: RunSnapshot): string {
+  if (run.integration?.status === 'rebasing' || run.integration?.status === 'merging' || run.integration?.status === 'fixing') return t('card.status.integrating')
+  if (run.integration?.status === 'conflict') return t('card.status.integrationConflict')
+  if (run.integration?.status === 'failed') return t('card.status.integrationFailed')
   if (run.status === 'completed' && run.deliveryState === 'pending') return statusLabel(t, 'pending')
   if (run.status === 'completed' && run.deliveryState === 'applied') return t('card.status.applied')
   if (run.status === 'completed' && run.deliveryState === 'discarded') return t('card.status.discarded')
@@ -173,6 +156,9 @@ function statusText(t: HeliosTranslate, run: RunSnapshot): string {
 }
 
 function statusTone(run: RunSnapshot): RunSnapshot['status'] {
+  if (run.integration?.status === 'rebasing' || run.integration?.status === 'merging' || run.integration?.status === 'fixing') return 'running'
+  if (run.integration?.status === 'conflict') return 'waiting_approval'
+  if (run.integration?.status === 'failed') return 'failed'
   if (run.status === 'completed' && run.deliveryState === 'pending') return 'waiting_approval'
   if (run.status === 'completed' && run.deliveryState === 'discarded') return 'cancelled'
   if (run.status === 'paused' && run.error) return 'failed'
@@ -686,13 +672,10 @@ interface ActionBarProps {
 const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
   const dismissRef = useRef<HTMLButtonElement>(null)
   const active = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
-  const pendingIntegration = run.status === 'completed' && run.deliveryState === 'pending'
-  const [integrationAction, setIntegrationAction] = useState<'apply' | 'discard' | null>(null)
 
   useEffect(() => {
-    if (confirmingCancel || integrationAction) dismissRef.current?.focus()
-  }, [confirmingCancel, integrationAction])
-  useEffect(() => setIntegrationAction(null), [run.id])
+    if (confirmingCancel) dismissRef.current?.focus()
+  }, [confirmingCancel])
 
   if (confirmingCancel) {
     return (
@@ -703,19 +686,7 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
       </div>
     )
   }
-  if (integrationAction) {
-    const applying = integrationAction === 'apply'
-    return (
-      <div className="helios-action-bar" role="alertdialog" aria-label={applying ? t('card.integration.applyDialog') : t('card.integration.discardDialog')} aria-modal="false" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 12px', border: `1px solid ${tone(applying ? theme.business : theme.error, 20)}`, borderRadius: theme.radiusMedium, background: tone(applying ? theme.business : theme.error, 5) }}>
-        <span style={{ flex: 1, minWidth: 200, fontSize: 12, lineHeight: 1.6, color: applying ? theme.secondary : theme.error }}>
-          {applying ? t('card.integration.applyExplain') : t('card.integration.discardExplain')}
-        </span>
-        <button type="button" style={buttonStyle(applying ? 'primary' : 'danger', busy)} disabled={busy} onClick={() => { setIntegrationAction(null); onSend(`/helios ${integrationAction}`) }}><Icon name={applying ? 'check' : 'x'} size={14} />{applying ? t('card.integration.applyConfirm') : t('card.integration.discardConfirm')}</button>
-        <button ref={dismissRef} type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => setIntegrationAction(null)}>{t('card.cancel.dismiss')}</button>
-      </div>
-    )
-  }
-  if (!active && run.status !== 'failed' && !pendingIntegration && !busy) return null
+  if (!active && run.status !== 'failed' && !busy) return null
   return (
     <div className="helios-action-bar">
       {run.status === 'waiting_approval' ? <>
@@ -727,10 +698,6 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
       {run.status === 'failed' ? <>
         <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => onSend(buildCommand('retry', feedback))}><Icon name="refresh" size={14} />{t('card.action.retryStage')}</button>
         <span style={{ fontSize: 11, lineHeight: 1.5, color: theme.tertiary }}>{t('card.action.retryStageHint')}</span>
-      </> : null}
-      {pendingIntegration ? <>
-        <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => setIntegrationAction('apply')}><Icon name="check" size={14} />{t('card.action.applyToRepository')}</button>
-        <button type="button" style={buttonStyle('danger', busy)} disabled={busy} onClick={() => setIntegrationAction('discard')}><Icon name="x" size={14} />{t('card.action.discardIsolated')}</button>
       </> : null}
       {active ? <button type="button" style={buttonStyle('danger', busy)} disabled={busy} onClick={onCancelRequest}><Icon name="x" size={14} />{t('card.action.cancelRun')}</button> : null}
       {busy ? <span role="status" className="helios-icon-label" style={{ fontSize: 12, color: theme.tertiary }}><span className="helios-spinner" />{t('card.action.submitting')}</span> : null}
@@ -907,6 +874,8 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
 
       <PreflightSection run={run} t={t} />
       <RepositoryTargets run={run} t={t} />
+
+      <DeliveryIntegration run={run} busy={busy} onSend={command => void send(command)} t={t} />
 
       <div className="helios-meta">
         <span className="helios-meta-item" style={{ color: theme.secondary }}>

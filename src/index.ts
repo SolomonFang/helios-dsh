@@ -23,6 +23,7 @@ export interface Config {
   developmentPrompt: Volatile<string>
   reviewPrompt: Volatile<string>
   testingPrompt: Volatile<string>
+  conflictFixPrompt: Volatile<string>
   requirementsEnabled: Volatile<boolean | undefined>
   designEnabled: Volatile<boolean | undefined>
   developmentEnabled: Volatile<boolean | undefined>
@@ -44,6 +45,7 @@ export const Config = z.object({
   developmentPrompt: z.string().default('').volatile(),
   reviewPrompt: z.string().default('').volatile(),
   testingPrompt: z.string().default('').volatile(),
+  conflictFixPrompt: z.string().default('').volatile(),
   requirementsEnabled: stageOverride(),
   designEnabled: stageOverride(),
   developmentEnabled: stageOverride(),
@@ -64,6 +66,7 @@ export function apply(ctx: Context, config: Config): void {
     defaultMode: () => config.defaultMode.get(),
     isolationEnabled: () => config.worktreeIsolation.get(),
     maxConcurrentRuns: () => config.maxConcurrentRuns.get(),
+    conflictFixPrompt: () => config.conflictFixPrompt.get(),
   })
   registerCommands(ctx, service)
   registerTools(ctx, service)

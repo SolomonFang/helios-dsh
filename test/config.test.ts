@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { loadResolvedConfig } from '../src/config.js'
+import { loadResolvedConfig, resolveConflictFixAgent } from '../src/config.js'
 
 let root = ''
 let home = ''
@@ -75,6 +75,23 @@ describe('loadResolvedConfig', () => {
     expect(config.agents.design?.instructions).toContain('优先复用项目现有模块')
   })
 
+  it('ships a configurable conflict-fix agent outside the workflow stages', () => {
+    const config = loadResolvedConfig(project)
+    expect(config.agents['conflict-fix']?.preset).toBe('helios-development')
+    expect(config.agents['conflict-fix']?.timeoutMs).toBe(600000)
+    expect(Object.values(config.workflows.default?.stages ?? {}).map(stage => stage.agent)).not.toContain('conflict-fix')
+
+    writeFileSync(join(project, '.helios.yml'), 'agents:\n  conflict-fix:\n    provider: deepseek-official\n    model: deepseek-flash\n    instructions: extra rules\n')
+    const overridden = loadResolvedConfig(project)
+    expect(overridden.agents['conflict-fix']).toMatchObject({
+      preset: 'helios-development',
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      instructions: 'extra rules',
+      backend: 'spawn',
+    })
+  })
+
   it('supports an explicit config path instead of the default files', () => {
     const explicit = join(root, 'custom.yml')
     writeFileSync(explicit, 'agents:\n  testing:\n    instructions: custom checks\n')
@@ -94,5 +111,47 @@ describe('loadResolvedConfig', () => {
     ].join('\n'))
     expect(() => loadResolvedConfig(project)).toThrow(/Invalid Helios config/)
     expect(() => loadResolvedConfig(project)).toThrow(/Unknown target stage nowhere/)
+  })
+})
+
+describe('resolveConflictFixAgent', () => {
+  it('inherits the development preset, backend and model by default', () => {
+    const config = loadResolvedConfig(project)
+    const profile = resolveConflictFixAgent(config.agents)
+    expect(profile).toMatchObject({
+      preset: 'helios-development',
+      backend: 'spawn',
+      timeoutMs: 600000,
+      description: '冲突修复：在隔离 Worktree 内解决变基冲突',
+    })
+    expect(profile?.provider).toBeUndefined()
+  })
+
+  it('inherits development overrides unless conflict-fix overrides them', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'agents:',
+      '  development:',
+      '    provider: deepseek-official',
+      '    model: deepseek-pro',
+      '    timeoutMs: 900000',
+    ].join('\n'))
+    const inherited = resolveConflictFixAgent(loadResolvedConfig(project).agents)
+    expect(inherited).toMatchObject({ provider: 'deepseek-official', model: 'deepseek-pro', timeoutMs: 900000 })
+
+    writeFileSync(join(project, '.helios.yml'), [
+      'agents:',
+      '  development:',
+      '    provider: deepseek-official',
+      '    model: deepseek-pro',
+      '    timeoutMs: 900000',
+      '  conflict-fix:',
+      '    provider: another',
+      '    model: another-model',
+      '    timeoutMs: 300000',
+      '    maxTokens: 2048',
+    ].join('\n'))
+    const overridden = resolveConflictFixAgent(loadResolvedConfig(project).agents, 'team rules')
+    expect(overridden).toMatchObject({ provider: 'another', model: 'another-model', timeoutMs: 300000, maxTokens: 2048 })
+    expect(overridden?.instructions).toContain('team rules')
   })
 })

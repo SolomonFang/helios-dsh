@@ -9,8 +9,12 @@ import { promisify } from 'node:util'
 const execute = promisify(execFile)
 const noFollow = constants.O_NOFOLLOW ?? 0
 
-function isHeliosInternalFile(cwd: string, path: string): boolean {
+export function isHeliosInternalFile(cwd: string, path: string): boolean {
   const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const cwdRelative = relative(home, resolve(cwd))
+  // When the scanned directory is itself a Helios worktree, every file under it
+  // would match the worktree prefix; those files belong to the delivery.
+  if (cwdRelative === 'helios-worktrees' || cwdRelative.startsWith(`helios-worktrees${sep}`)) return false
   const internal = relative(home, resolve(cwd, path))
   return ['helios.sqlite', 'helios.sqlite-shm', 'helios.sqlite-wal', 'helios.sqlite-journal'].includes(internal)
     || internal === 'helios-worktrees' || internal.startsWith(`helios-worktrees${sep}`)
@@ -20,7 +24,7 @@ async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
   return execute('git', args, { cwd, maxBuffer, windowsHide: true })
 }
 
-async function openRegularFile(path: string) {
+export async function openRegularFile(path: string) {
   const before = await lstat(path)
   if (!before.isFile()) return undefined
   const handle = await open(path, constants.O_RDONLY | noFollow)
@@ -37,7 +41,7 @@ async function openRegularFile(path: string) {
   }
 }
 
-async function readPrefix(handle: Awaited<ReturnType<typeof open>>, limit: number): Promise<Buffer> {
+export async function readPrefix(handle: Awaited<ReturnType<typeof open>>, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let remaining = limit
   let position = 0
