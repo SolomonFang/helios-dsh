@@ -8,8 +8,6 @@
 
 这不是 Helios 桌面端的移植版，也不需要另开一套工作台：用户继续在 DSH 主会话中提需求，主 Agent 自动识别交付任务并派工，阶段进度和人工审批直接显示在会话里。
 
-当前兼容范围：`@deepseek-ai/dsh >=0.2.2-rc.3 <0.2.3`。Host 侧在 `0.2.2-rc.3` 完成开发基线检查，并在 `0.2.2-rc.5` 验证工具、命令、5 个 Agent 预设和 SQLite 持久化；Client 侧（会话卡片、运行中心、设置页）在 `0.2.2-rc.5` Web 页面中确认已挂载，客户端产物只依赖浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）。
-
 ## 使用体验
 
 ### 主会话自动派工
@@ -135,8 +133,6 @@ Preset 是能力组合，不是完整安全沙箱。更严格的权限控制应�
 
 ## 安装
 
-要求 `@deepseek-ai/dsh >=0.2.2-rc.3 <0.2.3`（已在 `0.2.2-rc.5` 验证）。
-
 ### 从 npm 安装（推荐）
 
 ```bash
@@ -213,6 +209,8 @@ pnpm test        # vitest：流程校验、多仓聚合、配置合并、仓库�
 pnpm typecheck
 pnpm build
 ```
+
+兼容性由 CI 持续验证：[.github/workflows/compat.yml](.github/workflows/compat.yml) 每天把 `@deepseek-ai/dsh*` 升到 npm `latest`，重新 typecheck / build / test，并在最新版 DSH 里实际启动一次插件。
 
 两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
 

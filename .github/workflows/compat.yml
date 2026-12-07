@@ -1,0 +1,62 @@
+name: compat-latest
+
+# Guards the "always works with the latest DSH" promise: once a day, upgrade
+# every @deepseek-ai/dsh* devDependency to `latest`, rebuild, run the suite and
+# boot the plugin under that release. A red run means upstream changed under us.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest-dsh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Upgrade DSH packages to the latest release train
+        run: |
+          # Pin every package to the version of the core release, so the check
+          # never mixes sub-package releases from different trains.
+          export DSH_VERSION="$(npm view @deepseek-ai/dsh version)"
+          deps="$(node -e 'const p=require("./package.json");console.log(Object.keys(p.devDependencies).filter(n=>n.startsWith("@deepseek-ai/dsh")).map(n=>n+"@"+process.env.DSH_VERSION).join(" "))')"
+          echo "Upgrading to $DSH_VERSION: $deps"
+          pnpm add -D $deps
+
+      - name: Typecheck, build and test against latest
+        run: pnpm check
+
+      - name: Boot the plugin under the latest DSH
+        run: |
+          npm install -g @deepseek-ai/dsh@latest
+          dsh --profile compat --from-default-profile web --dump-config >/dev/null
+          dsh plugin --profile compat add "$PWD"
+          dsh --profile compat --no-open --port 3999 > /tmp/dsh-compat.log 2>&1 &
+          server_pid=$!
+          ready=""
+          for _ in $(seq 1 40); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3999/ || true)"
+            if [ -n "$code" ] && [ "$code" != "000" ]; then ready="yes"; break; fi
+            sleep 1
+          done
+          cat /tmp/dsh-compat.log
+          kill "$server_pid" 2>/dev/null || true
+          test -n "$ready"
+          if grep -qiE 'ERR_MODULE_NOT_FOUND|Cannot find package' /tmp/dsh-compat.log; then
+            echo "::error::the plugin failed to load under the latest DSH"
+            exit 1
+          fi
