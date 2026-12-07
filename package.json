@@ -107,5 +107,8 @@
   "bugs": {
     "url": "https://github.com/SolomonFang/helios-dsh/issues"
   },
-  "author": "SolomonFang"
+  "author": "SolomonFang",
+  "publishConfig": {
+    "access": "public"
+  }
 }

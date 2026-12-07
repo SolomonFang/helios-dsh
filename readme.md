@@ -210,6 +210,33 @@ pnpm build
 
 两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
 
+## 发布到 npm
+
+发布由 GitHub Actions 完成，不需要本地 `npm login`。
+
+1. 在仓库 **Settings → Secrets and variables → Actions** 新建 `NPM_TOKEN`，使用 npm Automation token（只勾选 publish 权限即可）。
+2. 修改 `package.json` 的 `version`，提交后打 tag 并推送：
+
+   ```bash
+   git tag v0.1.0
+   git push origin main --tags
+   ```
+
+3. [.github/workflows/release.yml](.github/workflows/release.yml) 会依次执行：安装依赖 → `pnpm check` → 校验 tag 与 `package.json` 版本一致 → 拒绝已发布的版本 → `npm publish --provenance`。
+4. 想先演练不发布：在 Actions 里手动运行 **release**，保持 `dry_run = true`，执行 `npm publish --dry-run` 并输出文件清单。
+
+发布成功后可直接安装：
+
+```bash
+dsh plugin --profile web add helios-dsh
+```
+
+注意：
+
+- CI 固定使用 `registry.npmjs.org`；本地 `npm publish` 若沿用了国内镜像（`registry.npmmirror.com` 只读），需要显式加 `--registry=https://registry.npmjs.org`。
+- 以后可以切换到 npm **Trusted Publishing**（OIDC）并删除 `NPM_TOKEN`；首次发布仍需 token。
+- `--provenance` 依赖公开仓库与 `id-token: write`，二者都已配置。
+
 ## 推荐冒烟路径
 
 1. **构建设置页**：进入“设置 → Helios开发链”，确认能看到自动派工、流程节点和提示词编辑。
