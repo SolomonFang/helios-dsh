@@ -131,16 +131,13 @@ Preset 是能力组合，不是完整安全沙箱。更严格的权限控制应�
 
 ## 安装
 
-构建与检查：
+当前推荐从 GitHub 源码安装（需要本地构建）：
 
 ```bash
+git clone https://github.com/SolomonFang/helios-dsh.git
+cd helios-dsh
 pnpm install
-pnpm check   # typecheck + build + test
-```
-
-安装到现有 Web Profile：
-
-```bash
+pnpm build
 dsh plugin --profile web add "$PWD"
 ```
 
@@ -162,15 +159,15 @@ dsh --profile helios --no-open --port 3081
 
 Profile 已包含 Web 应用，因此启动时不要再追加 `web` 参数。
 
-### 当前只支持目录安装
+### 暂不支持直接用包安装
 
-Host 侧运行时依赖 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-typert-protocol` 和 `@deepseek-ai/schemastery`，它们声明为 `peerDependencies`。DSH Profile 的 `pnpm-workspace.yaml` 使用 `autoInstallPeers: false`，因此 `pnpm pack` 后用 tarball 安装会在加载时报：
+Host 侧运行时依赖 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-typert-protocol` 和 `@deepseek-ai/schemastery`，它们声明为 `peerDependencies`。DSH Profile 的 `pnpm-workspace.yaml` 使用 `autoInstallPeers: false`，因此 `dsh plugin add github:SolomonFang/helios-dsh`、`pnpm pack` 后的 tarball 以及 npm 安装都会在加载时报：
 
 ```text
 ERR_MODULE_NOT_FOUND: Cannot find package '@deepseek-ai/schemastery'
 ```
 
-在这些运行时依赖能以不破坏 Host 单例身份的方式随包解析之前，请使用上面的目录（link）安装方式；`pnpm pack` 产物目前仅用于检查文件清单，不建议直接安装。
+在这些运行时依赖能以不破坏 Host 单例身份的方式随包解析之前，请使用上面的源码目录（link）安装方式。这是当前已知限制，不是使用方式问题。
 
 ## 开发与测试
 
@@ -396,7 +393,7 @@ Slash Command 不再是主要入口，但可用于调试和自动化：
 - 运行状态采用双写：SQLite 保存跨会话索引和完整快照，DSH 官方 `appendPluginRecord` 继续写入 `plugin:helios/run`，用于原会话卡片回放与兼容。
 - SQLite 使用 Node 内置 `node:sqlite`，默认位于 `$DSH_HOME/helios.sqlite`，启用 WAL、外键和 5 秒 busy timeout；`runs` 保存索引字段与 JSON 快照，`run_repositories` 保存逐仓筛选索引。数据库和 Worktree 路径会从 Git 版本指纹中排除，避免保存状态触发重复验收。
 - 旧 Session 事件在对应会话首次加载时自动并入 SQLite，不要求一次性扫描或迁移所有历史文件；未打开过的旧会话不会提前出现在全局列表。
-- 记录包含交付模式、工作流与 Agent 快照、目标仓库与 Worktree、逐仓执行、结构化产物、人工决策、子 Session ID、逐仓代码版本和错误；读写均经过运行时 schema 校验，损坏记录会给出明确错误。
+- 记录包含交付模式、工作流与 Agent 快照、目标仓库与 Worktree、逐仓执行、结构化产物、人工决策、子 Session ID、逐仓代码版本和错误；读写均经过运行时 schema 校验；损坏的历史记录会跳过并告警，不会阻断会话或运行中心。
 - 数据库中的运行带进程归属与心跳。DSH 重启后，只把**归属进程已消失或心跳过期**（2 分钟）的 `running` 运行转为 `paused`；另一个仍在运行的 DSH 进程持有的任务不会被误改。排队中的孤儿运行同样转为 `paused`，避免在不提示的情况下自动产生模型调用，检查后用 UI 或 `/helios resume` 明确恢复。
 - 不同 Profile 共用 `$DSH_HOME/helios.sqlite`，因此同一时刻运行多个 DSH 进程是安全的；跨进程的控制仍应回到原会话执行。
 - 只有最新快照参与恢复，历史中的早期 `running` 快照不会重复生成恢复事件。
@@ -412,3 +409,7 @@ Slash Command 不再是主要入口，但可用于调试和自动化：
 1. 自定义 Agent 和完整流程的可视化编辑器。
 2. 更多执行后端和外部 Agent。
 3. 任务来源、聊天平台和通知等 Helios 桌面端能力。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
