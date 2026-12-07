@@ -33,6 +33,12 @@ jobs:
     if: github.repository == 'SolomonFang/helios-dsh'
     runs-on: ubuntu-latest
     steps:
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run the release workflow from main; the run would otherwise push to main from another branch"
+          exit 1
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
