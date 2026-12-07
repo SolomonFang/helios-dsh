@@ -1,19 +1,26 @@
 name: release
 
-# Publishing is tag-driven (`v0.1.0` → npm), with a manual dry-run for rehearsal.
+# One click: choose patch/minor/major, and this run bumps package.json, commits,
+# tags, publishes to npm and opens a GitHub release. `publish_only` retries just
+# the publish/release half after a failure without bumping again.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: Build and run `npm publish --dry-run` without uploading
+      bump:
+        description: Version bump
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+      publish_only:
+        description: Skip bump/tag; publish the version already in package.json
         type: boolean
-        default: true
+        default: false
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 concurrency:
@@ -21,12 +28,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  release:
     # Never publish from a fork.
     if: github.repository == 'SolomonFang/helios-dsh'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -43,29 +52,44 @@ jobs:
       - name: Typecheck, build and test
         run: pnpm check
 
-      - name: Require the tag to match package.json
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Configure git author
+        if: inputs.publish_only == false
         run: |
-          tag="v$(node -p "require('./package.json').version")"
-          if [ "$tag" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match package.json ($tag)"
-            exit 1
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Refuse to overwrite a published version
+      - name: Bump, commit and tag
+        if: inputs.publish_only == false
+        run: |
+          npm version "${{ inputs.bump }}" -m "release v%s"
+          version="$(node -p "require('./package.json').version")"
+          echo "Releasing v$version"
+          # GITHUB_TOKEN pushes do not re-trigger workflows, so no duplicate run.
+          git push origin HEAD:main --follow-tags
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version="$(node -p "require('./package.json').version")"
           if npm view "helios-dsh@$version" version >/dev/null 2>&1; then
-            echo "::error::helios-dsh@$version is already published; bump package.json first"
-            exit 1
+            echo "helios-dsh@$version is already published; skipping npm publish"
+            exit 0
+          fi
+          npm publish --access public --provenance
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists"
+          else
+            gh release create "$tag" --generate-notes --title "$tag" --target main
           fi
 
-      - name: Publish dry run
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
-        run: npm publish --access public --dry-run
-
-      - name: Publish to npm
-        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --provenance
+      - name: Summary
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          echo "helios-dsh@$version → https://www.npmjs.com/package/helios-dsh/v/$version"

@@ -216,32 +216,27 @@ pnpm build
 
 ## 发布到 npm
 
-当前已发布 `0.1.0`（`https://www.npmjs.com/package/helios-dsh`）。发布由 GitHub Actions 完成，不需要本地 `npm login`。
+发布是一键操作，不需要本地 `npm login`，也不需要手动打 tag。
 
-1. 在仓库 **Settings → Secrets and variables → Actions** 新建 `NPM_TOKEN`，使用 npm Automation token（只勾选 publish 权限即可）。
-2. 修改 `package.json` 的 `version`，提交后打 tag 并推送：
+1. 首次使用前配置 `NPM_TOKEN`：仓库 **Settings → Secrets and variables → Actions**，使用 npm Automation token（只需 publish 权限）。
+2. 打开 **Actions → release → Run workflow**，选择 `patch` / `minor` / `major`，运行。
+3. 该次运行会依次执行：
 
-   ```bash
-   git tag vX.Y.Z
-   git push origin main --tags
-   ```
+   - `pnpm check`（typecheck + build + test）
+   - `npm version <bump>`：更新 `package.json`、提交并创建 `vX.Y.Z` tag
+   - 推送 commit 与 tag 到 `main`
+   - `npm publish --access public --provenance`
+   - 创建 GitHub Release（自动生成 release notes）
 
-3. [.github/workflows/release.yml](.github/workflows/release.yml) 会依次执行：安装依赖 → `pnpm check` → 校验 tag 与 `package.json` 版本一致 → 拒绝已发布的版本 → `npm publish --provenance`。
-4. 想先演练不发布：在 Actions 里手动运行 **release**，保持 `dry_run = true`，执行 `npm publish --dry-run` 并输出文件清单；`dry_run = false` 会直接发布当前 `package.json` 版本，正式发版建议走 tag。
-
-发布成功后可直接安装：
-
-```bash
-dsh plugin --profile web add helios-dsh
-```
+4. **失败重试**：如果版本和 tag 已经推送、但 npm 发布失败，重新运行 release 并勾选 `publish_only`。它只重试发布和 Release，不会再次 bump。
 
 注意：
 
-- **先 bump 再打 tag**：workflow 拒绝覆盖已发布版本，给已发布的版本补 tag 会让该次 release 失败。若要为历史版本补 GitHub Release，请手动创建或先调整该检查。
-- npm 页面上的 readme 是发布时的快照；修改 readme 需要在下一个版本发布后才会同步到 npm。
+- workflow 使用 `GITHUB_TOKEN` 推送，因此不会二次触发 tag 发布；如果 `main` 有分支保护，需要在规则里允许 GitHub Actions 推送。
+- 已发布的版本会自动跳过 npm 发布，重复运行是幂等的。
+- npm 页面上的 readme 是发布时的快照；修改 readme 需要在下一个版本发布后才会同步。
 - CI 固定使用 `registry.npmjs.org`；本地 `npm publish` 若沿用了国内镜像（`registry.npmmirror.com` 只读），需要显式加 `--registry=https://registry.npmjs.org`。
 - 以后可以切换到 npm **Trusted Publishing**（OIDC）并删除 `NPM_TOKEN`；首次发布仍需 token。
-- `--provenance` 依赖公开仓库与 `id-token: write`，二者都已配置。
 
 ## 推荐冒烟路径
 
