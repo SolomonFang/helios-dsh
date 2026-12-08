@@ -1,0 +1,16 @@
+import type { RunSnapshot } from '../domain.js'
+
+type ArtifactRun = Pick<RunSnapshot, 'currentStage' | 'stages'>
+
+export function defaultArtifactStage(run: ArtifactRun): string {
+  const current = run.stages[run.currentStage]
+  if (current?.history.some(item => item.output)) return run.currentStage
+  const latest = Object.entries(run.stages)
+    .flatMap(([id, state]) => state.history.filter(item => item.output).map(item => ({ id, item })))
+    .sort((a, b) => Date.parse(b.item.endedAt ?? b.item.startedAt) - Date.parse(a.item.endedAt ?? a.item.startedAt))[0]
+  return latest?.id ?? run.currentStage
+}
+
+export function followingArtifactStage(run: ArtifactRun, selectedStageId: string, stageChanged: boolean): string {
+  return stageChanged || selectedStageId === run.currentStage ? run.currentStage : defaultArtifactStage(run)
+}

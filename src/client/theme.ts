@@ -850,6 +850,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
 }
 .helios-run-card {
   isolation: isolate;
+  overflow: clip;
 }
 .helios-run-card::after {
   content: '';
@@ -935,6 +936,13 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-run-center > *,
 .helios-run-center-list,
 .helios-run-center-item-main {
+  min-width: 0;
+}
+.helios-run-center-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
   min-width: 0;
 }
 .helios-run-center-hero {
@@ -1166,8 +1174,17 @@ body:not([data-ds-dark-theme]) .helios-themed {
   }
   .helios-run-center-item-actions button,
   .helios-run-center-filters button,
-  .helios-run-center-filters select {
-    min-height: 40px;
+  .helios-run-center-filters select,
+  .helios-run-center-header {
+    min-height: 44px;
+  }
+  .helios-run-center-detail-close {
+    width: 44px;
+    height: 44px;
+    margin-bottom: -56px;
+  }
+  .helios-run-center-detail .helios-run-header-actions {
+    margin-right: 50px;
   }
   .helios-run-center-detail-backdrop {
     padding: 0;
@@ -1281,7 +1298,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
     padding-bottom: 14px !important;
   }
   .helios-run-center-detail .helios-run-header-actions {
-    margin-right: 38px;
+    margin-right: 50px;
   }
   .helios-run-center-detail .helios-action-bar {
     bottom: 0;
@@ -1386,6 +1403,21 @@ body:not([data-ds-dark-theme]) .helios-themed {
   }
   .helios-workflow-item select {
     margin-left: 39px;
+  }
+  .helios-tab,
+  .helios-switch,
+  .helios-details > summary,
+  .helios-agent-details > summary {
+    min-height: 44px;
+  }
+  .helios-link-button {
+    min-height: 44px !important;
+  }
+  .helios-themed select,
+  .helios-action-bar > button,
+  .helios-changes-actions > button,
+  .helios-run-header-actions button {
+    min-height: 44px !important;
   }
 }
 @media (max-width: 380px) {
@@ -1566,6 +1598,9 @@ body:not([data-ds-dark-theme]) .helios-themed {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .helios-themed,
+  .helios-themed::before,
+  .helios-themed::after,
   .helios-themed *,
   .helios-themed *::before,
   .helios-themed *::after {

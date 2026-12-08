@@ -17,6 +17,7 @@ import { Icon } from './icons.js'
 import type { CardKey } from './locales/card.js'
 import { buttonStyle } from './ui.js'
 import { theme, tone } from './theme.js'
+import { InlineConfirmation } from './confirmation.js'
 
 const GROUP_LIMIT = 8
 
@@ -316,7 +317,6 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
       return next
     })
   }
-  const confirmKind = confirm === 'discard' ? 'danger' : confirm === 'merge' ? 'primary' : 'secondary'
   const confirmExplain = confirm === 'rebase'
     ? t('card.integration.rebaseExplain')
     : confirm === 'merge' ? t('card.integration.mergeExplain') : t('card.integration.discardExplain')
@@ -385,20 +385,20 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
       ) : null}
 
       {confirm ? (
-        <div className="helios-action-bar" role="alertdialog" aria-label={confirmDialog} aria-modal="false" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 12px', border: `1px solid ${tone(confirm === 'discard' ? theme.error : theme.business, 20)}`, borderRadius: theme.radiusMedium, background: tone(confirm === 'discard' ? theme.error : theme.business, 5) }}>
-          <span style={{ flex: 1, minWidth: 200, fontSize: 12, lineHeight: 1.6, color: confirm === 'discard' ? theme.error : theme.secondary }}>{confirmExplain}</span>
-          <button
-            type="button"
-            style={buttonStyle(confirmKind, busy)}
-            disabled={busy}
-            onClick={() => {
-              const action = confirm
-              setConfirm(null)
-              if (action) onSend(`/helios ${action}`)
-            }}
-          >{confirmConfirm}</button>
-          <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => setConfirm(null)}>{t('card.cancel.dismiss')}</button>
-        </div>
+        <InlineConfirmation
+          label={confirmDialog}
+          description={confirmExplain}
+          confirmLabel={confirmConfirm}
+          dismissLabel={t('card.cancel.dismiss')}
+          kind={confirm === 'discard' ? 'danger' : confirm === 'merge' ? 'primary' : 'secondary'}
+          busy={busy}
+          onConfirm={() => {
+            const action = confirm
+            setConfirm(null)
+            if (action) onSend(`/helios ${action}`)
+          }}
+          onDismiss={() => setConfirm(null)}
+        />
       ) : null}
 
       {visibility.mode === 'discarded'

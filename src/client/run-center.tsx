@@ -5,6 +5,7 @@ import { actionLabel, formatDateTime, modeLabel, stageLabel, statusLabel, type H
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
+import { conciseTaskLabel, runCenterPollDelay, shouldNotifyRunTransition } from './run-center-logic.js'
 
 export type CenterItem = ReturnType<typeof runCenterItem>
 
@@ -82,7 +83,7 @@ export function RunCenterHeader({ sessionId, driver, store, t, onOpen }: RunCent
     let failures = 0
     const schedule = () => {
       if (disposed || document.hidden) return
-      const delay = failures === 0 ? 5000 : Math.min(5000 * 2 ** failures, 60000)
+      const delay = runCenterPollDelay(failures)
       window.clearTimeout(timer)
       timer = window.setTimeout(() => void loadCount(), delay)
     }
@@ -163,6 +164,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const detailIdRef = useRef<string | undefined>(undefined)
   const previousStates = useRef(new Map<string, string>())
   const detailRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const detailTriggerRef = useRef<HTMLElement | null>(null)
   const detailId = detail?.id
 
@@ -179,16 +181,26 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   useEffect(() => {
     inspectSeq.current += 1
     detailIdRef.current = undefined
+    previousStates.current.clear()
+    store.setCount(0)
+    setCatalog([])
     setDetail(undefined)
     setDetailError('')
     setInspecting('')
+    setBusy('')
     setError('')
     setAttention(false)
     setStatus('')
     setWorkspace('')
     setRepository('')
     setMode('')
-  }, [sessionId])
+  }, [sessionId, store])
+
+  useEffect(() => {
+    setRuns([])
+    setLoading(true)
+    setError('')
+  }, [attention, mode, repository, sessionId, status, workspace])
 
   const loadCatalog = useCallback(async (current: number) => {
     const payload = await driver.query(sessionId, {})
@@ -235,14 +247,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       for (const run of catalogRuns) {
         const key = `${run.status}:${run.deliveryState ?? ''}`
         const previous = previousStates.current.get(run.id)
-        if (previous && previous !== key && notificationState === 'granted' && document.hidden) {
-          const notify = ['waiting_approval', 'completed', 'failed'].includes(run.status) || (run.status === 'paused' && run.error)
-          if (notify) {
-            try {
-              new Notification(t('center.notification.title', { status: statusLabel(t, run.deliveryState === 'pending' ? 'pending' : run.status) }), { body: run.task.slice(0, 140), tag: `helios-center-${run.id}` })
-            } catch {
-              // 通知构造失败只影响提示，不应污染数据错误状态
-            }
+        if (shouldNotifyRunTransition(run, previous, notificationState, document.hidden)) {
+          try {
+            new Notification(t('center.notification.title', { status: statusLabel(t, run.deliveryState === 'pending' ? 'pending' : run.status) }), { body: run.task.slice(0, 140), tag: `helios-center-${run.id}` })
+          } catch {
+            // 通知构造失败只影响提示，不应污染数据错误状态
           }
         }
         previousStates.current.set(run.id, key)
@@ -257,13 +266,13 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     let inFlight = false
     let failures = 0
     const schedule = () => {
-      if (disposed || document.hidden) return
-      const delay = failures === 0 ? 5000 : Math.min(5000 * 2 ** failures, 60000)
+      if (disposed) return
+      const delay = runCenterPollDelay(failures)
       window.clearTimeout(timer)
       timer = window.setTimeout(() => void run(), delay)
     }
     const run = async () => {
-      if (disposed || inFlight || document.hidden) return
+      if (disposed || inFlight) return
       inFlight = true
       let ok: boolean | undefined = false
       try {
@@ -277,8 +286,8 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       schedule()
     }
     const handleVisibility = () => {
-      window.clearTimeout(timer)
       if (document.hidden) return
+      window.clearTimeout(timer)
       failures = 0
       void run()
     }
@@ -293,9 +302,34 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   }, [refresh])
 
   useEffect(() => {
+    const content = contentRef.current
+    if (!content) return
+    if (detailId) {
+      content.setAttribute('inert', '')
+      content.setAttribute('aria-hidden', 'true')
+    } else {
+      content.removeAttribute('inert')
+      content.removeAttribute('aria-hidden')
+    }
+    return () => {
+      content.removeAttribute('inert')
+      content.removeAttribute('aria-hidden')
+    }
+  }, [detailId])
+
+  useEffect(() => {
     if (!detailId || !detailRef.current) return
     const dialog = detailRef.current
     const previousBodyOverflow = document.body.style.overflow
+    const scrollLocks: Array<{ element: HTMLElement; overflowY: string }> = []
+    let ancestor = dialog.parentElement
+    while (ancestor) {
+      if (/(auto|scroll)/.test(getComputedStyle(ancestor).overflowY)) {
+        scrollLocks.push({ element: ancestor, overflowY: ancestor.style.overflowY })
+        ancestor.style.overflowY = 'hidden'
+      }
+      ancestor = ancestor.parentElement
+    }
     document.body.style.overflow = 'hidden'
     const focusable = () => [...dialog.querySelectorAll<HTMLElement>(focusableSelector)]
       .filter(element => element.getClientRects().length > 0 && element.getAttribute('aria-hidden') !== 'true')
@@ -327,6 +361,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => {
+      for (const lock of scrollLocks) lock.element.style.overflowY = lock.overflowY
       document.body.style.overflow = previousBodyOverflow
       document.removeEventListener('keydown', handleKeyDown)
       detailTriggerRef.current?.focus()
@@ -416,6 +451,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
 
   return (
     <div className="helios-themed helios-run-center">
+      <div ref={contentRef} className="helios-run-center-content">
       <header className="helios-run-center-hero">
         <div>
           <div className="helios-eyebrow">{t('center.hero.eyebrow')}</div>
@@ -461,14 +497,14 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
         {runs.map(run => {
           const action = commandFor(run)
           const label = action ? actionLabel(t, action) : ''
-          const titleId = `helios-run-task-${run.id.replace(/[^A-Za-z0-9_-]/g, '-')}`
+          const taskLabel = conciseTaskLabel(run.task)
           const displayStatus = run.deliveryState === 'pending' ? 'pending' : run.status === 'paused' && run.error ? 'pausedError' : run.status
           const showError = run.error && run.status !== 'cancelled' && run.status !== 'completed'
           return (
-            <article key={run.id} className="helios-run-center-item" data-attention={Boolean(run.attentionKind)} aria-labelledby={titleId}>
+            <article key={run.id} className="helios-run-center-item" data-attention={Boolean(run.attentionKind)} aria-label={taskLabel}>
               <div className="helios-run-center-item-main">
                 <div className="helios-run-center-item-title">
-                  <strong id={titleId}>{run.task}</strong>
+                  <strong>{run.task}</strong>
                   <span data-status={displayStatus}>{statusLabel(t, displayStatus)}{run.currentStage ? ` · ${stageLabel(t, run.currentStage)}` : ''}</span>
                 </div>
                 <div className="helios-run-center-item-meta">
@@ -477,14 +513,15 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                 {showError ? <div className="helios-run-center-item-error">{run.error}</div> : null}
               </div>
               <div className="helios-run-center-item-actions">
-                {action ? <button type="button" className="helios-primary-action" disabled={busy === run.id} aria-label={t('center.item.actionAria', { action: label, task: run.task })} onClick={() => void operate(run, action)}>{label}</button> : null}
-                {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-label={t('center.item.discardAria', { task: run.task })} onClick={() => void operate(run, 'discard')}>{actionLabel(t, 'discard')}</button> : null}
-                <button type="button" disabled={inspecting !== ''} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: run.task })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <><span className="helios-spinner" />{t('center.actions.loadingDetail')}</> : actionLabel(t, 'detail')}</button>
-                {driver.openSession ? <button type="button" aria-label={t('center.item.openSessionAria', { task: run.task })} onClick={() => driver.openSession?.(run.sessionId)}>{actionLabel(t, 'openSession')}</button> : null}
+                {action ? <button type="button" className="helios-primary-action" disabled={busy === run.id} aria-label={t('center.item.actionAria', { action: label, task: taskLabel })} onClick={() => void operate(run, action)}>{label}</button> : null}
+                {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-label={t('center.item.discardAria', { task: taskLabel })} onClick={() => void operate(run, 'discard')}>{actionLabel(t, 'discard')}</button> : null}
+                <button type="button" disabled={inspecting !== ''} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <><span className="helios-spinner" />{t('center.actions.loadingDetail')}</> : actionLabel(t, 'detail')}</button>
+                {driver.openSession ? <button type="button" aria-label={t('center.item.openSessionAria', { task: taskLabel })} onClick={() => driver.openSession?.(run.sessionId)}>{actionLabel(t, 'openSession')}</button> : null}
               </div>
             </article>
           )
         })}
+      </div>
       </div>
 
       {detail ? (

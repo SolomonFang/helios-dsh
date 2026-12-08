@@ -11,6 +11,8 @@ import { RUN_RECORD } from '../records.js'
 import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
+import { InlineConfirmation } from './confirmation.js'
+import { defaultArtifactStage, followingArtifactStage } from './run-card-logic.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -164,15 +166,6 @@ function statusTone(run: RunSnapshot): RunSnapshot['status'] {
   if (run.status === 'paused' && run.error) return 'failed'
   if (waitingForClarification(run)) return 'waiting_approval'
   return run.status
-}
-
-function defaultArtifactStage(run: RunSnapshot): string {
-  const current = run.stages[run.currentStage]
-  if (current?.history.some(item => item.output)) return run.currentStage
-  const latest = Object.entries(run.stages)
-    .flatMap(([id, state]) => state.history.filter(item => item.output).map(item => ({ id, item })))
-    .sort((a, b) => Date.parse(b.item.endedAt ?? b.item.startedAt) - Date.parse(a.item.endedAt ?? a.item.startedAt))[0]
-  return latest?.id ?? run.currentStage
 }
 
 function latestRevision(run: RunSnapshot, stageId: string): string | undefined {
@@ -670,20 +663,23 @@ interface ActionBarProps {
 }
 
 const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
-  const dismissRef = useRef<HTMLButtonElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
   const active = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
-
-  useEffect(() => {
-    if (confirmingCancel) dismissRef.current?.focus()
-  }, [confirmingCancel])
 
   if (confirmingCancel) {
     return (
-      <div className="helios-action-bar" role="alertdialog" aria-label={t('card.cancel.dialog')} aria-modal="false" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 12px', border: `1px solid ${tone(theme.error, 20)}`, borderRadius: theme.radiusMedium, background: tone(theme.error, 5) }}>
-        <span style={{ flex: 1, minWidth: 200, fontSize: 12, lineHeight: 1.6, color: theme.error }}>{t('card.cancel.explain', { detail: run.deliveryState === 'pending' ? t('card.cancel.keepWorktree') : t('card.cancel.keepChanges') })}</span>
-        <button type="button" style={buttonStyle('danger', busy)} disabled={busy} onClick={onCancelConfirm}><Icon name="x" size={14} />{t('card.cancel.confirm')}</button>
-        <button ref={dismissRef} type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={onCancelDismiss}>{t('card.cancel.dismiss')}</button>
-      </div>
+      <InlineConfirmation
+        label={t('card.cancel.dialog')}
+        description={t('card.cancel.explain', { detail: run.deliveryState === 'pending' ? t('card.cancel.keepWorktree') : t('card.cancel.keepChanges') })}
+        confirmLabel={t('card.cancel.confirm')}
+        dismissLabel={t('card.cancel.dismiss')}
+        kind="danger"
+        busy={busy}
+        confirmIcon={<Icon name="x" size={14} />}
+        returnFocusRef={cancelRef}
+        onConfirm={onCancelConfirm}
+        onDismiss={onCancelDismiss}
+      />
     )
   }
   if (!active && run.status !== 'failed' && !busy) return null
@@ -699,7 +695,7 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
         <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => onSend(buildCommand('retry', feedback))}><Icon name="refresh" size={14} />{t('card.action.retryStage')}</button>
         <span style={{ fontSize: 11, lineHeight: 1.5, color: theme.tertiary }}>{t('card.action.retryStageHint')}</span>
       </> : null}
-      {active ? <button type="button" style={buttonStyle('danger', busy)} disabled={busy} onClick={onCancelRequest}><Icon name="x" size={14} />{t('card.action.cancelRun')}</button> : null}
+      {active ? <button ref={cancelRef} type="button" style={buttonStyle('danger', busy)} disabled={busy} onClick={onCancelRequest}><Icon name="x" size={14} />{t('card.action.cancelRun')}</button> : null}
       {busy ? <span role="status" className="helios-icon-label" style={{ fontSize: 12, color: theme.tertiary }}><span className="helios-spinner" />{t('card.action.submitting')}</span> : null}
     </div>
   )
@@ -744,6 +740,7 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
   const [notificationBusy, setNotificationBusy] = useState(false)
   const [notificationHint, setNotificationHint] = useState('')
   const previousNotificationState = useRef({ id: run.id, status: run.status })
+  const previousStageId = useRef(run.currentStage)
 
   const current = run.stages[run.currentStage]
   const currentDefinition = run.workflow.stages[run.currentStage]
@@ -759,6 +756,7 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
     : approvalTarget === '@complete' ? t('card.approve.complete') : t('card.approve.continue')
 
   useEffect(() => {
+    previousStageId.current = run.currentStage
     setSelectedStageId(defaultArtifactStage(run))
     setSelectedAttempt(null)
     setSelectionPinned(false)
@@ -771,8 +769,10 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
   }, [run.id])
 
   useEffect(() => {
+    const stageChanged = previousStageId.current !== run.currentStage
+    previousStageId.current = run.currentStage
     if (selectionPinned) return
-    setSelectedStageId(defaultArtifactStage(run))
+    setSelectedStageId(selected => followingArtifactStage(run, selected, stageChanged))
     setSelectedAttempt(null)
   }, [run.id, run.currentStage, run.status, selectionPinned])
 
@@ -837,7 +837,7 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
   const handleBackToCurrent = useCallback(() => {
     setSelectedStageId(run.currentStage)
     setSelectedAttempt(null)
-    setSelectionPinned(true)
+    setSelectionPinned(false)
   }, [run.currentStage])
 
   const handleSelectAttempt = useCallback((attempt: number) => {
