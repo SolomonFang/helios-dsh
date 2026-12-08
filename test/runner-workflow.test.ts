@@ -151,6 +151,27 @@ describe('HeliosService workflow contracts', () => {
     expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review'])
   })
 
+  it('deletes only terminal runs without pending isolated changes', async () => {
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'delete a delivered feature')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await expect(service!.delete(agent, started.id)).rejects.toThrow(/Cancel it first/)
+
+    await service!.approve(agent, design.id, 'design accepted')
+    const completedRun = await waitFor(started.id, run => run.status === 'completed')
+    completedRun.deliveryState = 'pending'
+    service!.store.save(agent, completedRun)
+    await expect(service!.delete(agent, started.id)).rejects.toThrow(/Apply or discard/)
+
+    completedRun.deliveryState = 'discarded'
+    service!.store.save(agent, completedRun)
+    const deleted = await service!.delete(agent, started.id)
+    expect(deleted.deletedAt).toBeDefined()
+    await expect(service!.get(agent, started.id)).rejects.toThrow(/Unknown run/)
+    expect(await service!.listRuns(agent)).toEqual([])
+    expect(await service!.listAllRunItems(agent)).toEqual([])
+  })
+
   it('uses clarification pauses instead of approval gates for design needs_clarification', async () => {
     setup({
       requirements: [

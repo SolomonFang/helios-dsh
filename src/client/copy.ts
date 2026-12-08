@@ -45,6 +45,7 @@ const ACTION_KEYS: Record<string, HeliosKey> = {
   resume: 'action.resume',
   pause: 'action.pause',
   cancel: 'action.cancel',
+  delete: 'action.delete',
   detail: 'action.detail',
   openSession: 'action.openSession',
   refresh: 'action.refresh',

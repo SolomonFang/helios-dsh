@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
+import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
 
 describe('run center logic', () => {
   it('maps every built-in stage and terminal state into the six kanban columns', () => {
@@ -49,6 +49,17 @@ describe('run center logic', () => {
     expect([...label]).toHaveLength(81)
     expect(label.endsWith('…')).toBe(true)
     expect(conciseTaskLabel(`${'😀'.repeat(80)}x`)).toBe(`${'😀'.repeat(80)}…`)
+  })
+
+  it('allows deletion only after execution and isolated delivery are settled', () => {
+    expect(canDeleteRun({ status: 'completed' })).toBe(true)
+    expect(canDeleteRun({ status: 'cancelled' })).toBe(true)
+    expect(canDeleteRun({ status: 'failed' })).toBe(true)
+    expect(canDeleteRun({ status: 'running' })).toBe(false)
+    expect(canDeleteRun({ status: 'waiting_approval' })).toBe(false)
+    expect(canDeleteRun({ status: 'completed', deliveryState: 'pending' })).toBe(false)
+    expect(canDeleteRun({ status: 'completed', deliveryState: 'applied' })).toBe(true)
+    expect(canDeleteRun({ status: 'completed', deliveryState: 'discarded' })).toBe(true)
   })
 
   it('keeps approvals out of quick commands and exposes only safe shortcuts', () => {

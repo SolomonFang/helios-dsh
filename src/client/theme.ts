@@ -1662,6 +1662,10 @@ body:not([data-ds-dark-theme]) .helios-themed {
   font-weight: 580;
   cursor: pointer;
 }
+.helios-run-center-card-actions button:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
 .helios-run-center-card-actions button.helios-primary-action {
   border-color: color-mix(in srgb, var(--dsw-alias-button-primary-fill) 28%, transparent);
   background: var(--dsw-alias-button-primary-fill);

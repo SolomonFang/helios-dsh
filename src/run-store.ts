@@ -318,7 +318,8 @@ export class RunStore {
 
   get(sessionId: string, runId: string): RunSnapshot | undefined {
     this.touch(sessionId)
-    return this.sessions.get(sessionId)?.get(runId)
+    const run = this.sessions.get(sessionId)?.get(runId)
+    return run?.deletedAt ? undefined : run
   }
 
   latest(sessionId: string): RunSnapshot | undefined {
@@ -328,11 +329,12 @@ export class RunStore {
   list(sessionId: string): RunSnapshot[] {
     this.touch(sessionId)
     return [...(this.sessions.get(sessionId)?.values() ?? [])]
+      .filter(run => !run.deletedAt)
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   }
 
   private whereClause(query: RunQuery): { where: string; parameters: string[] } {
-    const conditions: string[] = []
+    const conditions: string[] = [`json_extract(runs.snapshot, '$.deletedAt') IS NULL`]
     const parameters: string[] = []
     if (query.status) {
       conditions.push('runs.status = ?')
@@ -387,12 +389,12 @@ export class RunStore {
   }
 
   getGlobal(runId: string): RunSnapshot | undefined {
-    const row = this.ensureOpen().prepare('SELECT snapshot FROM runs WHERE id = ?').get(runId)
+    const row = this.ensureOpen().prepare(`SELECT snapshot FROM runs WHERE id = ? AND json_extract(snapshot, '$.deletedAt') IS NULL`).get(runId)
     return row ? this.fromRow(row) : undefined
   }
 
   attentionCount(): number {
-    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition}`).get() as { count: number }
+    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition} AND json_extract(snapshot, '$.deletedAt') IS NULL`).get() as { count: number }
     return row.count
   }
 

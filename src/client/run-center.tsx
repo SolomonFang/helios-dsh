@@ -6,7 +6,7 @@ import { actionLabel, formatDateTime, modeLabel, stageLabel, statusLabel, type H
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition, type RunCenterColumnId } from './run-center-logic.js'
+import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition, type RunCenterColumnId } from './run-center-logic.js'
 import { InlineConfirmation } from './confirmation.js'
 
 export type CenterItem = ReturnType<typeof runCenterItem>
@@ -129,7 +129,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [loading, setLoading] = useState(true)
   const [manualRefreshing, setManualRefreshing] = useState(false)
   const [busy, setBusy] = useState('')
-  const [confirmation, setConfirmation] = useState<{ item: CenterItem; action: 'merge' | 'discard' | 'cancel' } | undefined>()
+  const [confirmation, setConfirmation] = useState<{ item: CenterItem; action: 'merge' | 'discard' | 'cancel' | 'delete' } | undefined>()
   const [error, setError] = useState('')
   const [moveFeedback, setMoveFeedback] = useState('')
   const [detailError, setDetailError] = useState('')
@@ -378,9 +378,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setMoveFeedback('')
     try {
       await driver.execute(item.sessionId, commandWithRunId(`/helios ${action}${feedback ? ` ${feedback}` : ''}`, item.id))
+      if (action === 'delete' && detailIdRef.current === item.id) closeDetail()
       await refresh()
-      if (detailIdRef.current === item.id) await inspect(item.id)
-      if (action === 'approve' || action === 'reject' || action === 'cancel') setMoveFeedback(t(`center.drag.${action === 'cancel' ? 'cancelled' : action}`))
+      if (action !== 'delete' && detailIdRef.current === item.id) await inspect(item.id)
+      if (action === 'delete') setMoveFeedback(t('center.actions.deleted'))
+      else if (action === 'approve' || action === 'reject' || action === 'cancel') setMoveFeedback(t(`center.drag.${action === 'cancel' ? 'cancelled' : action}`))
     } catch (cause) {
       setError(describeError(t, cause))
     } finally {
@@ -388,7 +390,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     }
   }
   const operate = async (item: CenterItem, action: string) => {
-    if (action === 'merge' || action === 'discard' || action === 'cancel') {
+    if (action === 'merge' || action === 'discard' || action === 'cancel' || action === 'delete') {
       setConfirmation({ item, action })
       return
     }
@@ -523,11 +525,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       {detailError && !detail ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
       {confirmation ? (
         <InlineConfirmation
-          label={t(confirmation.action === 'discard' ? 'center.confirm.discardTitle' : confirmation.action === 'cancel' ? 'center.confirm.cancelTitle' : 'center.confirm.mergeTitle')}
-          description={t(confirmation.action === 'discard' ? 'center.confirm.discard' : confirmation.action === 'cancel' ? 'center.confirm.cancel' : 'center.confirm.merge')}
+          label={t(confirmation.action === 'discard' ? 'center.confirm.discardTitle' : confirmation.action === 'cancel' ? 'center.confirm.cancelTitle' : confirmation.action === 'delete' ? 'center.confirm.deleteTitle' : 'center.confirm.mergeTitle')}
+          description={t(confirmation.action === 'discard' ? 'center.confirm.discard' : confirmation.action === 'cancel' ? 'center.confirm.cancel' : confirmation.action === 'delete' ? 'center.confirm.delete' : 'center.confirm.merge')}
           confirmLabel={actionLabel(t, confirmation.action)}
           dismissLabel={t('card.cancel.dismiss')}
-          kind={confirmation.action === 'discard' || confirmation.action === 'cancel' ? 'danger' : 'primary'}
+          kind={confirmation.action === 'merge' ? 'primary' : 'danger'}
           busy={busy === confirmation.item.id}
           onConfirm={() => {
             const pending = confirmation
@@ -579,6 +581,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                   const displayStatus = runCenterDisplayStatus(run)
                   const showError = run.error && run.status !== 'cancelled' && run.status !== 'completed'
                   const canDrag = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
+                  const deletable = canDeleteRun(run)
                   return (
                     <article
                       key={run.id}
@@ -613,6 +616,14 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                         {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-label={t('center.item.discardAria', { task: taskLabel })} onClick={() => void operate(run, 'discard')}>{actionLabel(t, 'discard')}</button> : null}
                         <button type="button" disabled={inspecting !== ''} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <span className="helios-spinner" /> : <Icon name="chevron" size={13} />}{actionLabel(t, 'detail')}</button>
                         {driver.openSession ? <button type="button" className="helios-run-center-card-open" aria-label={t('center.item.openSessionAria', { task: taskLabel })} onClick={() => driver.openSession?.(run.sessionId)}><Icon name="arrow" size={13} />{actionLabel(t, 'openSession')}</button> : null}
+                        <button
+                          type="button"
+                          className="helios-danger-action helios-run-center-card-delete"
+                          disabled={!deletable || busy === run.id}
+                          title={deletable ? t('center.confirm.deleteTitle') : run.deliveryState === 'pending' ? t('center.item.deletePendingHint') : t('center.item.deleteActiveHint')}
+                          aria-label={t('center.item.deleteAria', { task: taskLabel })}
+                          onClick={() => void operate(run, 'delete')}
+                        ><Icon name="x" size={13} />{actionLabel(t, 'delete')}</button>
                       </div>
                     </article>
                   )

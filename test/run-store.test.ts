@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RunStore, ownerIsAlive } from '../src/run-store.js'
 import { makeRun } from './helpers.js'
@@ -69,6 +70,45 @@ describe('ownerIsAlive', () => {
     expect(ownerIsAlive('4242-abc', '2026-12-01T00:00:00.000Z', now, () => true)).toBe(true)
     expect(ownerIsAlive('4242-abc', '2026-12-01T00:00:00.000Z', now, () => false)).toBe(false)
     expect(ownerIsAlive('4242-abc', '2026-11-30T23:50:00.000Z', now, () => true)).toBe(false)
+  })
+})
+
+describe('RunStore deletion', () => {
+  it('hides deleted runs everywhere and keeps older replay records from restoring them', async () => {
+    const path = tempDatabase()
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const original = structuredClone(run)
+    const agent = {
+      session: {
+        id: run.sessionId,
+        snapshotEvents: () => [{ type: 'plugin:helios/run', data: original }],
+      },
+    } as unknown as Agent
+    const store = new RunStore(path)
+    try {
+      await store.ensureLoaded(agent)
+      store.save(agent, run)
+      expect(store.listAllItems()).toHaveLength(1)
+      run.deletedAt = new Date().toISOString()
+      store.save(agent, run)
+      expect(store.get(run.sessionId, run.id)).toBeUndefined()
+      expect(store.getGlobal(run.id)).toBeUndefined()
+      expect(store.list(run.sessionId)).toEqual([])
+      expect(store.listAllItems()).toEqual([])
+      expect(store.attentionCount()).toBe(0)
+    } finally {
+      store.close()
+    }
+
+    const restored = new RunStore(path)
+    try {
+      await restored.ensureLoaded(agent)
+      expect(restored.list(run.sessionId)).toEqual([])
+      expect(restored.listAllItems()).toEqual([])
+      expect(restored.getGlobal(run.id)).toBeUndefined()
+    } finally {
+      restored.close()
+    }
   })
 })
 

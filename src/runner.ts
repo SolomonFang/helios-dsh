@@ -646,6 +646,18 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
+  async delete(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      if (!['completed', 'cancelled', 'failed'].includes(run.status)) throw new Error(`Cannot delete a ${run.status} run. Cancel it first.`)
+      if (run.deliveryState === 'pending') throw new Error('Apply or discard the isolated changes before deleting this run.')
+      run.deletedAt = new Date().toISOString()
+      this.store.save(agent, run)
+      this.parents.delete(run.id)
+      return run
+    })
+  }
+
   async resume(agent: Agent, feedback?: string, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)

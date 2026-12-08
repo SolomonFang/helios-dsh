@@ -59,6 +59,7 @@ const HELP = `Helios commands:
   /helios resume [feedback]          Resume a paused run
   /helios retry [feedback]           Retry the failed stage with one more attempt
   /helios cancel                     Cancel the current run
+  /helios delete                     Delete a terminal run from the run center
   /helios apply                      Apply isolated changes to source repositories
   /helios discard                    Discard isolated changes and remove worktrees
   /helios rebase                     Rebase isolated changes onto the source repository HEAD
@@ -75,7 +76,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
     name: 'helios',
     description: 'Run and control configurable multi-agent delivery workflows',
-    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | retry | apply | discard | rebase | merge | fix | abort | changes | summary' },
+    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | retry | cancel | delete | apply | discard | rebase | merge | fix | abort | changes | summary' },
     recordInput: false,
     async handler({ agent, rawInput }): Promise<CommandResult> {
       try {
@@ -170,6 +171,10 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             return { kind: 'success', text: renderRun(await service.retry(agent, controlFeedback, controlRunId)) }
           case 'cancel':
             return { kind: 'success', text: renderRun(await service.cancel(agent, controlRunId ?? rest[0])) }
+          case 'delete': {
+            const run = await service.delete(agent, controlRunId ?? rest[0])
+            return { kind: 'success', text: `Deleted Helios run ${run.id}.` }
+          }
           case 'apply':
             return { kind: 'success', text: renderRun(await service.apply(agent, controlRunId ?? rest[0])) }
           case 'discard':

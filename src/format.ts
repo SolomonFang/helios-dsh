@@ -17,7 +17,7 @@ export function formatValidationCheck(check: ValidationCheck): string {
 
 export function commandWithRunId(command: string, runId: string): string {
   if (command.includes('--run ')) return command
-  const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
+  const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
   if (!match) return command
   return `/helios ${match[1]} --run ${runId}${match[2] ? ` ${match[2]}` : ''}`
 }

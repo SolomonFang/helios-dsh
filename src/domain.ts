@@ -420,6 +420,7 @@ export const runSnapshotSchema = z.object({
   stages: z.record(idSchema, runStageStateSchema),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  deletedAt: z.string().datetime().optional(),
 }).superRefine((run, ctx) => {
   if (!run.workflow.stages[run.currentStage] || !run.stages[run.currentStage]) {
     ctx.addIssue({ code: 'custom', message: `Invalid current stage: ${run.currentStage}` })

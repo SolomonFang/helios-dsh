@@ -6,6 +6,7 @@ describe('commandWithRunId', () => {
   it('pins the run id on control commands', () => {
     expect(commandWithRunId('/helios approve looks good', 'run-1')).toBe('/helios approve --run run-1 looks good')
     expect(commandWithRunId('/helios cancel', 'run-1')).toBe('/helios cancel --run run-1')
+    expect(commandWithRunId('/helios delete', 'run-1')).toBe('/helios delete --run run-1')
   })
 
   it('leaves commands that already carry a run id alone', () => {
