@@ -14,7 +14,7 @@ function execution(sourcePath: string, output: unknown): RepositoryExecution {
   }
 }
 
-const criterion = (id: string, status: 'met' | 'unmet' | 'pending', kinds: Array<'code' | 'review' | 'test'> = []) => ({
+const criterion = (id: string, status: 'met' | 'unmet' | 'pending' | 'not_applicable', kinds: Array<'code' | 'review' | 'test'> = []) => ({
   id,
   text: `criterion ${id}`,
   status,
@@ -94,5 +94,28 @@ describe('aggregateRepositoryOutputs', () => {
     ])
     expect(output.findings[0]?.repository).toBe('/repo/a')
     expect(output.checks[0]?.repository).toBe('/repo/a')
+  })
+
+  it('does not let a met repository hide an applicable pending repository', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'approved', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'met')] }),
+      execution('/repo/b', { outcome: 'approved', summary: 'b', artifact: 'B', acceptanceCriteria: [criterion('AC-001', 'pending')] }),
+    ])
+    expect(output.acceptanceCriteria[0]?.status).toBe('pending')
+  })
+
+  it('allows explicitly inapplicable repositories without weakening applicable results', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'approved', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'met')] }),
+      execution('/repo/b', { outcome: 'approved', summary: 'b', artifact: 'B', acceptanceCriteria: [criterion('AC-001', 'not_applicable')] }),
+    ])
+    expect(output.acceptanceCriteria[0]?.status).toBe('met')
+  })
+
+  it('rejects different requirement text for the same criterion id', () => {
+    expect(() => aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'pending')] }),
+      execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', acceptanceCriteria: [{ ...criterion('AC-001', 'pending'), text: 'changed' }] }),
+    ])).toThrow(/inconsistent text/)
   })
 })

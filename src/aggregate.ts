@@ -17,8 +17,9 @@ export interface AggregatedStageOutput {
  *
  * Outcome precedence is strictest-wins: any clarification request pauses the run,
  * any failure fails it, any requested change sends it back for rework. Acceptance
- * criteria are keyed by their stable id: `unmet` dominates, then `met`, and
- * evidence from every repository is merged and tagged with its source.
+ * criteria are keyed by their stable id: `unmet` dominates, then `pending`,
+ * then `met`; `not_applicable` never blocks completion. Evidence from every
+ * repository is merged and tagged with its source.
  */
 export function aggregateRepositoryOutputs(executions: RepositoryExecution[]): AggregatedStageOutput {
   const outputs = executions.flatMap(item => item.output ? [item.output] : [])
@@ -32,8 +33,12 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[]): A
         criteria.set(criterion.id, { ...criterion, evidence })
         continue
       }
+      if (previous.text !== criterion.text) {
+        throw new Error(`Acceptance criterion ${criterion.id} has inconsistent text across repositories.`)
+      }
       previous.status = previous.status === 'unmet' || criterion.status === 'unmet' ? 'unmet'
-        : previous.status === 'met' || criterion.status === 'met' ? 'met' : 'pending'
+        : previous.status === 'pending' || criterion.status === 'pending' ? 'pending'
+          : previous.status === 'met' || criterion.status === 'met' ? 'met' : 'not_applicable'
       const known = new Set(previous.evidence.map(item => JSON.stringify(item)))
       previous.evidence.push(...evidence.filter(item => !known.has(JSON.stringify(item))))
       previous.evidence = previous.evidence.slice(0, 20)

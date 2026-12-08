@@ -1,0 +1,173 @@
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RunSnapshot } from '../src/domain.js'
+import { HeliosService } from '../src/runner.js'
+
+type AgentId = 'requirements' | 'design' | 'development' | 'review' | 'testing'
+type Response = Record<string, unknown>
+type Responses = Partial<Record<AgentId, Response[]>>
+
+const criterion = (status: 'pending' | 'met' | 'unmet', kinds: string[] = []) => ({
+  id: 'AC-001',
+  text: 'the delivered behavior works',
+  status,
+  evidence: kinds.map(kind => ({ kind, detail: `${kind} evidence`, reference: kind === 'code' ? 'src/feature.ts' : 'verification' })),
+})
+
+const completed = (criteria = [criterion('pending')]): Response => ({
+  outcome: 'completed', summary: 'completed', artifact: '# completed', acceptanceCriteria: criteria,
+})
+
+function successfulResponses(): Responses {
+  return {
+    requirements: [completed()],
+    design: [completed()],
+    development: [
+      completed([criterion('met', ['code'])]),
+      completed([criterion('met', ['code'])]),
+    ],
+    review: [
+      {
+        outcome: 'changes_requested', summary: 'rework', artifact: '# rework', acceptanceCriteria: [criterion('unmet')],
+        findings: [{ severity: 'high', message: 'edge case is not handled' }],
+      },
+      {
+        outcome: 'approved', summary: 'approved', artifact: '# approved', acceptanceCriteria: [criterion('met', ['code', 'review'])],
+      },
+    ],
+    testing: [{
+      outcome: 'passed', summary: 'passed', artifact: '# passed', acceptanceCriteria: [criterion('met', ['code', 'test'])],
+      checks: [{ name: 'unit', status: 'passed', command: 'pnpm test', output: '1 passed' }],
+    }],
+  }
+}
+
+describe('HeliosService workflow contracts', () => {
+  let root = ''
+  let workspace = ''
+  let previousHome: string | undefined
+  let service: HeliosService | undefined
+  let agent: Agent
+  let calls: AgentId[]
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'helios-runner-'))
+    workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+    calls = []
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    service?.store.close()
+    service = undefined
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(root, { recursive: true, force: true })
+    vi.restoreAllMocks()
+  })
+
+  function setup(responses: Responses): void {
+    const attempts = new Map<AgentId, number>()
+    agent = {
+      session: {
+        id: 'session-workflow',
+        header: { cwd: workspace },
+        snapshotEvents: () => [],
+      },
+    } as unknown as Agent
+    const ctx = new Context()
+    const subagents = {
+      rootOf: () => agent,
+      startActivation: async (options: { label: string }) => {
+        const id = options.label.split(':')[0] as AgentId
+        calls.push(id)
+        const attempt = (attempts.get(id) ?? 0) + 1
+        attempts.set(id, attempt)
+        const structured = responses[id]?.[attempt - 1]
+        if (!structured) throw new Error(`No fake response for ${id} attempt ${attempt}`)
+        return {
+          childId: `child-${id}-${attempt}`,
+          result: Promise.resolve({ stopReason: 'completed', structured }),
+          dispose: async () => {},
+        }
+      },
+    }
+    ctx.provide('subagents', subagents as unknown as Context['subagents'])
+    service = new HeliosService(ctx, { isolationEnabled: () => false, maxConcurrentRuns: () => 1 })
+  }
+
+  async function waitFor(runId: string, predicate: (run: RunSnapshot) => boolean): Promise<RunSnapshot> {
+    if (!service) throw new Error('Service is not initialized')
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const run = await service.get(agent, runId)
+      if (predicate(run)) return run
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    const run = await service.get(agent, runId)
+    throw new Error(`Timed out at ${run.status}/${run.currentStage}: ${run.error ?? 'no error'}`)
+  }
+
+  it('drives approvals, review rework, evidence validation, and final completion', async () => {
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'deliver a feature')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(design.stages.requirements?.visits).toBe(1)
+
+    await service!.approve(agent, design.id, 'design accepted')
+    const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
+    expect(testing.stages.development?.visits).toBe(2)
+    expect(testing.stages.review?.visits).toBe(2)
+    expect(testing.stages.testing?.history.at(-1)?.output?.outcome).toBe('passed')
+
+    await service!.approve(agent, testing.id, 'delivery accepted')
+    const completedRun = await waitFor(started.id, run => run.status === 'completed')
+    expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design', 'testing'])
+    expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
+  })
+
+  it('uses clarification pauses instead of approval gates for design needs_clarification', async () => {
+    setup({
+      requirements: [
+        { outcome: 'needs_clarification', summary: 'details needed', artifact: 'Which behavior is required?' },
+        completed(),
+      ],
+      design: [
+        { outcome: 'needs_clarification', summary: 'design detail needed', artifact: 'Which interface?', acceptanceCriteria: [criterion('pending')] },
+        completed(),
+      ],
+    })
+    const started = await service!.start(agent, 'clarify a feature')
+    const requirementsPause = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'requirements')
+    await expect(service!.resume(agent, undefined, requirementsPause.id)).rejects.toThrow(/answer the clarification/)
+
+    await service!.resume(agent, 'The behavior is specified.', requirementsPause.id)
+    const designPause = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'design')
+    expect(designPause.feedback).toContain('Which interface?')
+    expect(designPause.stages.design?.status).not.toBe('waiting_approval')
+
+    await service!.resume(agent, 'Use the existing interface.', designPause.id)
+    const designApproval = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(designApproval.stages.design?.visits).toBe(2)
+  })
+
+  it('stops at review when its output drops the requirements baseline', async () => {
+    const responses = successfulResponses()
+    responses.review = [{ outcome: 'approved', summary: 'invalid approval', artifact: '# invalid', acceptanceCriteria: [] }]
+    setup(responses)
+    const started = await service!.start(agent, 'deliver a feature')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, started.id)
+
+    const blocked = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'review')
+    expect(blocked.error).toMatch(/preserve the requirements baseline/)
+    expect(calls).toEqual(['requirements', 'design', 'development', 'review'])
+    expect(blocked.stages.testing?.visits).toBe(0)
+  })
+})

@@ -78,6 +78,7 @@ const criterionStatusKeys = {
   pending: 'card.criterion.pending',
   met: 'card.criterion.met',
   unmet: 'card.criterion.unmet',
+  not_applicable: 'card.criterion.notApplicable',
 } as const
 
 const evidenceKindKeys = {
@@ -573,7 +574,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
             ) : null}
             {acceptanceCriteria.length ? (
               <details className="helios-details helios-evidence" open={selectedStageId === 'testing'}>
-                <summary><Icon name="check" size={13} />{t('card.output.criteria.title')} · {t('card.output.criteria.summary', { met: acceptanceCriteria.filter(criterion => criterion.status === 'met').length, total: acceptanceCriteria.length })}</summary>
+                <summary><Icon name="check" size={13} />{t('card.output.criteria.title')} · {t('card.output.criteria.summary', { met: acceptanceCriteria.filter(criterion => criterion.status === 'met').length, applicable: acceptanceCriteria.filter(criterion => criterion.status !== 'not_applicable').length })}</summary>
                 <div className="helios-criteria-list helios-details-body">
                   {acceptanceCriteria.map(criterion => (
                     <div key={criterion.id} className="helios-criterion" data-status={criterion.status}>

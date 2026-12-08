@@ -116,10 +116,10 @@ repositoryRoots:
 - 达到阶段 `maxVisits` 后运行失败，避免无限返工。可在卡片或 `/helios retry` 中明确增加一次当前阶段尝试，不重复前序阶段；模型或工具异常后的“重试并继续”也会自动为当前阶段补充一次尝试上限。
 - 开发阶段负责实现和补测试；测试阶段默认负责执行验证。
 - 评审和测试必须针对当前代码版本，否则不能通过最终验收；版本指纹曾经存在但当前无法计算（例如 Worktree 被删除）时，也会先触发重新验证，而不是静默放行。
-- 多仓库运行时，验收标准按全局语义聚合：任一仓库标记 `unmet` 则整体 `unmet`，否则任一仓库 `met` 即整体 `met`，证据跨仓库合并并标注来源；无需改动的仓库可以用 `pending` 说明依据，不会拖垮其他仓库已完成的验收。证据完整性在聚合后统一校验。聚合结果超出长度或条数上限时会记录截断警告。
+- 多仓库运行时，验收标准按全局语义聚合：任一仓库标记 `unmet` 则整体 `unmet`；否则任一适用仓库仍为 `pending` 则整体 `pending`；所有适用仓库均为 `met` 时整体才是 `met`。无需改动的仓库必须显式标记 `not_applicable` 并说明依据，不能用 `pending` 代替；全部不适用时整体为 `not_applicable`。证据跨仓库合并并标注来源，逐仓输出和聚合结果都会校验完整性。聚合结果超出长度或条数上限时会记录截断警告。
 - 评审返回 `approved` 时不得包含 `critical` 或 `high` 级别 findings，否则本次执行失败并等待重试。
 - 测试返回 `passed` 时，`checks` 至少需要一项 `passed` 检查且不能包含 `failed` 检查；仅写“测试通过”而没有证据不能进入最终验收。
-- 需求 Agent 用 `AC-001` 等稳定 ID 输出 `acceptanceCriteria`，后续阶段沿用。评审批准要求每条标准为 `met` 且具备 `code` 和 `review` 证据；测试通过要求每条标准为 `met` 且具备 `code` 和 `test` 证据。
+- 需求 Agent 用 `AC-001` 等稳定 ID 输出至少一条 `acceptanceCriteria`；后续每个阶段、每个仓库都必须原样保留全部 ID 和文本，不得遗漏、新增或改写。评审和测试通过都至少需要一条适用的 `met` 标准；评审批准要求每条适用标准为 `met` 且具备 `code` 和 `review` 证据，测试通过要求每条适用标准为 `met` 且具备 `code` 和 `test` 证据。
 - 非 Git 工作区无法计算版本指纹时，不执行这项版本一致性检查。
 - 关闭节点时使用该节点的 `skipTo` 跳转，不启动对应 Agent。
 
@@ -213,7 +213,7 @@ CLI 的 `web` 与桌面端的 `desktop` 是独立 Profile。若错误来自桌�
 ## 开发与测试
 
 ```bash
-pnpm test        # vitest：流程校验、多仓聚合、配置合并、仓库发现、变更清单、变基/合并/取消编辑/AI 修复、Worktree 应用/回滚、恢复策略、界面文案与交付摘要本地化、Host/客户端产物契约
+pnpm test        # vitest：完整状态机契约、验收基线、流程校验、多仓聚合、配置合并、仓库发现、变更清单、变基/合并/取消编辑/AI 修复、Worktree 应用/回滚、恢复策略、界面文案与交付摘要本地化、Host/客户端产物契约
 pnpm typecheck
 pnpm build
 ```
@@ -403,7 +403,7 @@ workflows:
 
 - `enabled: false`：跳过阶段，此时必须配置 `skipTo`。
 - `approval: true`：阶段产物出来后先等待人工批准，此时必须配置 `rejectTo`。
-- `approvalOn`：只对列出的 outcome 等待人工批准，其他 outcome 直接按 `on` 流转；省略则全部 outcome 都需要批准。默认测试阶段使用 `[passed]`。
+- `approvalOn`：只对列出的 outcome 等待人工批准，其他 outcome 直接按 `on` 流转；省略则全部 outcome 都需要批准。默认设计阶段使用 `[completed]`，测试阶段使用 `[passed]`；显式设置 `approval: false` 会同时清除继承的 `approvalOn`。
 - `finalCheck` + `freshStages`：验收前检查当前代码版本是否仍与指定阶段的评审/测试版本一致。
 - `maxVisits`：单阶段最大执行次数，防止无限返工。
 

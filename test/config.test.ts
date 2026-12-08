@@ -28,6 +28,7 @@ describe('loadResolvedConfig', () => {
     expect(config.sources).toEqual(['built-in'])
     expect(config.workflows.default?.entry).toBe('requirements')
     expect(config.workflows.default?.stages.testing?.approval).toBe(true)
+    expect(config.workflows.default?.stages.design?.approvalOn).toEqual(['completed'])
     expect(config.repositoryRoots).toEqual([])
   })
 
@@ -63,6 +64,23 @@ describe('loadResolvedConfig', () => {
     expect(testing?.maxVisits).toBe(4)
     expect(config.workflows.default?.stages.development?.maxVisits).toBe(5)
     expect(config.workflows.default?.stages.review?.maxVisits).toBe(4)
+  })
+
+  it('clears inherited approval conditions when a gate is disabled', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'workflows:',
+      '  default:',
+      '    stages:',
+      '      design:',
+      '        approval: false',
+      '      testing:',
+      '        approval: false',
+    ].join('\n'))
+    const config = loadResolvedConfig(project)
+    expect(config.workflows.default?.stages.design?.approval).toBe(false)
+    expect(config.workflows.default?.stages.design?.approvalOn).toBeUndefined()
+    expect(config.workflows.default?.stages.testing?.approval).toBe(false)
+    expect(config.workflows.default?.stages.testing?.approvalOn).toBeUndefined()
   })
 
   it('loads the shipped example config without weakening the built-in workflow', async () => {

@@ -34,9 +34,53 @@ describe('workflowForMode', () => {
     const workflow = workflowForMode(skipped, 'strict')
     expect(workflow.stages.requirements?.enabled).toBe(true)
     expect(workflow.stages.design?.enabled).toBe(true)
+    expect(workflow.stages.design?.approval).toBe(true)
+    expect(workflow.stages.design?.approvalOn).toEqual(['completed'])
     expect(workflow.stages.review?.approval).toBe(true)
     expect(workflow.stages.review?.approvalOn).toEqual(['approved'])
     expect(workflow.stages.review?.rejectTo).toBe('development')
+    expect(workflow.stages.testing?.approval).toBe(true)
+    expect(workflow.stages.testing?.approvalOn).toEqual(['passed'])
+    expect(workflow.stages.testing?.finalCheck).toBe(true)
+  })
+
+  it('restores mandatory gates and transitions weakened by YAML overrides', () => {
+    const weakened = workflowDefinitionSchema.parse({
+      ...base,
+      stages: {
+        ...base.stages,
+        requirements: { ...base.stages.requirements!, enabled: false, on: { ...base.stages.requirements!.on, completed: '@complete' } },
+        design: { ...base.stages.design!, approval: false },
+        testing: { ...base.stages.testing!, approval: false, approvalOn: undefined, finalCheck: false, freshStages: [], on: { ...base.stages.testing!.on, passed: '@pause' } },
+      },
+    })
+    const fast = workflowForMode(weakened, 'fast')
+    expect(fast.stages.requirements?.enabled).toBe(true)
+    expect(fast.stages.requirements?.on.completed).toBe('design')
+    expect(fast.stages.testing?.approval).toBe(true)
+    expect(fast.stages.testing?.approvalOn).toEqual(['passed'])
+    expect(fast.stages.testing?.on.passed).toBe('@complete')
+
+    const strict = workflowForMode(weakened, 'strict')
+    expect(strict.stages.design?.approval).toBe(true)
+    expect(strict.stages.testing?.approval).toBe(true)
+    expect(strict.stages.testing?.finalCheck).toBe(true)
+    expect(strict.stages.testing?.freshStages).toContain('review')
+  })
+
+  it('rejects a default workflow incompatible with delivery-mode invariants', () => {
+    const incompatible = workflowDefinitionSchema.parse({
+      ...base,
+      stages: {
+        ...base.stages,
+        review: {
+          ...base.stages.review!,
+          outcomes: ['changes_requested'],
+          on: { changes_requested: 'development' },
+        },
+      },
+    })
+    expect(() => workflowForMode(incompatible, 'strict')).toThrow(/requires review.approved/)
   })
 
   it('does not mutate the configured workflow', () => {

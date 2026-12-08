@@ -193,7 +193,7 @@ export const acceptanceEvidenceSchema = z.object({
 export const acceptanceCriterionSchema = z.object({
   id: z.string().min(1).max(50),
   text: z.string().min(1).max(2000),
-  status: z.enum(['pending', 'met', 'unmet']),
+  status: z.enum(['pending', 'met', 'unmet', 'not_applicable']),
   evidence: z.array(acceptanceEvidenceSchema).max(20).default([]),
 })
 

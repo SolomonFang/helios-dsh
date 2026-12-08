@@ -7,19 +7,19 @@ repositoryRoots: []
 agents:
   requirements:
     description: 分析需求、约束、验收标准与待确认问题
-    instructions: 输出必须包含范围、非目标、验收标准和风险。
+    instructions: 输出必须包含范围、非目标、至少一条稳定 ID 的验收标准和风险；后续阶段原样沿用 ID 和文本。
     preset: helios-requirements
   design:
-    instructions: 优先复用项目现有模块，不引入未验证的新依赖。
+    instructions: 优先复用项目现有模块，不引入未验证的新依赖；原样沿用验收标准，本仓库不适用的标准标记 not_applicable。
   development:
     # provider: deepseek-official
     # model: deepseek-flash
     # reasoningEffort: high
-    instructions: 同步补充测试；不要提交、推送或创建分支。
+    instructions: 同步补充测试；不要提交、推送或创建分支；原样沿用验收标准并补充 code 证据。
   review:
-    instructions: 按 critical/high/medium/low/info 列出结构化问题，并给出文件与行号；approved 不得包含 critical/high。
+    instructions: 按 critical/high/medium/low/info 列出结构化问题，并给出文件与行号；approved 不得包含 critical/high，且每条适用验收标准必须具备 code 和 review 证据。
   testing:
-    instructions: 先识别项目标准测试命令，再执行最相关的检查；在 checks 中记录命令、状态和关键输出。
+    instructions: 先识别项目标准测试命令，再执行最相关的检查；在 checks 中记录命令、状态和关键输出，并为每条适用验收标准补充 code 和 test 证据。
   # security-review:
   #   description: 自定义安全审查 Agent
   #   preset: helios-review
@@ -40,6 +40,7 @@ workflows:
       design:
         agent: design
         approval: true
+        approvalOn: [completed]
         rejectTo: design
       development:
         agent: development
