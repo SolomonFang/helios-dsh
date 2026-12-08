@@ -2,25 +2,27 @@
 
 [![npm](https://img.shields.io/npm/v/helios-dsh)](https://www.npmjs.com/package/helios-dsh)
 [![ci](https://github.com/SolomonFang/helios-dsh/actions/workflows/ci.yml/badge.svg)](https://github.com/SolomonFang/helios-dsh/actions/workflows/ci.yml)
-[![license](https://img.shields.io/npm/l/helios-dsh)](LICENSE)
+[![license](https://img.shields.io/npm/l/helios-dsh)](https://github.com/SolomonFang/helios-dsh/blob/main/LICENSE)
+
+[English](README.en.md) | 简体中文
 
 把 Helios 风格的“自定义 Agent + 团队流程控制”原生接入 DeepSeek Harness（DSH）。
 
-这不是 Helios 桌面端的移植版，也不需要另开一套工作台：用户继续在 DSH 主会话中提需求，主 Agent 自动识别交付任务并派工，阶段进度和人工审批直接显示在会话里。
+这不是 Helios 桌面端的移植版，也不需要另开一套工作台：新建任务时在模式/Agent 预设选择器中选择 **Helios 开发链**，主 Agent 只负责派工、汇报和等待人工确认，阶段进度和审批直接显示在会话里。
 
 ## 使用体验
 
-### 主会话自动派工
+### Helios 开发链模式
 
-输入完整的软件交付任务即可，不需要输入 `/helios`：
+新建任务时把模式（Agent 预设）切换为 **Helios 开发链**，然后输入完整的软件交付任务，不需要输入 `/helios`：
 
 > 为当前项目增加用户登录功能，并完成需求分析、技术设计、开发、评审和测试。
 
-主 Agent 会判断任务是否适合团队流程：
+该模式的主 Agent 是只读调度器，不会直接改代码：
 
-- 完整功能交付、跨模块改造、需要多阶段验证的任务：自动启动 Helios。
-- 普通问答、代码解释、小修改、单条命令：仍由主 Agent 直接处理。
-- 可以在设置中关闭自动派工。
+- 非平凡的软件交付任务：调用 `helios_start` 启动 Helios，由后续阶段执行需求、设计、开发、评审和测试。
+- 普通问答、代码解释、单条命令或你明确要求直接处理：主 Agent 直接回答，不启动 Helios。
+- 自动派工默认关闭。若在 **设置 → Helios开发链** 中开启，主 Agent 无需选择模式也会自动识别并派工；关闭时仍可使用模式或 `/helios run` 手动启动。
 - 主 Agent 会按任务范围和风险选择快速、标准或严格模式；用户显式指定的模式优先，无法判断时使用设置中的默认模式。
 
 任务识别由主 Agent 完成；一旦启动，后续阶段迁移、返工、暂停和审批都由插件代码控制，不依赖模型自觉遵守流程提示词。
@@ -30,7 +32,7 @@
 运行过程中，会话会显示 **Helios开发链**卡片：
 
 - 当前运行状态、工作流 ID、模型和总耗时。
-- 运行前检查：运行入口、实际执行链、仓库扫描结果、Git 基线和风险提醒；目标仓库确定后展示逐仓执行目录与隔离状态。
+- 运行前检查：运行入口、实际执行链、仓库扫描结果、Git 基线和风险提醒；目标仓库确定后展示逐仓执行目录与隔离状态。仓库扫描和 Git 基线在后台完成，`helios_start` 会立即返回；扫描完成前卡片显示“扫描中”，需求阶段会等待结果后再组装提示词。
 - 阶段步进条、每个阶段的执行次数及跳过状态。
 - 可切换查看各阶段、各次执行的摘要、结构化 findings、验证证据、验收标准和完整 Markdown 产物；每条验收标准关联代码、评审和测试证据。
 - 人工门禁的当前 outcome、相关代码版本和一致性检查说明；批准可附加意见，驳回必须填写修改说明；意见会进入持久化决策记录并传递给后续阶段。
@@ -49,7 +51,7 @@
 
 打开 **设置 → Helios开发链**：
 
-- **自动派工**：控制主 Agent 是否自动启动团队流程。
+- **自动派工**：默认关闭；开启后主 Agent 在未选择 Helios 模式时也会自动启动团队流程。
 - **默认交付模式**：设置自动派工和未指定模式的手动运行默认使用快速、标准或严格模式。
 - **Worktree 隔离**：控制干净 Git 仓库是否默认在独立 Worktree 中开发和验证。
 - **全局任务并发**：允许同一会话创建多个独立任务，超出上限的运行按创建时间排队，默认同时执行 2 个。
@@ -57,7 +59,7 @@
 - **流程编排**：需求、设计、开发、评审和测试节点均可选择“跟随 YAML / 启用 / 跳过”；关闭设计、开发、评审或测试时会显示对应的门禁影响。
 - **Agent 提示词**：追加每个内置 Agent 的工作指令、团队约定和质量要求，并一次性保存全部修改；冲突修复 Agent 默认沿用开发 Agent 的 preset 与模型，可单独覆盖其提示词。
 
-设置通过 DSH `configForms` 保存到当前 Profile。“跟随 YAML”会清除当前 Profile 的节点覆盖，不再把默认启用状态强行写入 YAML 配置；显式启用或跳过对所有工作流的同名阶段生效。正在运行的流程使用启动时冻结的配置快照，后续修改只影响新运行。
+设置通过 DSH `configForms` 保存到当前 Profile。“跟随 YAML”会清除当前 Profile 的节点覆盖，不再把默认启用状态强行写入 YAML 配置；显式启用或跳过对所有工作流的同名阶段生效，并优先于交付模式的默认值。正在运行的流程使用启动时冻结的配置快照，后续修改只影响新运行。
 
 ### 跨仓库交付与 Worktree 隔离
 
@@ -91,11 +93,11 @@ repositoryRoots:
 
 ## 交付模式
 
-三种模式仅调整内置 `default` 流程，自定义流程始终保留 YAML 中的完整编排：
+三种模式仅调整内置 `default` 流程，自定义流程始终保留 YAML 中的完整编排。Profile 中显式启用或跳过的节点优先于模式默认值，模式只填充“跟随 YAML”的节点：
 
-- **快速 `fast`**：需求 → 开发 → 测试 → 人工验收，跳过设计与评审，适合边界清晰、低风险、局部修改。
+- **快速 `fast`**：需求 → 开发 → 测试 → 人工验收，未显式设置时跳过设计与评审，适合边界清晰、低风险、局部修改。
 - **标准 `standard`**：跟随当前 YAML 和 Profile 节点设置，默认保留设计批准，跳过测试和最终人工验收。
-- **严格 `strict`**：强制启用需求、设计、开发、评审和测试，在设计、评审和测试后分别人工确认，适合权限、安全、数据完整性和大范围回归风险任务。
+- **严格 `strict`**：未显式设置时启用需求、设计、开发、评审和测试，在设计、评审和测试后分别人工确认，适合权限、安全、数据完整性和大范围回归风险任务。显式跳过的节点仍保持跳过。
 
 每次运行会冻结所选模式及调整后的流程快照。快速和严格模式不能用于自定义流程；自定义流程无需指定模式。
 
@@ -131,13 +133,15 @@ repositoryRoots:
 - 模型侧只有启动、状态、配置和产物查询工具，没有审批或重试工具。
 - 批准、驳回、暂停、恢复、取消、应用和丢弃只能通过人类 UI 或 Slash Command 执行。
 - 需求、设计和评审 Preset 不提供文件写入工具或 Shell。
-- 评审通过只读的 `helios_git_diff` 检查实际差异，包括未跟踪的新文件内容；`complete` 和 `warnings` 会标明截断或遗漏，且不会跟随未跟踪符号链接读取工作区外内容。
+- 评审通过只读的 `helios_git_diff` 检查实际差异，包括未跟踪的新文件内容；`.env`、凭据、私钥、密钥库等敏感文件会自动跳过并计入 `warnings`，`complete` 和 `warnings` 会标明截断或遗漏，且不会跟随未跟踪符号链接读取工作区外内容。
 - 开发 Preset 提供文件写入和 Shell。
 - 测试 Preset 提供 Shell 和只读文件工具；Shell 命令仍受 DSH 沙箱与审批策略约束。
 - 需求阶段在运行入口分析候选仓库；后续阶段显式使用逐仓 `cwd`。干净 Git 仓库默认使用独立 Worktree，脏仓库和非 Git 目录按上述规则回退。
 - 只读设计和评审采用逐仓有界并行，写入开发和测试验证采用逐仓串行；不自动提交、推送或合并代码，暂停和取消不会自动应用或丢弃更改。
 
 Preset 是能力组合，不是完整安全沙箱。更严格的权限控制应继续由 DSH 的文件系统、Shell 沙箱和审批策略实现。
+
+Worktree 只隔离工作树文件，**不是安全边界**：子 Agent 仍拿到原仓库绝对路径，理论上可以通过绝对路径或共享的 Git 元数据写入原仓库；插件只在冲突修复后检测源仓库是否变脏，不会自动回滚越界写入。需要强隔离时，应同时启用 Host 的文件系统/Shell 沙箱，并限制子 Agent 可用工具。自动派工默认关闭；常规入口是新建任务时选择 **Helios 开发链** 模式，或在设置中显式开启自动派工。
 
 ## 安装
 
@@ -181,7 +185,7 @@ dsh plugin --profile web add "$PWD"
 
 ```bash
 pnpm pack
-dsh plugin --profile web add ./helios-dsh-0.1.0.tgz
+dsh plugin --profile web add ./helios-dsh-0.1.3.tgz
 ```
 
 Host 侧运行时依赖已打进 `dist/index.mjs`，三种安装方式都不需要额外解析 `@deepseek-ai/*`。维护者注意：如果把这些 import 改回外置 peer 依赖，打包安装会在加载时报 `ERR_MODULE_NOT_FOUND`；`test/host-bundle.test.ts` 会阻止这种回归。
@@ -218,7 +222,7 @@ pnpm typecheck
 pnpm build
 ```
 
-兼容性由 CI 持续验证：[.github/workflows/compat.yml](.github/workflows/compat.yml) 每天把 `@deepseek-ai/dsh*` 升到 npm `latest`，重新 typecheck / build / test，并在最新版 DSH 里实际启动一次插件。
+兼容性由 CI 持续验证：[.github/workflows/compat.yml](https://github.com/SolomonFang/helios-dsh/blob/main/.github/workflows/compat.yml) 每天把 `@deepseek-ai/dsh*` 升到 npm `latest`，重新 typecheck / build / test，并在最新版 DSH 里实际启动一次插件。
 
 两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
 
@@ -260,7 +264,7 @@ https://solomonfang.github.io/helios-dsh/index.json
 2. 进入 **发现 → 添加索引源**，粘贴上面的 URL。
 3. 搜索 `Helios`，确认版本与来源后安装。
 
-索引由 [scripts/market-index.mjs](scripts/market-index.mjs) 从 `package.json` 与 `locale/*.json` 生成，[scripts/market-check.mjs](scripts/market-check.mjs) 用 DSH 官方格式校验器验证；[.github/workflows/market.yml](.github/workflows/market.yml) 在 `main` 推送或 release 成功后部署到 Pages，并且只在 `package.json` 的版本已发布到 npm 时才部署，避免索引指向不存在的版本。
+索引由 [scripts/market-index.mjs](https://github.com/SolomonFang/helios-dsh/blob/main/scripts/market-index.mjs) 从 `package.json` 与 `locale/*.json` 生成，[scripts/market-check.mjs](https://github.com/SolomonFang/helios-dsh/blob/main/scripts/market-check.mjs) 用 DSH 官方格式校验器验证；[.github/workflows/market.yml](https://github.com/SolomonFang/helios-dsh/blob/main/.github/workflows/market.yml) 在 `main` 推送或 release 成功后部署到 Pages，并且只在 `package.json` 的版本已发布到 npm 时才部署，避免索引指向不存在的版本。
 
 维护者首次启用需要在仓库 **Settings → Pages → Source** 选择 **GitHub Actions**。本地预览：
 
@@ -271,15 +275,15 @@ pnpm market:check   # 生成到 .tmp/ 并用官方校验器验证
 
 ## 推荐冒烟路径
 
-1. **构建设置页**：进入“设置 → Helios开发链”，确认能看到自动派工、流程节点和提示词编辑。
+1. **构建设置页**：进入“设置 → Helios开发链”，确认能看到自动派工（默认关闭）、流程节点和提示词编辑。
 2. **设置持久化**：修改需求提示词并保存，将“代码评审”设为“跳过”，刷新页面确认仍然有效；再恢复“跟随 YAML”，确认不会覆盖 YAML 中的节点设置。
-3. **普通会话不派工**：新建会话，问“这个项目是做什么的？”，不应出现 Helios 运行卡片。
-4. **完整任务自动派工**：在允许修改的测试工作区输入“新增一个 add(a, b) 函数，完成需求分析、技术设计、实现、评审和测试”。
+3. **普通模式不派工**：新建会话保持默认模式，问“这个项目是做什么的？”，不应出现 Helios 运行卡片。
+4. **Helios 模式派工**：新建任务时把模式切换为“Helios 开发链”，输入“新增一个 add(a, b) 函数，完成需求分析、技术设计、实现、评审和测试”，应出现运行卡片。
 5. **人工批准**：需求与设计完成后，在卡片中查看产物并点击“批准并继续”。
 6. **节点跳过**：后续流程应显示评审节点已跳过，不启动评审 Agent。
 7. **最终验收**：测试通过后再次批准，卡片变为“已完成”；若测试失败，应直接回到开发，而不是出现“批准失败结果”。
 8. **运行控制**：另跑一次任务，验证暂停、继续和取消；让阶段达到 `maxVisits` 后，验证“重试当前阶段”只增加一次尝试。
-9. **关闭自动派工**：在设置中关闭自动派工，再发同样的任务，主 Agent 不应自动启动团队。
+9. **自动派工开关**：在设置中开启自动派工，保持默认模式再发同样的任务，应自动启动；关闭后同样任务不应自动启动。
 
 如果模型请求失败，卡片应显示失败阶段和原因。模型错误不代表流程通过。
 
@@ -461,7 +465,7 @@ Slash Command 不再是主要入口，但可用于调试和自动化：
 
 ## 持久化与恢复
 
-- 运行状态采用双写：SQLite 保存跨会话索引和完整快照，DSH 官方 `appendPluginRecord` 继续写入 `plugin:helios/run`，用于原会话卡片回放与兼容。
+- 运行状态采用双写：SQLite 保存跨会话索引和完整快照，DSH 官方 `appendPluginRecord` 继续写入 `plugin:helios/run`，用于原会话卡片回放与兼容。会话记录是紧凑的卡片投影（裁剪历史尝试、产物、检查输出和审批意见），完整快照始终以 SQLite 为准；单阶段历史执行超过 50 条时会丢弃最旧记录并记录警告。
 - SQLite 使用 Node 内置 `node:sqlite`，默认位于 `$DSH_HOME/helios.sqlite`，启用 WAL、外键和 5 秒 busy timeout；`runs` 保存索引字段与 JSON 快照，`run_repositories` 保存逐仓筛选索引。数据库和 Worktree 路径会从 Git 版本指纹中排除，避免保存状态触发重复验收。
 - 旧 Session 事件在对应会话首次加载时自动并入 SQLite，不要求一次性扫描或迁移所有历史文件；未打开过的旧会话不会提前出现在全局列表。
 - 记录包含交付模式、工作流与 Agent 快照、目标仓库与 Worktree、逐仓执行、结构化产物、人工决策、子 Session ID、逐仓代码版本和错误；读写均经过运行时 schema 校验；损坏的历史记录会跳过并告警，不会阻断会话或运行中心。
@@ -483,4 +487,4 @@ Slash Command 不再是主要入口，但可用于调试和自动化：
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](https://github.com/SolomonFang/helios-dsh/blob/main/LICENSE)。

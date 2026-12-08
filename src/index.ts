@@ -36,7 +36,7 @@ const stageOverride = () => z.boolean().volatile()
 export const Config = z.object({
   configPath: z.string().default(''),
   repositoryRoots: z.string().default('').volatile(),
-  autoDispatch: z.boolean().default(true).volatile(),
+  autoDispatch: z.boolean().default(false).volatile(),
   defaultMode: z.string().default('standard').volatile(),
   worktreeIsolation: z.boolean().default(true).volatile(),
   maxConcurrentRuns: z.number().default(2).volatile(),

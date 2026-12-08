@@ -16,6 +16,7 @@ import {
   captureGitHead,
   captureSourceStatus,
   captureUnmergedFiles,
+  conflictLimitError,
   continueRepositoryRebase,
   parentCommit,
   prepareRepositoryApply,
@@ -661,6 +662,17 @@ export async function completeConflictFix(run: RunSnapshot, deps: IntegrationDep
     }
     if (resumePoint?.base && sourceHead !== resumePoint.base) {
       throw new Error(`The source repository HEAD moved while the conflict fix was running; cancel the edit and retry the rebase: ${target.sourcePath}`)
+    }
+    const unmerged = await captureUnmergedFiles(target.path)
+    const limit = conflictLimitError(unmerged)
+    if (limit) {
+      settleAttempt(run, { ...resolution, status: 'failed', error: limit }, deps)
+      state.status = 'failed'
+      state.stage = 'fix'
+      setMessage(state, limit)
+      state.endedAt = nowIso(deps)
+      deps.persist()
+      return
     }
     // Prove the conflicts are really gone before `git add -A` clears the index.
     const verification = await verifyConflictResolution(target.path, {

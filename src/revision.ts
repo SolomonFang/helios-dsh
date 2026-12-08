@@ -1,12 +1,10 @@
-import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { lstat, open, readlink } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
+import { runGit } from './git.js'
 
-const execute = promisify(execFile)
 const noFollow = constants.O_NOFOLLOW ?? 0
 
 export function isHeliosInternalFile(cwd: string, path: string): boolean {
@@ -21,7 +19,7 @@ export function isHeliosInternalFile(cwd: string, path: string): boolean {
 }
 
 async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
-  return execute('git', args, { cwd, maxBuffer, windowsHide: true })
+  return runGit(cwd, args, { maxBuffer })
 }
 
 export async function openRegularFile(path: string) {
@@ -93,6 +91,20 @@ export interface WorkspaceDiff {
   warnings: string[]
 }
 
+/**
+ * Untracked files that commonly hold credentials and must not be copied into a
+ * model prompt. Skip them from the review diff and report the omission instead.
+ */
+export function isSensitivePath(path: string): boolean {
+  const normalized = path.replaceAll('\\', '/')
+  const name = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase()
+  if (name === '.env' || name.startsWith('.env.')) return true
+  if (['.npmrc', '.netrc', '.pypirc', '.git-credentials'].includes(name)) return true
+  if (/^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)/.test(name)) return true
+  if (/\.(?:pem|key|p12|pfx|jks|keystore|kdbx|secret|secrets)$/.test(name)) return true
+  return normalized.split('/').some(segment => segment.toLowerCase() === 'secrets' || segment.toLowerCase() === 'credentials')
+}
+
 export async function captureWorkspaceBaseline(cwd: string): Promise<WorkspaceBaseline | undefined> {
   try {
     const [{ stdout: status }, revision] = await Promise.all([
@@ -145,21 +157,26 @@ export async function captureRevision(cwd: string): Promise<string | undefined> 
 }
 
 export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> {
-  const options = { cwd, maxBuffer: 8 * 1024 * 1024, windowsHide: true }
+  const options = { maxBuffer: 8 * 1024 * 1024 }
   const [{ stdout: head }, { stdout: status }, { stdout: diff }, { stdout: untracked }] = await Promise.all([
-    execute('git', ['rev-parse', 'HEAD'], options),
-    execute('git', ['status', '--short', '--untracked-files=all'], options),
-    execute('git', ['diff', '--no-ext-diff', '--no-color', 'HEAD', '--'], options),
-    execute('git', ['ls-files', '--others', '--exclude-standard', '-z'], options),
+    runGit(cwd, ['rev-parse', 'HEAD'], options),
+    runGit(cwd, ['status', '--short', '--untracked-files=all'], options),
+    runGit(cwd, ['diff', '--no-ext-diff', '--no-color', 'HEAD', '--'], options),
+    runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], options),
   ])
   const files = untracked.split('\0').filter(path => path && !isHeliosInternalFile(cwd, path))
   const warnings: string[] = []
   let additions = ''
   let omitted = 0
+  let sensitive = 0
   for (const [index, path] of files.entries()) {
     if (index >= 200 || additions.length >= 50000) {
       omitted = files.length - index
       break
+    }
+    if (isSensitivePath(path)) {
+      sensitive += 1
+      continue
     }
     try {
       const fullPath = join(cwd, path)
@@ -195,6 +212,7 @@ export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> 
     }
   }
   if (omitted) warnings.push(`${omitted} untracked file(s) were omitted because of count, size, type, or read limits.`)
+  if (sensitive) warnings.push(`${sensitive} sensitive untracked file(s) (environment, credential, key, or secret files) were omitted from the diff.`)
   const combined = `${diff}${additions}`
   const truncated = combined.length > 200000
   if (truncated) warnings.push('The textual diff was truncated at 200,000 characters.')

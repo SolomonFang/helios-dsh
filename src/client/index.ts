@@ -18,8 +18,9 @@ import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
 import { ensureThemedControlStyles } from './theme.js'
 import { RunCenterHeader, RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
 
-export { HeliosRunCard, runNodeDefinition } from './run-card.js'
+export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
+export { HeliosSettings } from './settings.js'
 
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
@@ -53,16 +54,12 @@ export function apply(ctx: Context): void {
       return () => {}
     }
   }, 'helios: remote API')
-  try {
-    ensureThemedControlStyles()
-  } catch {
-    // 样式注入失败不应阻断运行卡片注册
-  }
+  ctx.effect(() => ensureThemedControlStyles(), 'helios: themed control styles')
   ctx.uiConversation.events.register(runNodeDefinition)
   const executeText = async (sessionId: string, command: string): Promise<string> => {
     const result = await ctx.remote.commands.execute(sessionId as SessionId, command, [])
     if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
-    if (!result.value) throw new Error('Helios command was not accepted.')
+    if (!result.value) throw new Error(t('center.error.commandRejected'))
     if (result.value.result.kind === 'error') throw new Error(result.value.result.text)
     return result.value.result.text
   }
@@ -108,7 +105,7 @@ export function apply(ctx: Context): void {
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
     query: async (sessionId, query) => {
-      if (!heliosRemote) throw new Error('Helios remote API is not available in the current DSH host.')
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
       const remote = heliosRemote
       const [runs, attentionCount] = await Promise.all([
         remote.listAllRunItems(sessionId as SessionId, query),
@@ -116,8 +113,12 @@ export function apply(ctx: Context): void {
       ])
       return { runs: unwrap(runs), attentionCount: unwrap(attentionCount) }
     },
+    attentionCount: async (sessionId) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return unwrap(await heliosRemote.attentionCount(sessionId as SessionId))
+    },
     inspect: async (sessionId, runId) => {
-      if (!heliosRemote) throw new Error('Helios remote API is not available in the current DSH host.')
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
       const remote = heliosRemote
       return runSnapshotSchema.parse(unwrap(await remote.inspectRun(sessionId as SessionId, runId)))
     },

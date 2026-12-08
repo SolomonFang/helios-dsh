@@ -31,18 +31,38 @@ export function tone(color: string, percentage: number): string {
   return `color-mix(in srgb, ${color} ${percentage}%, transparent)`
 }
 
-let stylesInjected = false
+let injectedStyle: HTMLStyleElement | undefined
 
-export function ensureThemedControlStyles(): void {
-  if (stylesInjected || typeof document === 'undefined' || !document.head) return
+/**
+ * Inject the shared control styles once and return a disposer.
+ *
+ * Bundle hot replacement re-evaluates this module; the disposer and the
+ * `isConnected` check prevent duplicate style elements and let plugin unload
+ * remove the styles it owns.
+ */
+export function ensureThemedControlStyles(): () => void {
+  if (typeof document === 'undefined' || !document.head) return () => {}
   try {
-    const style = document.createElement('style')
-    style.dataset.heliosTheme = 'true'
-    style.textContent = themedControlStyles
-    document.head.appendChild(style)
-    stylesInjected = true
+    if (!injectedStyle?.isConnected) {
+      // A hot-replaced module starts with an empty local state; reuse the style
+      // element the previous module instance injected instead of stacking another.
+      injectedStyle = document.querySelector<HTMLStyleElement>('style[data-helios-theme]') ?? undefined
+    }
+    if (!injectedStyle?.isConnected) {
+      const style = document.createElement('style')
+      style.dataset.heliosTheme = 'true'
+      style.textContent = themedControlStyles
+      document.head.appendChild(style)
+      injectedStyle = style
+    }
+    const style = injectedStyle
+    return () => {
+      style?.remove()
+      if (injectedStyle === style) injectedStyle = undefined
+    }
   } catch {
     // 样式注入失败不应阻断插件功能
+    return () => {}
   }
 }
 
@@ -710,6 +730,12 @@ body:not([data-ds-dark-theme]) .helios-themed {
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
+  /* Keep the approval controls reachable while the artifact and evidence scroll. */
+  position: sticky;
+  z-index: 3;
+  bottom: 0;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 94%, transparent);
+  backdrop-filter: blur(10px);
 }
 .helios-spinner {
   width: 12px;

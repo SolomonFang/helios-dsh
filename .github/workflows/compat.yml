@@ -44,7 +44,11 @@ jobs:
         run: |
           npm install -g @deepseek-ai/dsh@latest
           dsh --profile compat --from-default-profile web --dump-config >/dev/null
-          dsh plugin --profile compat add "$PWD"
+          mkdir -p /tmp/helios-pack
+          npm pack --ignore-scripts --pack-destination /tmp/helios-pack
+          tarball="$(ls /tmp/helios-pack/helios-dsh-*.tgz | head -1)"
+          dsh plugin --profile compat add "$tarball"
+          dsh --profile compat --dump-config | grep -q "helios"
           dsh --profile compat --no-open --port 3999 > /tmp/dsh-compat.log 2>&1 &
           server_pid=$!
           ready=""
@@ -56,7 +60,7 @@ jobs:
           cat /tmp/dsh-compat.log
           kill "$server_pid" 2>/dev/null || true
           test -n "$ready"
-          if grep -qiE 'ERR_MODULE_NOT_FOUND|Cannot find package' /tmp/dsh-compat.log; then
+          if grep -qiE 'ERR_MODULE_NOT_FOUND|Cannot find package|UNSUPPORTED_CAPABILITY|agentPreset' /tmp/dsh-compat.log; then
             echo "::error::the plugin failed to load under the latest DSH"
             exit 1
           fi

@@ -1,40 +1,19 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import type { RepositoryTarget } from './domain.js'
+import { runGit, runGitResult } from './git.js'
 import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile } from './revision.js'
 
-const execute = promisify(execFile)
-
-async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
-  return execute('git', args, { cwd, maxBuffer, windowsHide: true })
-}
-
-interface GitResult {
-  ok: boolean
-  code: number
-  stdout: string
-  stderr: string
+async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, timeoutMs?: number) {
+  return runGit(cwd, args, { maxBuffer, ...(timeoutMs ? { timeoutMs } : {}) })
 }
 
 /** Run git without throwing so callers can report raw output for conflicts. */
-async function gitResult(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024): Promise<GitResult> {
-  try {
-    const { stdout, stderr } = await execute('git', args, { cwd, maxBuffer, windowsHide: true })
-    return { ok: true, code: 0, stdout, stderr }
-  } catch (error) {
-    const failure = error as { code?: number | string; stdout?: string; stderr?: string; message?: string }
-    return {
-      ok: false,
-      code: typeof failure.code === 'number' ? failure.code : 1,
-      stdout: typeof failure.stdout === 'string' ? failure.stdout : '',
-      stderr: typeof failure.stderr === 'string' ? failure.stderr : (failure.message ?? ''),
-    }
-  }
+async function gitResult(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, timeoutMs?: number) {
+  return runGitResult(cwd, args, { maxBuffer, ...(timeoutMs ? { timeoutMs } : {}) })
 }
 
 function combinedOutput(...parts: Array<string | undefined>): string {
@@ -202,6 +181,7 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
     const commit = await gitResult(target.path, [
       '-c', 'user.name=Helios',
       '-c', 'user.email=helios@localhost',
+      '-c', 'commit.gpgsign=false',
       'commit', '--no-verify', '-m', options.message,
     ])
     if (!commit.ok) {
@@ -232,9 +212,9 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
     ? (await parentCommit(target.path, deliveryHead)) ?? undefined
     : undefined
   const rebase = await gitResult(target.path, [
-    '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
+    '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
     'rebase', options.targetHead,
-  ])
+  ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(rebase.stdout, rebase.stderr)
   if (rebase.ok) {
     const head = await captureGitHead(target.path)
@@ -287,6 +267,14 @@ export async function isAncestorCommit(cwd: string, ancestor: string, descendant
 /** Git conflict markers that can only survive in a file that is still unresolved. */
 const CONFLICT_MARKER = /^(?:<{7}|>{7}|\|{7})(?:[ \t]|$)/m
 const MAX_CONFLICT_SCAN_BYTES = 2 * 1024 * 1024
+/** Upper bound for conflict paths that can be verified and staged automatically. */
+export const MAX_CONFLICT_FILES = 200
+
+/** Fail-closed message for a conflict set too large to verify file by file. */
+export function conflictLimitError(paths: string[]): string | undefined {
+  if (paths.length <= MAX_CONFLICT_FILES) return undefined
+  return `冲突文件数 ${paths.length} 超过可校验上限 ${MAX_CONFLICT_FILES}，请人工处理后再继续变基。`
+}
 
 interface ConflictFileState {
   /** Hash of the raw bytes; absent for oversized files. */
@@ -297,6 +285,8 @@ interface ConflictFileState {
   missing: boolean
   /** Too large to read into memory; markers are checked inside Git instead. */
   oversized: boolean
+  /** A directory, device, or other non-regular conflict entry: never auto-resolve. */
+  nonRegular: boolean
   /** The file exists but could not be read (permissions, I/O); never resolved. */
   error?: string
 }
@@ -308,21 +298,22 @@ function fingerprintOf(value: string | Buffer): string {
 async function readConflictFile(path: string): Promise<ConflictFileState> {
   try {
     const info = await lstat(path)
-    if (!info.isFile()) return { missing: false, oversized: false }
-    if (info.size > MAX_CONFLICT_SCAN_BYTES) return { missing: false, oversized: true }
+    if (!info.isFile()) return { missing: false, oversized: false, nonRegular: true }
+    if (info.size > MAX_CONFLICT_SCAN_BYTES) return { missing: false, oversized: true, nonRegular: false }
     const bytes = await readFile(path)
     return {
       fingerprint: fingerprintOf(bytes),
       missing: false,
       oversized: false,
+      nonRegular: false,
       ...(bytes.includes(0) ? {} : { content: bytes.toString('utf8') }),
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code
     // Only a genuinely absent path is a modify/delete conflict; every other
     // failure (EACCES, EIO) must stay unresolved instead of being skipped.
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { missing: true, oversized: false }
-    return { missing: false, oversized: false, error: error instanceof Error ? error.message : String(error) }
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { missing: true, oversized: false, nonRegular: false }
+    return { missing: false, oversized: false, nonRegular: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -338,8 +329,9 @@ async function gitHasConflictMarkers(cwd: string, path: string): Promise<boolean
 }
 
 async function fileHasConflictMarkers(cwd: string, path: string, state: ConflictFileState): Promise<boolean> {
-  // An unreadable file cannot be proven resolved.
+  // An unreadable or non-regular file cannot be proven resolved.
   if (state.error) return true
+  if (state.nonRegular) return true
   if (state.content !== undefined) return hasConflictMarkers(state.content)
   if (state.oversized) return gitHasConflictMarkers(cwd, path)
   return false
@@ -377,6 +369,17 @@ export async function scanConflictMarkers(cwd: string, paths: string[]): Promise
       continue
     }
     const state = await readConflictFile(resolve(cwd, path))
+    // Non-regular entries cannot be inspected for markers and stay unresolved.
+    // Oversized text files still use Git's marker scan; binary/oversized content
+    // is fail-closed by verifyConflictResolution.
+    if (state.nonRegular) {
+      marked.push(path)
+      continue
+    }
+    if (state.oversized) {
+      if (await gitHasConflictMarkers(cwd, path)) marked.push(path)
+      continue
+    }
     if (await fileHasConflictMarkers(cwd, path, state)) marked.push(path)
   }
   return marked
@@ -409,11 +412,15 @@ export async function verifyConflictResolution(
   cwd: string,
   options: { conflicts: string[]; fingerprints?: Record<string, string>; unmerged?: string[] },
 ): Promise<ConflictVerification> {
+  const limit = conflictLimitError(options.conflicts)
+  if (limit) {
+    return { ok: false, unresolved: options.conflicts.slice(MAX_CONFLICT_FILES), output: limit, message: limit }
+  }
   const unresolved: string[] = []
   const details: string[] = []
   const wasUnmerged = new Set(options.unmerged ?? [])
   let stillUnmerged: Set<string> | undefined
-  for (const path of options.conflicts.slice(0, 200)) {
+  for (const path of options.conflicts) {
     if (!safeRelativePath(path)) {
       unresolved.push(path)
       details.push(`${path}: unsafe path`)
@@ -424,6 +431,18 @@ export async function verifyConflictResolution(
     if (state.error) {
       unresolved.push(path)
       details.push(`${path}: file could not be read (${state.error})`)
+      continue
+    }
+    if (state.nonRegular || (state.oversized && state.content === undefined)) {
+      // Binary/oversized conflicts carry no markers. Keeping one side verbatim
+      // is legitimate only when the fix explicitly staged the path; otherwise
+      // fail closed instead of committing an unresolved file.
+      if (wasUnmerged.has(path)) {
+        stillUnmerged ??= new Set(await captureUnmergedFiles(cwd))
+        if (!stillUnmerged.has(path)) continue
+      }
+      unresolved.push(path)
+      details.push(`${path}: binary or oversized conflict requires explicit resolution`)
       continue
     }
     if (await fileHasConflictMarkers(cwd, path, state)) {
@@ -465,6 +484,10 @@ export interface ContinueRebaseOptions {
 export async function continueRepositoryRebase(target: RepositoryTarget, options: ContinueRebaseOptions = {}): Promise<RebaseResult> {
   const inProgress = await rebaseInProgress(target.path)
   const unmerged = await captureUnmergedFiles(target.path)
+  const limit = conflictLimitError(unmerged)
+  if (limit) {
+    return { status: 'failed', conflicts: unmerged.slice(0, MAX_CONFLICT_FILES), output: limit, message: limit }
+  }
   if (!inProgress) {
     if (unmerged.length) {
       return { status: 'conflict', conflicts: unmerged, output: `Unmerged paths:\n${unmerged.join('\n')}`, message: `Unmerged paths remain in ${target.path}.` }
@@ -516,8 +539,8 @@ export async function continueRepositoryRebase(target: RepositoryTarget, options
   }
   const continued = await gitResult(target.path, [
     '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
-    '-c', 'core.editor=true', 'rebase', '--continue',
-  ])
+    '-c', 'core.editor=true', '-c', 'commit.gpgsign=false', 'rebase', '--continue',
+  ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(continued.stdout, continued.stderr)
   if (continued.ok) {
     const head = await captureGitHead(target.path)
@@ -669,7 +692,7 @@ export async function applyPreparedTarget(plan: ApplyPlan): Promise<void> {
   const { target, patchPath } = plan
   const { stdout: diff } = await git(target.path, ['diff', '--binary', patchBase(target), '--'])
   if (diff.trim()) {
-    await git(target.sourcePath, ['apply', patchPath])
+    await git(target.sourcePath, ['apply', patchPath], 16 * 1024 * 1024, 600_000)
     plan.patchApplied = true
   }
   for (const relative of plan.untracked) {
@@ -699,7 +722,7 @@ export async function applyPreparedTarget(plan: ApplyPlan): Promise<void> {
 export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[]): Promise<void> {
   if (plan.copied.length) await removeCopiedFiles(plan.copied, errors)
   if (plan.patchApplied) {
-    await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath]).catch(error => {
+    await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath], 16 * 1024 * 1024, 600_000).catch(error => {
       errors.push(`Failed to reverse the patch in ${plan.target.sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
@@ -717,7 +740,7 @@ export async function removePreparedPatch(plan: ApplyPlan): Promise<void> {
  * patch file means the host died mid-apply; cancel must undo it explicitly.
  */
 export async function reversePatchFile(sourcePath: string, patchPath: string): Promise<{ ok: boolean; output: string }> {
-  const result = await gitResult(sourcePath, ['apply', '-R', patchPath])
+  const result = await gitResult(sourcePath, ['apply', '-R', patchPath], 16 * 1024 * 1024, 600_000)
   return { ok: result.ok, output: combinedOutput(result.stderr, result.stdout) }
 }
 
@@ -730,6 +753,7 @@ export async function applyRepositoryTargets(targets: RepositoryTarget[]): Promi
   const isolated = targets.filter(target => target.isolated)
   if (!isolated.length) return
   const plans: ApplyPlan[] = []
+  let preservePatches = false
   try {
     for (const target of isolated) plans.push(await prepareRepositoryApply(target))
     const applied: ApplyPlan[] = []
@@ -745,12 +769,22 @@ export async function applyRepositoryTargets(targets: RepositoryTarget[]): Promi
       for (const plan of [...applied].reverse()) await rollbackPreparedTarget(plan, rollbackErrors)
       const message = error instanceof Error ? error.message : String(error)
       if (rollbackErrors.length) {
-        throw new Error(`${message}\nRollback was incomplete; the source repositories may contain partially applied changes:\n- ${rollbackErrors.join('\n- ')}`)
+        // The patch file is the only way to recover the source repository; do
+        // not delete it in `finally` when the rollback did not finish.
+        preservePatches = true
+        const failure = new Error(`${message}\nRollback was incomplete; the source repositories may contain partially applied changes:\n- ${rollbackErrors.join('\n- ')}`) as Error & {
+          rollback?: { attempted: boolean; complete: boolean; errors: string[] }
+        }
+        failure.rollback = { attempted: true, complete: false, errors: rollbackErrors }
+        throw failure
       }
       throw error
     }
   } finally {
-    for (const plan of plans) await removePreparedPatch(plan)
+    for (const plan of plans) {
+      if (preservePatches && plan.patchApplied) continue
+      await removePreparedPatch(plan)
+    }
   }
 }
 

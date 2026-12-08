@@ -110,6 +110,16 @@ describe('client entry', () => {
     expect(localeSubscriptions).toHaveLength(1)
     expect(mounted).toHaveLength(1)
     expect((mounted[0] as { package?: string }).package).toBe('helios-dsh')
+    expect(bundle.exports).toEqual(expect.objectContaining({
+      HeliosRunCard: expect.any(Function),
+      HeliosRunCardContent: expect.any(Function),
+      HeliosSettings: expect.any(Function),
+      RunCenterHeader: expect.any(Function),
+      RunCenterStore: expect.any(Function),
+      RunCenterView: expect.any(Function),
+      apply: expect.any(Function),
+      runNodeDefinition: expect.any(Object),
+    }))
     expect(nodeDefinitions.map(definition => definition.kind)).toContain('helios-run')
     expect(slots).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'conversation.chat.node', key: 'helios-run', locale: 'helios' }),

@@ -22,6 +22,7 @@ export interface RunCenterQuery {
 export interface RunCenterDriver {
   execute: (sessionId: string, command: string) => Promise<string>
   query: (sessionId: string, query: RunCenterQuery) => Promise<{ runs: CenterItem[]; attentionCount: number }>
+  attentionCount: (sessionId: string) => Promise<number>
   inspect: (sessionId: string, runId: string) => Promise<RunSnapshot>
   openSession?: (sessionId: string) => void
 }
@@ -73,9 +74,9 @@ export function RunCenterHeader({ sessionId, driver, store, t, onOpen }: RunCent
       if (disposed || inFlight || document.hidden) return
       inFlight = true
       try {
-        const payload = await driver.query(sessionId, {})
+        const count = await driver.attentionCount(sessionId)
         if (disposed) return
-        store.setCount(payload.attentionCount)
+        store.setCount(count)
         setCountError('')
         failures = 0
       } catch (cause) {
@@ -140,6 +141,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [workspace, setWorkspace] = useState('')
   const [repository, setRepository] = useState('')
   const [mode, setMode] = useState<DeliveryMode | ''>('')
+  const [status, setStatus] = useState<RunStatus | ''>('')
   const [notificationState, setNotificationState] = useState<NotificationPermission>(() => typeof Notification === 'undefined' ? 'denied' : Notification.permission)
   const [requestingNotification, setRequestingNotification] = useState(false)
   const [notificationError, setNotificationError] = useState('')
@@ -182,13 +184,14 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setWorkspace('')
     setRepository('')
     setMode('')
+    setStatus('')
   }, [sessionId, store])
 
   useEffect(() => {
     setRuns([])
     setLoading(true)
     setError('')
-  }, [attention, mode, repository, sessionId, workspace])
+  }, [attention, mode, repository, sessionId, status, workspace])
 
   const loadCatalog = useCallback(async (current: number) => {
     const payload = await driver.query(sessionId, {})
@@ -205,6 +208,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (workspace) query.workspace = workspace
     if (repository) query.repository = repository
     if (mode) query.mode = mode
+    if (status) query.status = status
     const openId = detailId
     const openSeq = inspectSeq.current
     const [catalogResult, listResult, detailResult] = await Promise.allSettled([
@@ -245,7 +249,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       }
     }
     return listResult.status === 'fulfilled' && Boolean(catalogRuns)
-  }, [attention, detailId, driver, loadCatalog, mode, notificationState, openDetail, repository, sessionId, t, workspace])
+  }, [attention, detailId, driver, loadCatalog, mode, notificationState, openDetail, repository, sessionId, status, t, workspace])
 
   useEffect(() => {
     let disposed = false
@@ -259,7 +263,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       timer = window.setTimeout(() => void run(), delay)
     }
     const run = async () => {
-      if (disposed || inFlight) return
+      if (disposed || inFlight || document.hidden) return
       inFlight = true
       let ok: boolean | undefined = false
       try {
@@ -422,7 +426,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (move.action === 'cancel') {
       setConfirmation({ item, action: 'cancel' })
     } else {
-      void performAction(item, move.action, move.action === 'reject' ? t('center.confirm.reworkFeedback') : undefined)
+      // Human approval must be made with the artifact and evidence in view.
+      // Opening the detail also avoids sending the localized drag hint as the
+      // agent's reject feedback.
+      setMoveFeedback(t('center.drag.approvalNeedsDetail'))
+      void inspect(item.id)
     }
   }
 
@@ -450,7 +458,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setRequestingNotification(true)
     setNotificationError('')
     try {
-      setNotificationState(await Notification.requestPermission())
+      const permission = await Notification.requestPermission()
+      setNotificationState(permission)
+      if (permission === 'denied') setNotificationError(t('center.error.notificationDenied'))
     } catch (cause) {
       setNotificationError(describeError(t, cause))
     } finally {
@@ -471,8 +481,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setWorkspace('')
     setRepository('')
     setMode('')
+    setStatus('')
   }
-  const hasFilters = attention || Boolean(workspace || repository || mode)
+  const hasFilters = attention || Boolean(workspace || repository || mode || status)
   const runsByColumn = useMemo(() => {
     const groups = Object.fromEntries(runCenterColumnIds.map(column => [column, [] as CenterItem[]])) as Record<RunCenterColumnId, CenterItem[]>
     for (const run of runs) groups[runCenterColumn(run)].push(run)
@@ -507,6 +518,10 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
 
       <section className="helios-run-center-filters" aria-label={t('center.filters.label')}>
         <button type="button" data-active={attention} aria-pressed={attention} onClick={() => setAttention(value => !value)}><Icon name="alert" size={14} />{t('center.filters.attention')}{attentionCount ? ` ${attentionCount}` : ''}</button>
+        <select aria-label={t('center.filters.status')} value={status} onChange={event => setStatus(event.target.value as RunStatus | '')}>
+          <option value="">{t('center.filters.statusAll')}</option>
+          {(['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as RunStatus[]).map(value => <option key={value} value={value}>{statusLabel(t, value)}</option>)}
+        </select>
         <select aria-label={t('center.filters.workspace')} value={workspace} onChange={event => setWorkspace(event.target.value)}>
           <option value="">{t('center.filters.workspaceAll')}</option>{workspaces.map(value => <option key={value} value={value}>{value}</option>)}
         </select>

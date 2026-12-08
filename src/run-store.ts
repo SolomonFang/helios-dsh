@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
 import { attentionKindOf, type RunCenterItem } from './format.js'
 import { hostAppendPluginRecord } from './host-session.js'
-import { runRecordOf } from './records.js'
+import { RUN_RECORD, runRecordOf } from './records.js'
 
 export interface RunQuery {
   status?: RunStatus
@@ -18,6 +18,10 @@ export interface RunQuery {
 }
 
 const attentionCondition = `(status IN ('waiting_approval', 'paused', 'failed') OR (status = 'completed' AND delivery_state = 'pending'))`
+// A corrupt snapshot must never make a query throw; CASE evaluates json_extract
+// only for rows whose snapshot is valid JSON. Invalid rows are skipped by
+// parseRow with a warning.
+const notDeletedCondition = `(json_valid(runs.snapshot) AND (CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.deletedAt') END) IS NULL)`
 const maxLoadedSessions = 64
 const heartbeatIntervalMs = 30_000
 
@@ -25,6 +29,104 @@ const heartbeatIntervalMs = 30_000
 const appendRecord = hostAppendPluginRecord()
 let recordWarningShown = false
 const staleHeartbeatMs = 120_000
+
+// Card replay is a derived view: keep it small enough that a long run cannot
+// append megabytes per save. The full snapshot still lives in SQLite.
+const cardTaskLimit = 20_000
+const cardSummaryLimit = 4_000
+const cardArtifactLimit = 8_000
+const cardCheckOutputLimit = 2_000
+const cardFeedbackLimit = 2_000
+const cardHistoryPerStage = 3
+
+/**
+ * Owners retired by a closed RunStore in this process.
+ *
+ * A plugin reload creates a new store with a new owner id while the old pid
+ * stays alive; heartbeat freshness alone would then make the new instance treat
+ * every old queued run as owned and skip recovery forever.
+ */
+const retiredOwners = new Set<string>()
+const maxRetiredOwners = 256
+
+function clipCardText(value: string, limit: number): string {
+  if (value.length <= limit) return value
+  return `${value.slice(0, Math.max(0, limit - 20))}…[truncated]`
+}
+
+/**
+ * Build the compact snapshot written to the session log for card replay.
+ *
+ * The card renders outcomes, summaries, findings, checks, acceptance evidence,
+ * approvals and the change preview; it does not need every historical attempt
+ * or the full artifact. SQLite keeps the complete snapshot and the run center
+ * reads it through `inspectRun`.
+ */
+export function cardRecordOf(run: RunSnapshot): RunSnapshot {
+  const card: RunSnapshot = {
+    ...run,
+    task: clipCardText(run.task, cardTaskLimit),
+    stages: Object.fromEntries(Object.entries(run.stages).map(([stageId, stage]) => [stageId, {
+      ...stage,
+      history: stage.history.slice(-cardHistoryPerStage).map(execution => ({
+        ...execution,
+        ...(execution.output ? {
+          output: {
+            ...execution.output,
+            summary: clipCardText(execution.output.summary, cardSummaryLimit),
+            artifact: clipCardText(execution.output.artifact, cardArtifactLimit),
+            findings: execution.output.findings.slice(0, 50),
+            checks: execution.output.checks.map(check => ({
+              ...check,
+              ...(check.output ? { output: clipCardText(check.output, cardCheckOutputLimit) } : {}),
+            })),
+          },
+        } : {}),
+        repositoryExecutions: execution.repositoryExecutions.map(repository => ({
+          ...repository,
+          ...(repository.output ? {
+            output: {
+              ...repository.output,
+              summary: clipCardText(repository.output.summary, cardSummaryLimit),
+              artifact: clipCardText(repository.output.artifact, cardArtifactLimit),
+            },
+          } : {}),
+        })),
+      })),
+    }])) as RunSnapshot['stages'],
+    approvalHistory: run.approvalHistory.slice(-50).map(decision => ({
+      ...decision,
+      ...(decision.feedback ? { feedback: clipCardText(decision.feedback, cardFeedbackLimit) } : {}),
+    })),
+    agents: Object.fromEntries(Object.entries(run.agents).map(([id, agent]) => [id, {
+      ...agent,
+      instructions: clipCardText(agent.instructions, 2_000),
+    }])) as RunSnapshot['agents'],
+    ...(run.integration ? {
+      integration: {
+        ...run.integration,
+        ...(run.integration.message ? { message: clipCardText(run.integration.message, cardFeedbackLimit) } : {}),
+        ...(run.integration.rawOutput ? { rawOutput: clipCardText(run.integration.rawOutput, cardFeedbackLimit) } : {}),
+      },
+    } : {}),
+    ...(run.changes ? {
+      changes: {
+        ...run.changes,
+        sets: run.changes.sets.map(set => ({ ...set, files: set.files.slice(0, 50) })),
+        warnings: run.changes.warnings.slice(0, 10),
+      },
+    } : {}),
+    ...(run.repositoryDiscovery ? {
+      repositoryDiscovery: {
+        ...run.repositoryDiscovery,
+        repositories: run.repositoryDiscovery.repositories.slice(0, 50),
+        warnings: run.repositoryDiscovery.warnings.slice(0, 20),
+      },
+    } : {}),
+    ...(run.preflight ? { preflight: { ...run.preflight, warnings: run.preflight.warnings.slice(0, 20) } } : {}),
+  }
+  return runSnapshotSchema.parse(card)
+}
 
 function defaultPidProbe(pid: number): boolean {
   try {
@@ -47,6 +149,7 @@ export function ownerIsAlive(
   probe: (pid: number) => boolean = defaultPidProbe,
 ): boolean {
   if (!owner) return false
+  if (retiredOwners.has(owner)) return false
   const pid = Number.parseInt(owner, 10)
   if (!Number.isInteger(pid) || pid <= 0) return false
   const heartbeat = heartbeatAt ? Date.parse(heartbeatAt) : Number.NaN
@@ -75,13 +178,16 @@ interface RunCenterRow {
 export class RunStore {
   private readonly sessions = new Map<string, Map<string, RunSnapshot>>()
   private readonly ownerId = `${process.pid}-${randomUUID().slice(0, 8)}`
+  private readonly warnedBadRows = new Set<string>()
   private database: DatabaseSync | undefined
   private recovered = false
+  private disposed = false
   private heartbeat: NodeJS.Timeout | undefined
 
   constructor(private readonly databasePath = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.sqlite')) {}
 
   private ensureOpen(): DatabaseSync {
+    if (this.disposed) throw new Error('Helios run store is closed.')
     if (this.database) return this.database
     mkdirSync(dirname(this.databasePath), { recursive: true })
     const database = new DatabaseSync(this.databasePath)
@@ -146,19 +252,75 @@ export class RunStore {
   }
 
   close(): void {
+    if (this.disposed) return
+    // Pause instead of leaving queued rows behind: the next store instance in
+    // this process retires this owner id and can recover them, and an explicit
+    // resume is safer than silently starting model work after a reload.
+    this.pauseOwnedQueued()
+    this.disposed = true
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = undefined
     this.database?.close()
     this.database = undefined
+    retiredOwners.add(this.ownerId)
+    while (retiredOwners.size > maxRetiredOwners) {
+      const oldest = retiredOwners.values().next().value
+      if (oldest === undefined) break
+      retiredOwners.delete(oldest)
+    }
+  }
+
+  private pauseOwnedQueued(): void {
+    const database = this.database
+    if (!database) return
+    let rows: unknown[]
+    try {
+      rows = database.prepare(`SELECT snapshot FROM runs WHERE owner = ? AND status = 'queued'`).all(this.ownerId)
+    } catch {
+      return
+    }
+    for (const row of rows) {
+      const run = this.parseRow(row)
+      if (!run) continue
+      run.status = 'paused'
+      run.error = 'DSH restarted while this run was queued; resume it to start.'
+      run.updatedAt = new Date().toISOString()
+      try {
+        this.upsert(run, this.ownerId)
+      } catch {
+        // Closing must continue even when one row cannot be written.
+      }
+    }
   }
 
   private parse(value: unknown): RunSnapshot {
     return runSnapshotSchema.parse(value)
   }
 
-  private fromRow(row: unknown): RunSnapshot {
-    const value = row as { snapshot: string }
-    return this.parse(JSON.parse(value.snapshot))
+  private parseRow(row: unknown): RunSnapshot | undefined {
+    const value = row as { snapshot?: unknown } | null | undefined
+    if (!value || typeof value.snapshot !== 'string') return undefined
+    try {
+      return this.parse(JSON.parse(value.snapshot))
+    } catch (error) {
+      this.warnBadRow(value.snapshot, error)
+      return undefined
+    }
+  }
+
+  private warnBadRow(snapshot: unknown, error: unknown): void {
+    let id = '(unknown)'
+    try {
+      const value = typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot
+      if (value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') {
+        id = (value as { id: string }).id
+      }
+    } catch {
+      // The row is unreadable; the generic id is all that can be reported.
+    }
+    if (this.warnedBadRows.has(id)) return
+    this.warnedBadRows.add(id)
+    console.warn(`helios: ignored an invalid run row ${id}: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   private interruptRun(run: RunSnapshot): void {
@@ -183,24 +345,31 @@ export class RunStore {
 
   private recoverGlobal(): void {
     if (this.recovered || !this.database) return
-    this.recovered = true
     const rows = this.database
       .prepare(`SELECT snapshot, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued')`)
       .all() as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>
     for (const row of rows) {
       // Another live DSH process owns this run: never touch it from here.
       if (this.ownerIsRunning(row.owner, row.heartbeat_at)) continue
-      const run = this.fromRow(row)
+      const run = this.parseRow(row)
+      if (!run) continue
       this.interruptRun(run)
-      this.upsert(run)
+      try {
+        this.upsert(run, null)
+      } catch (error) {
+        console.warn('helios: could not recover an interrupted run: %o', error)
+      }
     }
+    // Only mark recovery complete after every row was attempted; a bad row is
+    // skipped above instead of aborting the remaining rows.
+    this.recovered = true
   }
 
-  private upsert(run: RunSnapshot): void {
+  private upsert(run: RunSnapshot, owner: string | null): void {
     const database = this.ensureOpen()
     const currentOutput = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
     database.exec('BEGIN IMMEDIATE')
-    const heartbeatAt = new Date().toISOString()
+    const heartbeatAt = owner ? new Date().toISOString() : null
     try {
       database.prepare(`
         INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at)
@@ -238,7 +407,7 @@ export class RunStore {
         run.error ?? null,
         currentOutput?.summary ?? null,
         attentionKindOf(run) ?? null,
-        this.ownerId,
+        owner,
         heartbeatAt,
       )
       database.prepare('DELETE FROM run_repositories WHERE run_id = ?').run(run.id)
@@ -273,19 +442,29 @@ export class RunStore {
     }
     const stored = new Map<string, StoredRun>()
     for (const row of database.prepare('SELECT snapshot, owner, heartbeat_at FROM runs WHERE session_id = ?').all(sessionId) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>) {
-      const run = this.parse(JSON.parse(row.snapshot))
+      const run = this.parseRow(row)
+      if (!run) continue
       runs.set(run.id, run)
       stored.set(run.id, { updatedAt: run.updatedAt, owner: row.owner, heartbeatAt: row.heartbeat_at })
     }
+    const rowById = database.prepare('SELECT snapshot, owner, heartbeat_at, updated_at, session_id FROM runs WHERE id = ?')
     const imported = new Set<string>()
     for (const event of agent.session.snapshotEvents()) {
-      const data = runRecordOf(event) as { version?: unknown; id?: unknown; updatedAt?: unknown } | undefined
+      const data = runRecordOf(event) as { version?: unknown; id?: unknown; updatedAt?: unknown; sessionId?: unknown } | undefined
       if (!data || typeof data !== 'object') continue
-      if (data?.version !== 1 || typeof data.id !== 'string' || typeof data.updatedAt !== 'string') continue
+      if (data.version !== 1 || typeof data.id !== 'string' || typeof data.updatedAt !== 'string') continue
+      // Fork seeds copy the parent log. A record that belongs to another
+      // session is read-only history: importing it would let a fork overwrite
+      // or pause the parent run in the shared database.
+      if (data.sessionId !== sessionId) continue
+      const row = rowById.get(data.id) as { snapshot: string; owner: string | null; heartbeat_at: string | null; updated_at: string; session_id: string } | undefined
+      if (row && row.session_id !== sessionId) continue
+      if (row && this.parseRow(row)?.deletedAt) continue
       const previous = stored.get(data.id)
+      const previousUpdatedAt = row?.updated_at ?? previous?.updatedAt
       // Cheap freshness check first: a full schema parse of every historical
       // record dominates session open on long-lived sessions.
-      if (previous && Date.parse(data.updatedAt) <= Date.parse(previous.updatedAt)) continue
+      if (previousUpdatedAt && Date.parse(data.updatedAt) <= Date.parse(previousUpdatedAt)) continue
       const parsed = runSnapshotSchema.safeParse(data)
       if (!parsed.success) {
         // Session records are a best-effort replay source: a record written by
@@ -294,8 +473,13 @@ export class RunStore {
         console.warn(`helios: ignored an invalid run record at ${issue?.path.join('.') || 'root'}: ${issue?.message ?? 'unknown error'}`)
         continue
       }
+      if (parsed.data.deletedAt) continue
       runs.set(parsed.data.id, parsed.data)
-      stored.set(parsed.data.id, { updatedAt: parsed.data.updatedAt, owner: null, heartbeatAt: null })
+      stored.set(parsed.data.id, {
+        updatedAt: parsed.data.updatedAt,
+        owner: row?.owner ?? previous?.owner ?? null,
+        heartbeatAt: row?.heartbeat_at ?? previous?.heartbeatAt ?? null,
+      })
       imported.add(parsed.data.id)
     }
     this.sessions.set(sessionId, runs)
@@ -305,11 +489,14 @@ export class RunStore {
       this.sessions.delete(oldest)
     }
     for (const [id, run] of runs) {
-      if (imported.has(id)) this.upsert(run)
-      if (run.status !== 'running' && run.status !== 'queued') continue
       const record = stored.get(id)
       // Never touch a run that a live process still owns, including this one:
       // reloading an evicted session must not pause its own active work.
+      if (imported.has(id)) {
+        if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
+        this.upsert(run, null)
+      }
+      if (run.status !== 'running' && run.status !== 'queued') continue
       if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
       this.interruptRun(run)
       this.save(agent, run)
@@ -334,7 +521,7 @@ export class RunStore {
   }
 
   private whereClause(query: RunQuery): { where: string; parameters: string[] } {
-    const conditions: string[] = [`json_extract(runs.snapshot, '$.deletedAt') IS NULL`]
+    const conditions: string[] = [notDeletedCondition]
     const parameters: string[] = []
     if (query.status) {
       conditions.push('runs.status = ?')
@@ -358,7 +545,13 @@ export class RunStore {
 
   listAll(query: RunQuery = {}): RunSnapshot[] {
     const { where, parameters } = this.whereClause(query)
-    return this.ensureOpen().prepare(`SELECT runs.snapshot FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500`).all(...parameters).map(row => this.fromRow(row))
+    const rows = this.ensureOpen().prepare(`SELECT runs.snapshot FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500`).all(...parameters)
+    const runs: RunSnapshot[] = []
+    for (const row of rows) {
+      const run = this.parseRow(row)
+      if (run) runs.push(run)
+    }
+    return runs
   }
 
   listAllItems(query: RunQuery = {}): RunCenterItem[] {
@@ -389,19 +582,22 @@ export class RunStore {
   }
 
   getGlobal(runId: string): RunSnapshot | undefined {
-    const row = this.ensureOpen().prepare(`SELECT snapshot FROM runs WHERE id = ? AND json_extract(snapshot, '$.deletedAt') IS NULL`).get(runId)
-    return row ? this.fromRow(row) : undefined
+    const row = this.ensureOpen().prepare(`SELECT snapshot FROM runs WHERE id = ? AND json_valid(snapshot) AND (CASE WHEN json_valid(snapshot) THEN json_extract(snapshot, '$.deletedAt') END) IS NULL`).get(runId)
+    return row ? this.parseRow(row) : undefined
   }
 
   attentionCount(): number {
-    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition} AND json_extract(snapshot, '$.deletedAt') IS NULL`).get() as { count: number }
+    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition} AND ${notDeletedCondition}`).get() as { count: number }
     return row.count
   }
 
   save(agent: Agent, run: RunSnapshot): void {
+    // A late save from an async stage must not reopen a closed database or
+    // continue driving Git after the plugin was unloaded.
+    if (this.disposed) return
     run.updatedAt = new Date().toISOString()
     const snapshot = runSnapshotSchema.parse(JSON.parse(JSON.stringify(run)))
-    this.upsert(snapshot)
+    this.upsert(snapshot, this.ownerId)
     if (!appendRecord) {
       // Without the Host's own dsh-session copy the record cannot be written
       // (the bundled copy fails on the Session's private brand). SQLite still
@@ -414,8 +610,10 @@ export class RunStore {
       try {
         // `appendPluginRecord` is DSH's experimental plugin-record API. SQLite is
         // the source of truth, so a session-format change may cost the replayed
-        // card but must never fail the run itself.
-        appendRecord(agent.session, 'plugin:helios/run', snapshot)
+        // card but must never fail the run itself. The record is a compact card
+        // projection; appending the full snapshot here would grow the session
+        // log with every repository and stage transition.
+        appendRecord(agent.session, RUN_RECORD, cardRecordOf(snapshot))
       } catch (error) {
         console.warn('helios: could not append the session run record:', error)
       }

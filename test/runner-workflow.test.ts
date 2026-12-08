@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -6,6 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunSnapshot } from '../src/domain.js'
 import { HeliosService } from '../src/runner.js'
+import { makeRun } from './helpers.js'
 
 type AgentId = 'requirements' | 'design' | 'development' | 'review' | 'testing'
 type Response = Record<string, unknown>
@@ -53,6 +54,7 @@ describe('HeliosService workflow contracts', () => {
   let service: HeliosService | undefined
   let agent: Agent
   let calls: AgentId[]
+  let activationOptions: Array<Record<string, unknown>>
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'helios-runner-'))
@@ -61,6 +63,7 @@ describe('HeliosService workflow contracts', () => {
     previousHome = process.env.DSH_HOME
     process.env.DSH_HOME = join(root, 'home')
     calls = []
+    activationOptions = []
     vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
 
@@ -73,7 +76,7 @@ describe('HeliosService workflow contracts', () => {
     vi.restoreAllMocks()
   })
 
-  function setup(responses: Responses, testingEnabled?: boolean): void {
+  function setup(responses: Responses, testingEnabled?: boolean, explicit: Partial<Record<AgentId, boolean>> = {}): void {
     const attempts = new Map<AgentId, number>()
     agent = {
       session: {
@@ -85,7 +88,8 @@ describe('HeliosService workflow contracts', () => {
     const ctx = new Context()
     const subagents = {
       rootOf: () => agent,
-      startActivation: async (options: { label: string }) => {
+      startActivation: async (options: { label: string } & Record<string, unknown>) => {
+        activationOptions.push({ ...options })
         const id = options.label.split(':')[0] as AgentId
         calls.push(id)
         const attempt = (attempts.get(id) ?? 0) + 1
@@ -103,7 +107,7 @@ describe('HeliosService workflow contracts', () => {
     service = new HeliosService(ctx, {
       isolationEnabled: () => false,
       maxConcurrentRuns: () => 1,
-      enabledFor: id => id === 'testing' ? testingEnabled : undefined,
+      enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' ? testingEnabled : undefined),
     })
   }
 
@@ -209,5 +213,123 @@ describe('HeliosService workflow contracts', () => {
     expect(blocked.error).toMatch(/preserve the requirements baseline/)
     expect(calls).toEqual(['requirements', 'design', 'development', 'review'])
     expect(blocked.stages.testing?.visits).toBe(0)
+  })
+
+  it('resumes a custom workflow whose outcome maps to @pause', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+  paused-flow:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on:
+          completed: design
+      design:
+        agent: design
+        outcomes: [completed]
+        on:
+          completed: "@pause"
+`)
+    setup({
+      requirements: [completed()],
+      design: [completed(), completed()],
+    })
+    const started = await service!.start(agent, 'pause a custom workflow', 'paused-flow')
+    const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'design')
+    expect(paused.stages.design?.visits).toBe(1)
+
+    await service!.resume(agent, undefined, paused.id)
+    const resumed = await waitFor(started.id, run => run.status === 'paused' && (run.stages.design?.visits ?? 0) >= 2)
+    expect(resumed.stages.design?.visits).toBe(2)
+  })
+
+  it('omits agentPreset for a fork backend and keeps it for spawn', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), `agents:
+  requirements:
+    backend: fork
+`)
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'fork backend')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(activationOptions[0]?.agentPreset).toBeUndefined()
+    expect(activationOptions[1]?.agentPreset).toBe('helios-design')
+    expect(design.preflight?.warnings.some(warning => warning.includes('backend=fork'))).toBe(true)
+  })
+
+  it('keeps an explicit design enable in fast mode', async () => {
+    setup(successfulResponses(), undefined, { design: true })
+    const started = await service!.start(agent, 'fast with explicit design', 'default', 'fast')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(design.stages.design?.visits).toBe(1)
+  })
+
+  it('keeps an explicit testing disable in strict mode', async () => {
+    setup(successfulResponses(), undefined, { testing: false })
+    const started = await service!.start(agent, 'strict with explicit testing skip', 'default', 'strict')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, started.id)
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
+    await service!.approve(agent, started.id)
+    const completedRun = await waitFor(started.id, run => run.status === 'completed')
+    expect(completedRun.stages.testing?.visits).toBe(0)
+    expect(calls).not.toContain('testing')
+  })
+
+  it('finishes background preflight before the requirements prompt runs', async () => {
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'preflight a feature')
+    const run = await waitFor(started.id, candidate => candidate.preflight?.repositoryScanComplete === true)
+    expect(run.repositoryDiscovery).toBeDefined()
+    expect(run.preflight?.repositoryCount).toBeGreaterThanOrEqual(0)
+  })
+
+  it('refuses to delete a run whose rollback is incomplete', async () => {
+    setup({})
+    const run = makeRun({
+      id: '00000000-0000-4000-8000-0000000000ee',
+      sessionId: 'session-workflow',
+      status: 'completed',
+      currentStage: 'testing',
+      deliveryState: 'discarded',
+    })
+    run.integration = {
+      status: 'failed',
+      attempt: 1,
+      conflicts: [],
+      fixAttempts: [],
+      rollback: { attempted: true, complete: false, errors: ['source repository is dirty'] },
+    }
+    service!.store.save(agent, run)
+    await expect(service!.delete(agent, run.id)).rejects.toThrow(/rollback/)
+  })
+
+  it('refuses to discard when an interrupted merge cannot be recovered', async () => {
+    setup({})
+    const run = makeRun({
+      id: '00000000-0000-4000-8000-0000000000ff',
+      sessionId: 'session-workflow',
+      status: 'completed',
+      currentStage: 'testing',
+      deliveryState: 'pending',
+    })
+    run.repositoryTargets = [{ sourcePath: workspace, path: workspace, isolated: true }]
+    run.integration = {
+      status: 'failed',
+      action: 'merge',
+      attempt: 1,
+      conflicts: [],
+      fixAttempts: [],
+      resumePoints: [{
+        action: 'merge',
+        sourcePath: workspace,
+        worktree: workspace,
+        copiedFiles: [],
+        sourceStatus: 'clean',
+        recordedAt: new Date().toISOString(),
+      }],
+    }
+    service!.store.save(agent, run)
+    await expect(service!.discard(agent, run.id)).rejects.toThrow(/rollback|recover/i)
   })
 })

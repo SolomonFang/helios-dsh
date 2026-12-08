@@ -27,14 +27,17 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.map",
     "cordis.patch.yml",
     "helios.example.yml",
     "src/client/public.d.ts",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "CHANGELOG.md",
+    "README.en.md"
   ],
   "engines": {
-    "node": ">=22.13.0",
+    "node": ">=24.9.0",
     "dsh": ">=0.2.2-rc.5"
   },
   "scripts": {
@@ -42,10 +45,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm build && pnpm test && pnpm market:check",
+    "check": "pnpm typecheck && pnpm build && pnpm test && pnpm market:check && pnpm pack:check",
     "prepare": "pnpm build",
     "market:index": "node scripts/market-index.mjs",
-    "market:check": "node scripts/market-index.mjs .tmp/market-index.json && node scripts/market-check.mjs .tmp/market-index.json"
+    "market:check": "node scripts/market-index.mjs .tmp/market-index.json && node scripts/market-check.mjs .tmp/market-index.json",
+    "pack:check": "node scripts/pack-check.mjs"
   },
   "dependencies": {
     "js-yaml": "^4.3.2",

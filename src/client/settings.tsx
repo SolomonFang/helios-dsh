@@ -220,7 +220,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             </div>
           </div>
           <label className="helios-switch">
-            <input role="switch" aria-label={t('settings.autoDispatch.label')} type="checkbox" checked={value.autoDispatch} disabled={!snapshot.writable || savingFields.has('autoDispatch')} onChange={event => void saveField('autoDispatch', event.currentTarget.checked, 'hero')} />
+            <input role="switch" aria-checked={value.autoDispatch} aria-label={t('settings.autoDispatch.label')} type="checkbox" checked={value.autoDispatch} disabled={!snapshot.writable || savingFields.has('autoDispatch')} onChange={event => void saveField('autoDispatch', event.currentTarget.checked, 'hero')} />
             <span className="helios-switch-track" />
             <span>{savingFields.has('autoDispatch') ? t('settings.saving') : t('settings.autoDispatch.label')}</span>
           </label>
@@ -302,7 +302,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
               <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.worktree.description')}</div>
             </div>
             <label className="helios-switch">
-              <input role="switch" aria-label={t('settings.worktree.title')} type="checkbox" checked={value.worktreeIsolation} disabled={!snapshot.writable || savingFields.has('worktreeIsolation')} onChange={event => void saveField('worktreeIsolation', event.currentTarget.checked)} />
+              <input role="switch" aria-checked={value.worktreeIsolation} aria-label={t('settings.worktree.title')} type="checkbox" checked={value.worktreeIsolation} disabled={!snapshot.writable || savingFields.has('worktreeIsolation')} onChange={event => void saveField('worktreeIsolation', event.currentTarget.checked)} />
               <span className="helios-switch-track" />
               <span>{savingFields.has('worktreeIsolation') ? t('settings.saving') : value.worktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
             </label>

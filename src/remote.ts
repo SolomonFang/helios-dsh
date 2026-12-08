@@ -1,17 +1,39 @@
 import { z } from 'zod'
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
+import { runSnapshotSchema } from './domain.js'
+
+const runStatuses = ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as const
+const deliveryStates = ['pending', 'applied', 'discarded'] as const
+const attentionKinds = ['approval', 'apply', 'retry', 'clarification', 'paused'] as const
 
 const agentId = () => z.string()
 const query = () => z.object({
-  status: z.enum(['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed']).optional(),
+  status: z.enum(runStatuses).optional(),
   workspace: z.string().optional(),
   repository: z.string().optional(),
   mode: z.enum(['fast', 'standard', 'strict']).optional(),
   attention: z.boolean().optional(),
 }).optional()
 const runId = () => z.string()
-const runItems = () => z.array(z.any())
-const run = () => z.any()
+const runCenterItem = () => z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  task: z.string(),
+  status: z.enum(runStatuses),
+  currentStage: z.string(),
+  workflowId: z.string(),
+  mode: z.enum(['fast', 'standard', 'strict']),
+  workspace: z.string(),
+  repositories: z.array(z.string()),
+  deliveryState: z.enum(deliveryStates).optional(),
+  attentionKind: z.enum(attentionKinds).optional(),
+  summary: z.string().optional(),
+  error: z.string().optional(),
+  updatedAt: z.string(),
+  createdAt: z.string(),
+})
+const runItems = () => z.array(runCenterItem())
+const run = () => runSnapshotSchema
 const count = () => z.number()
 
 export const TYPERT_REMOTE = createTypertRemoteInfo({

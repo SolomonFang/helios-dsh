@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  MAX_CONFLICT_FILES,
   applyRepositoryTargets,
   captureConflictFingerprints,
   captureUnmergedFiles,
+  conflictLimitError,
   createRepositoryTarget,
   removeRepositoryTargets,
   scanConflictMarkers,
@@ -192,5 +194,28 @@ describe('conflict verification', () => {
 
     writeFileSync(join(repo, 'big.txt'), 'clean\n')
     expect(await scanConflictMarkers(repo, ['big.txt'])).toEqual([])
+  })
+})
+
+describe('conflict fail-closed limits', () => {
+  it('rejects a conflict set larger than the verifiable limit', () => {
+    const paths = Array.from({ length: MAX_CONFLICT_FILES + 1 }, (_, index) => `file-${index}.txt`)
+    expect(conflictLimitError(paths.slice(0, MAX_CONFLICT_FILES))).toBeUndefined()
+    expect(conflictLimitError(paths)).toMatch(/超过可校验上限/)
+  })
+
+  it('keeps an oversized binary conflict unresolved without explicit staging', async () => {
+    writeFileSync(join(repo, 'huge.bin'), Buffer.alloc(2 * 1024 * 1024 + 1, 0x61))
+    expect(await captureConflictFingerprints(repo, ['huge.bin'])).toEqual({})
+    const verification = await verifyConflictResolution(repo, { conflicts: ['huge.bin'], fingerprints: {}, unmerged: [] })
+    expect(verification.ok).toBe(false)
+    expect(verification.unresolved).toEqual(['huge.bin'])
+  })
+
+  it('keeps a non-regular conflict path unresolved', async () => {
+    mkdirSync(join(repo, 'conflict-dir'))
+    const verification = await verifyConflictResolution(repo, { conflicts: ['conflict-dir'], fingerprints: {}, unmerged: [] })
+    expect(verification.ok).toBe(false)
+    expect(verification.unresolved).toEqual(['conflict-dir'])
   })
 })

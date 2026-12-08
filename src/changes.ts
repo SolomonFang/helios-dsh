@@ -1,11 +1,8 @@
-import { execFile } from 'node:child_process'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import type { ChangeFile, ChangeList, ChangeType, RepositoryChangeSet, RepositoryTarget } from './domain.js'
+import { runGit } from './git.js'
 import { isHeliosInternalFile, openRegularFile, readPrefix } from './revision.js'
-
-const execute = promisify(execFile)
 
 /** Upper bound for a single repository listing; keeps session records and SQLite rows small. */
 export const MAX_FILES_PER_REPOSITORY = 200
@@ -15,7 +12,7 @@ const MAX_UNTRACKED_FILES = 200
 const MAX_UNTRACKED_BYTES = 20000
 
 async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024) {
-  return execute('git', args, { cwd, maxBuffer, windowsHide: true })
+  return runGit(cwd, args, { maxBuffer })
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, operation: (item: T) => Promise<R>): Promise<R[]> {

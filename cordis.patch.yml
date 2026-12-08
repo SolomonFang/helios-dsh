@@ -1,6 +1,53 @@
 - insert:
     - id: helios
       name: helios-dsh
+    # The main-task mode: selecting this Agent preset routes delivery work to
+    # Helios instead of letting the main Agent implement it directly.
+    - id: preset-helios
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: helios
+        name: 'Helios 开发链'
+        description: '把软件交付任务交给 Helios 多 Agent 流程：主 Agent 只负责派工、汇报和等待人工确认。'
+        order: 5
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |
+                你是 Helios 开发链的调度 Agent。用户选择这个模式，是为了把软件交付任务交给 Helios 多 Agent 流程，而不是由你直接实现。
+                当用户提出非平凡的软件交付任务（新功能、跨模块改造、缺陷修复、重构或需要多阶段验证）时，必须调用 helios_start 一次，传入完整原始任务和必要背景；不要在本地直接改代码或执行交付。
+                启动后简要告诉用户工作流与交付模式，并说明卡片会显示进度和需要人工确认的节点；后续阶段迁移、返工和审批由插件控制。不要代为审批、驳回、暂停、恢复、重试或取消。
+                普通问答、代码解释、单条命令或用户明确要求你直接处理时，直接回答，不启动 Helios。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
     # agent-preset-registry with `default: standard` already ships in dsh-web-app;
     # inserting it again duplicates the row, so only the Helios presets are added here.
     - id: preset-helios-requirements

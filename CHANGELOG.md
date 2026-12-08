@@ -1,0 +1,37 @@
+# Changelog
+
+## Unreleased
+
+### Fixed
+
+- **Fork replay isolation**: session records inherited from a fork no longer overwrite or pause the parent run; only records whose `sessionId` matches the current session are imported, and deleted runs are not resurrected.
+- **Failure recovery**: `discard`/`delete` now recover an interrupted merge/apply before deleting worktrees or patch files; `/helios apply` shares the full merge recovery semantics. Incomplete rollback keeps its recovery material.
+- **Custom `@pause` workflows**: `resume` resets the paused stage instead of reusing its completed output and pausing forever.
+- **`backend: fork`**: the fork provider no longer receives an unsupported `agentPreset`.
+- **Corrupt SQLite rows**: invalid snapshots are skipped with a warning instead of blocking the plugin or run center; recovery is retried.
+- **Conflict limits**: more than 200 unmerged paths fail closed instead of staging unverified content.
+- **Oversized/binary conflicts**: fail closed unless the fix explicitly staged the path.
+- **Plugin reload**: queued runs are paused on dispose; retired owner generation prevents the next instance from treating them as live.
+- **Session-log growth**: card replay uses a compact projection; per-stage history is capped at 50 with a warning.
+- **Mode precedence**: explicit Profile stage enable/skip wins over `fast`/`strict` defaults.
+- **Client robustness**: malformed run records and remote list payloads are validated; drag-to-approve opens the detail instead of submitting immediately.
+- **Git hardening**: all Git calls use timeouts, sanitized `GIT_*` environment, `GIT_TERMINAL_PROMPT=0`, and `commit.gpgsign=false`.
+- **Public client types**: `HeliosRunCardContent` and `HeliosSettings` are now real runtime exports.
+- **Non-blocking start**: repository discovery and the Git baseline run in a background preflight; the requirements prompt awaits it.
+- **Sensitive diff files**: `.env`, credential, key, and secret files are omitted from `helios_git_diff` with a warning.
+
+### Changed
+
+- **Helios delivery chain mode**: a new `helios` Agent preset appears in the task mode picker. Its main agent is read-only, dispatches delivery tasks through `helios_start`, and reports progress instead of implementing directly.
+- **Auto-dispatch is off by default**: enabling it in Settings restores automatic recognition for sessions that do not select the Helios mode.
+- Settings copy and README document that explicit stage settings take precedence over delivery modes.
+- Run-center header polls only the attention count; status filtering is available again.
+- Action bar is sticky on desktop; copy feedback resets; notification denial is reported.
+
+### Tests
+
+- 203 tests across 28 files, including real Git worktree/rebase/apply/conflict tests and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, and card replay.
+
+## 0.1.3
+
+- Initial public release.

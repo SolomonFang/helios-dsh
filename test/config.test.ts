@@ -176,3 +176,11 @@ describe('resolveConflictFixAgent', () => {
     expect(overridden?.instructions).toContain('team rules')
   })
 })
+
+describe('plugin defaults', () => {
+  it('keeps auto dispatch off by default', async () => {
+    const { Config } = await import('../src/index.js')
+    const config = Config({})
+    expect(config.autoDispatch.get()).toBe(false)
+  })
+})

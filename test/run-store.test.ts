@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
-import { RunStore, ownerIsAlive } from '../src/run-store.js'
+import { RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
 import { makeRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
 
@@ -164,5 +164,174 @@ describe('RunStore recovery', () => {
     } finally {
       store.close()
     }
+  })
+})
+
+describe('RunStore fork replay isolation', () => {
+  it('imports only records for the current session and never pauses the forked parent', async () => {
+    const path = tempDatabase()
+    createSchema(path)
+    const parent = makeRun({
+      id: '00000000-0000-4000-8000-0000000000aa',
+      sessionId: 'parent-session',
+      status: 'running',
+    })
+    const child = makeRun({
+      id: '00000000-0000-4000-8000-0000000000bb',
+      sessionId: 'child-session',
+      status: 'completed',
+    })
+    const owner = `${process.pid}-live`
+    seed(path, parent, owner, new Date().toISOString())
+    const agent = {
+      session: {
+        id: 'child-session',
+        snapshotEvents: () => [
+          { type: 'plugin:helios/run', data: structuredClone(parent) },
+          { type: 'plugin:helios/run', data: structuredClone(child) },
+        ],
+      },
+    } as unknown as Agent
+    const store = new RunStore(path)
+    try {
+      await store.ensureLoaded(agent)
+      expect(store.getGlobal(parent.id)?.status).toBe('running')
+      expect(store.list('child-session').map(run => run.id)).toEqual([child.id])
+      const database = new DatabaseSync(path)
+      try {
+        const row = database.prepare('SELECT owner, status FROM runs WHERE id = ?').get(parent.id) as { owner: string; status: string }
+        expect(row).toEqual({ owner, status: 'running' })
+      } finally {
+        database.close()
+      }
+    } finally {
+      store.close()
+    }
+  })
+
+  it('does not resurrect a deleted record from a fork', async () => {
+    const path = tempDatabase()
+    createSchema(path)
+    const deleted = makeRun({
+      id: '00000000-0000-4000-8000-0000000000cc',
+      sessionId: 'child-session',
+      status: 'completed',
+      deletedAt: '2026-12-01T00:00:00.000Z',
+    })
+    const agent = {
+      session: {
+        id: 'child-session',
+        snapshotEvents: () => [{ type: 'plugin:helios/run', data: structuredClone(deleted) }],
+      },
+    } as unknown as Agent
+    const store = new RunStore(path)
+    try {
+      await store.ensureLoaded(agent)
+      expect(store.list('child-session')).toEqual([])
+      expect(store.getGlobal(deleted.id)).toBeUndefined()
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('RunStore corrupt rows', () => {
+  it('skips an invalid snapshot row without blocking healthy runs', async () => {
+    const path = tempDatabase()
+    createSchema(path)
+    const healthy = makeRun({ id: '00000000-0000-4000-8000-0000000000dd', sessionId: 'corrupt-session' })
+    seed(path, healthy, null, null)
+    const database = new DatabaseSync(path)
+    try {
+      database.prepare(`
+        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run('bad-row', 'corrupt-session', 'bad', 'running', 'requirements', 'default', 'standard', '/workspace', null, healthy.createdAt, healthy.updatedAt, '{not json', null, null, null, null, null)
+    } finally {
+      database.close()
+    }
+    const store = new RunStore(path)
+    try {
+      const agent = { session: { id: 'corrupt-session', snapshotEvents: () => [] } } as unknown as Agent
+      await expect(store.ensureLoaded(agent)).resolves.toBeUndefined()
+      expect(store.getGlobal(healthy.id)?.status).toBe('paused')
+      expect(store.getGlobal('bad-row')).toBeUndefined()
+      expect(store.listAll().map(run => run.id)).toEqual([healthy.id])
+      expect(store.listAllItems().map(item => item.id)).toEqual([healthy.id])
+      expect(store.attentionCount()).toBe(1)
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('RunStore owner generation', () => {
+  it('treats an owner retired by a closed store as dead even in the same process', () => {
+    const path = tempDatabase()
+    const store = new RunStore(path)
+    const agent = { session: { id: 'owner-session', snapshotEvents: () => [] } } as unknown as Agent
+    const run = makeRun({ sessionId: 'owner-session' })
+    try {
+      store.save(agent, run)
+    } finally {
+      const database = new DatabaseSync(path)
+      try {
+        const row = database.prepare('SELECT owner FROM runs WHERE id = ?').get(run.id) as { owner: string }
+        store.close()
+        expect(ownerIsAlive(row.owner, new Date().toISOString(), Date.now(), () => true)).toBe(false)
+      } finally {
+        database.close()
+      }
+    }
+  })
+
+  it('pauses queued runs when the store closes so a reload can resume them', () => {
+    const path = tempDatabase()
+    const store = new RunStore(path)
+    const agent = { session: { id: 'queued-session', snapshotEvents: () => [] } } as unknown as Agent
+    const run = makeRun({ sessionId: 'queued-session', status: 'queued' })
+    store.save(agent, run)
+    store.close()
+
+    const reopened = new RunStore(path)
+    try {
+      const restored = reopened.getGlobal(run.id)
+      expect(restored?.status).toBe('paused')
+      expect(restored?.error).toMatch(/queued|restarted/i)
+    } finally {
+      reopened.close()
+    }
+  })
+})
+
+describe('RunStore card records', () => {
+  it('keeps the replay record bounded while preserving card fields', () => {
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const artifact = 'x'.repeat(200_000)
+    const stage = run.stages.testing
+    if (!stage) throw new Error('testing stage is required')
+    stage.history = Array.from({ length: 10 }, (_, index) => ({
+      attempt: index + 1,
+      status: 'completed' as const,
+      repositoryExecutions: [],
+      repositoryRevisions: {},
+      startedAt: '2026-12-01T00:01:00.000Z',
+      endedAt: '2026-12-01T00:02:00.000Z',
+      output: {
+        outcome: 'passed',
+        summary: 'passed',
+        artifact,
+        findings: [],
+        checks: [],
+        repositoryPaths: [],
+        acceptanceCriteria: [],
+      },
+    }))
+    const card = cardRecordOf(run)
+    expect(card.stages.testing?.history).toHaveLength(3)
+    expect(card.stages.testing?.history[0]?.output?.artifact.length).toBeLessThan(10_000)
+    expect(JSON.stringify(card).length).toBeLessThan(100_000)
+    expect(card.id).toBe(run.id)
+    expect(card.approvalHistory).toEqual(run.approvalHistory)
   })
 })

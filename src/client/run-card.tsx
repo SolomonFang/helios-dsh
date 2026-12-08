@@ -24,14 +24,24 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
 export const runNodeDefinition: ConversationNodeDefinition<RunSnapshot> = {
   kind: 'helios-run',
   target: 'chat',
-  match: (event) => event.type === RUN_RECORD ? { id: (event.data as RunSnapshot).id, role: 'start' } : null,
+  // Match only the record envelope; the full snapshot is validated by start and
+  // update. Reading `event.data.id` here must not throw for a malformed record.
+  match: (event) => {
+    if (event.type !== RUN_RECORD) return null
+    const data = event.data as { id?: unknown } | undefined
+    return data && typeof data.id === 'string' ? { id: data.id, role: 'start' } : null
+  },
   start: (_context, match) => {
     if (match.event.type !== RUN_RECORD) throw new Error('helios-run requires plugin:helios/run')
-    return runSnapshotSchema.parse(match.event.data)
+    const parsed = runSnapshotSchema.safeParse(match.event.data)
+    // The conversation layer expects a state value; buildViewNode treats a falsy
+    // state as "no card" and a malformed historical record must not throw.
+    return (parsed.success ? parsed.data : null) as RunSnapshot
   },
   update: (_context, match) => {
     if (match.event.type !== RUN_RECORD) throw new Error('helios-run requires plugin:helios/run')
-    return runSnapshotSchema.parse(match.event.data)
+    const parsed = runSnapshotSchema.safeParse(match.event.data)
+    return (parsed.success ? parsed.data : null) as RunSnapshot
   },
   buildViewNode: (context) => {
     if (!context.state) return null
@@ -339,6 +349,11 @@ const DeliverySummary = memo(function DeliverySummary({ run, t }: { run: RunSnap
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const summary = useMemo(() => run.status === 'completed' ? buildLocalizedSummary(run, t) : '', [run, t])
   useEffect(() => setCopyState('idle'), [run.id])
+  useEffect(() => {
+    if (copyState !== 'copied') return
+    const timer = window.setTimeout(() => setCopyState('idle'), 2_000)
+    return () => window.clearTimeout(timer)
+  }, [copyState])
   if (run.status !== 'completed') return null
   const copy = async () => {
     try {
@@ -872,7 +887,7 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
   }, [send])
 
   return (
-    <section className="helios-themed helios-card helios-run-card" data-running={run.status === 'running'} style={cardStyle} aria-label={t('card.aria')} aria-busy={busy}>
+    <section className="helios-themed helios-card helios-run-card" data-running={run.status === 'running'} style={cardStyle} aria-label={t('card.aria')} aria-busy={busy} tabIndex={-1}>
       <RunCardHeader
         run={run}
         active={active}

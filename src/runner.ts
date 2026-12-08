@@ -9,10 +9,11 @@ import { deliveryModeSchema, stageOutputSchema, workflowDefinitionSchema, type A
 import { formatAcceptanceCriterion, formatFinding, formatValidationCheck, latestOutput, type RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
-import { abortRepositoryRebase, applyRepositoryTargets, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
-import { integrationBusy } from './integration-rules.js'
 import { RunStore, type RunQuery } from './run-store.js'
+
+const maxStageHistory = 50
 
 interface ActiveRun {
   parent: Agent
@@ -169,7 +170,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
   }
 }
 
-export function workflowForMode(workflow: WorkflowDefinition, mode: DeliveryMode): WorkflowDefinition {
+export function workflowForMode(workflow: WorkflowDefinition, mode: DeliveryMode, enabledFor?: (stageId: string) => boolean | undefined): WorkflowDefinition {
   const next = structuredClone(workflow)
   if (mode !== 'standard') {
     const stageWithOutcome = (stageId: string, outcome: string): WorkflowDefinition['stages'][string] => {
@@ -179,6 +180,7 @@ export function workflowForMode(workflow: WorkflowDefinition, mode: DeliveryMode
       }
       return stage
     }
+    const explicit = (stageId: string) => enabledFor?.(stageId) !== undefined
     const requirements = stageWithOutcome('requirements', 'completed')
     const design = stageWithOutcome('design', 'completed')
     const development = stageWithOutcome('development', 'completed')
@@ -189,21 +191,27 @@ export function workflowForMode(workflow: WorkflowDefinition, mode: DeliveryMode
     development.on.completed = 'review'
     review.on.approved = 'testing'
     testing.on.passed = '@complete'
-    requirements.enabled = true
-    development.enabled = true
-    testing.enabled = true
+    // A user/Profile choice for a stage always wins over the mode default; the
+    // mode only fills stages that follow the YAML configuration.
+    if (!explicit('requirements')) requirements.enabled = true
+    if (!explicit('development')) development.enabled = true
+    if (!explicit('testing')) testing.enabled = true
     testing.approval = true
     testing.approvalOn = ['passed']
     testing.rejectTo = 'development'
     testing.finalCheck = true
     if (mode === 'fast') {
-      design.enabled = false
+      if (!explicit('design')) design.enabled = false
       design.skipTo = 'development'
-      review.enabled = false
+      if (!explicit('review')) review.enabled = false
       review.skipTo = 'testing'
     }
     if (mode === 'strict') {
-      for (const stage of [requirements, design, development, review, testing]) stage.enabled = true
+      if (!explicit('requirements')) requirements.enabled = true
+      if (!explicit('design')) design.enabled = true
+      if (!explicit('development')) development.enabled = true
+      if (!explicit('review')) review.enabled = true
+      if (!explicit('testing')) testing.enabled = true
       design.approval = true
       design.approvalOn = ['completed']
       design.rejectTo = 'design'
@@ -224,13 +232,19 @@ export class HeliosService extends TypertRemoteService {
   private readonly parents = new Map<string, Agent>()
   private readonly queues = new Map<string, Promise<void>>()
   private readonly fixes = new Map<string, AbortController>()
+  private readonly preflights = new Map<string, Promise<void>>()
+  private readonly preflightDone = new Set<string>()
+  private stopping = false
 
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
     super(ctx, 'helios')
     ctx.effect(() => () => {
+      this.stopping = true
       for (const entry of this.active.values()) entry.controller.abort()
       for (const controller of this.fixes.values()) controller.abort()
       this.fixes.clear()
+      this.preflights.clear()
+      this.preflightDone.clear()
       this.store.close()
     })
   }
@@ -291,7 +305,7 @@ export class HeliosService extends TypertRemoteService {
       const config = this.config(agent)
       const configuredWorkflow = config.workflows[workflowId]
       if (!configuredWorkflow) throw new Error(`Unknown workflow: ${workflowId}`)
-      const workflow = workflowId === 'default' ? workflowForMode(configuredWorkflow, selectedMode) : configuredWorkflow
+      const workflow = workflowId === 'default' ? workflowForMode(configuredWorkflow, selectedMode, this.options.enabledFor) : configuredWorkflow
       const usedAgentIds = [...new Set(Object.values(workflow.stages).map((stage) => stage.agent))]
       const agents = Object.fromEntries(usedAgentIds.map((id) => {
         const definition = config.agents[id]
@@ -300,16 +314,16 @@ export class HeliosService extends TypertRemoteService {
       }))
       const now = new Date().toISOString()
       const workspace = cwdOf(agent)
-      const [baseline, repositoryDiscovery] = await Promise.all([
-        captureWorkspaceBaseline(workspace),
-        discoverRepositories(workspace, config.repositoryRoots),
-      ])
-      const preflightWarnings = [...repositoryDiscovery.warnings]
-      if (baseline?.dirty) preflightWarnings.push('启动前工作区已有未提交修改，后续评审和测试可能包含任务之外的改动。')
-      if (!baseline?.revision) preflightWarnings.push('未获得 Git 基线，本次运行无法执行代码版本一致性检查。')
-      if (repositoryDiscovery.repositories.length > 1) {
-        preflightWarnings.push('需求 Agent 选择仓库后，开发、评审和测试将逐仓执行；干净 Git 仓库默认使用隔离 Worktree。')
+      // Repository discovery and the Git baseline can walk tens of thousands of
+      // directories. Create the run first and finish preflight in the background
+      // so the tool call (and the card) is not blocked; the workflow loop awaits
+      // the same promise before the requirements prompt needs the candidate list.
+      const preflightWarnings: string[] = []
+      const forkAgents = usedAgentIds.filter(id => agents[id]?.backend === 'fork')
+      if (forkAgents.length) {
+        preflightWarnings.push(`backend=fork 的子 Agent（${forkAgents.join('、')}）不应用 agentPreset；preset 工具与提示词不会生效。`)
       }
+      preflightWarnings.push('仓库扫描进行中；完成后可在运行状态中查看候选仓库。')
       const run: RunSnapshot = {
         version: 1,
         id: randomUUID(),
@@ -319,17 +333,14 @@ export class HeliosService extends TypertRemoteService {
         task: task.trim(),
         status: 'running',
         currentStage: workflow.entry,
-        ...(baseline?.revision ? { baseRevision: baseline.revision } : {}),
-        ...(baseline ? { initiallyDirty: baseline.dirty } : {}),
-        repositoryDiscovery,
         repositoryTargets: [],
         isolationEnabled: this.options.isolationEnabled?.() ?? true,
         preflight: {
           workspace,
           stages: Object.entries(workflow.stages).map(([id, stage]) => ({ id, agent: stage.agent, enabled: stage.enabled })),
-          repositoryCount: repositoryDiscovery.repositories.length,
-          repositoryScanComplete: repositoryDiscovery.complete,
-          hasGitBaseline: Boolean(baseline?.revision),
+          repositoryCount: 0,
+          repositoryScanComplete: false,
+          hasGitBaseline: false,
           warnings: [...new Set(preflightWarnings)],
           checkedAt: now,
         },
@@ -342,9 +353,61 @@ export class HeliosService extends TypertRemoteService {
       }
       this.parents.set(run.id, agent)
       this.store.save(agent, run)
+      void this.ensurePreflight(agent, run).catch(error => this.ctx.logger.warn('Helios preflight failed: %o', error))
       this.drive(agent, run)
       return run
     })
+  }
+
+  /**
+   * Finish repository discovery once per run. The start tool returns before this
+   * completes; the workflow loop awaits it before the requirements prompt needs
+   * the candidate list.
+   */
+  private ensurePreflight(agent: Agent, run: RunSnapshot): Promise<void> {
+    if (this.preflightDone.has(run.id)) return Promise.resolve()
+    const existing = this.preflights.get(run.id)
+    if (existing) return existing
+    const promise = this.runPreflight(agent, run).finally(() => {
+      this.preflights.delete(run.id)
+      this.preflightDone.add(run.id)
+    })
+    this.preflights.set(run.id, promise)
+    return promise
+  }
+
+  private async runPreflight(agent: Agent, run: RunSnapshot): Promise<void> {
+    try {
+      const config = this.config(agent)
+      const workspace = run.preflight?.workspace ?? cwdOf(agent)
+      const baseline = run.baseRevision
+        ? { revision: run.baseRevision, dirty: run.initiallyDirty ?? false }
+        : await captureWorkspaceBaseline(workspace)
+      const discovery = await discoverRepositories(workspace, config.repositoryRoots)
+      const warnings = [...discovery.warnings]
+      if (baseline?.dirty) warnings.push('启动前工作区已有未提交修改，后续评审和测试可能包含任务之外的改动。')
+      if (!baseline?.revision) warnings.push('未获得 Git 基线，本次运行无法执行代码版本一致性检查。')
+      if (discovery.repositories.length > 1) {
+        warnings.push('需求 Agent 选择仓库后，开发、评审和测试将逐仓执行；干净 Git 仓库默认使用隔离 Worktree。')
+      }
+      const previousWarnings = run.preflight?.warnings.filter(warning => warning !== '仓库扫描进行中；完成后可在运行状态中查看候选仓库。') ?? []
+      run.repositoryDiscovery = discovery
+      if (baseline?.revision) run.baseRevision = baseline.revision
+      if (baseline) run.initiallyDirty = baseline.dirty
+      if (run.preflight) {
+        run.preflight.repositoryCount = discovery.repositories.length
+        run.preflight.repositoryScanComplete = discovery.complete
+        run.preflight.hasGitBaseline = Boolean(baseline?.revision)
+        run.preflight.warnings = [...new Set([...previousWarnings, ...warnings])]
+      }
+      this.store.save(agent, run)
+    } catch (error) {
+      if (run.preflight) {
+        run.preflight.repositoryScanComplete = false
+        run.preflight.warnings = [...new Set([...run.preflight.warnings, `仓库扫描失败：${error instanceof Error ? error.message : String(error)}`])]
+      }
+      this.store.save(agent, run)
+    }
   }
 
   private async read(agent: Agent, runId?: string): Promise<RunSnapshot> {
@@ -459,7 +522,9 @@ export class HeliosService extends TypertRemoteService {
         label: options.label,
         name: options.name,
         prompt: [{ type: 'text', text: options.prompt }],
-        agentPreset: options.profile.preset,
+        // The fork provider inherits the parent composition and rejects
+        // agentPreset (capabilities.agentPreset === false).
+        ...(options.profile.backend === 'fork' ? {} : { agentPreset: options.profile.preset }),
         agentOptions,
         maxDepth: 1,
         delivery: 'caller',
@@ -554,6 +619,7 @@ export class HeliosService extends TypertRemoteService {
       clearTimeout(timer)
       this.fixes.delete(run.id)
     }
+    if (this.stopping) return
     try {
       await this.serialized(agent, async () => {
         await completeConflictFix(run, this.integrationDeps(agent, run), resolution)
@@ -563,34 +629,15 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
-  private assertNoIntegration(run: RunSnapshot, action: 'apply' | 'discard'): void {
-    if (integrationBusy(run)) throw new Error(`Cannot ${action} while a rebase, merge, or conflict fix is running.`)
-    // Discard removes the worktree outright, so it may abort a conflicted rebase.
-    if (action !== 'discard' && run.integration?.status === 'conflict') {
-      throw new Error(`Cannot ${action} while the rebase is conflicted. Resolve it with AI fix or cancel the edit first.`)
-    }
-  }
-
   async apply(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       if (run.status !== 'completed') throw new Error(`Cannot apply a ${run.status} run.`)
       if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes waiting to be applied.')
-      this.assertNoIntegration(run, 'apply')
-      await applyRepositoryTargets(run.repositoryTargets)
-      run.deliveryState = 'applied'
-      // The integration state described the pending delivery; it is settled now.
-      delete run.integration
-      // Capture the applied file list before the worktrees disappear.
-      await refreshChanges(run, this.integrationDeps(agent, run))
-      this.store.save(agent, run)
-      try {
-        await removeRepositoryTargets(run.repositoryTargets)
-      } catch (error) {
-        const warning = `代码已应用，但部分 Worktree 清理失败：${error instanceof Error ? error.message : String(error)}`
-        if (run.preflight) run.preflight.warnings = [...new Set([...run.preflight.warnings, warning])]
-        this.store.save(agent, run)
-      }
+      // `/helios apply` is the compatibility entry: it uses the same recovery
+      // plan, rollback and resume-point semantics as `/helios merge` instead of
+      // the old patch-only path that could delete its own recovery material.
+      await mergeRun(run, this.integrationDeps(agent, run))
       return run
     })
   }
@@ -602,9 +649,15 @@ export class HeliosService extends TypertRemoteService {
         throw new Error('Cancel the active run before discarding its isolated changes.')
       }
       if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes to discard.')
-      this.assertNoIntegration(run, 'discard')
-      for (const target of run.repositoryTargets.filter(item => item.isolated)) {
-        await abortRepositoryRebase(target).catch(error => this.ctx.logger.warn('Helios discard could not abort a pending rebase: %o', error))
+      // Recover an interrupted merge/apply before deleting the worktree and its
+      // patch files. Discarding without this step can leave a partially applied
+      // delivery in the source repository with no recovery material left.
+      if (run.integration?.resumePoints?.length || run.integration?.status === 'conflict' || run.integration?.status === 'failed') {
+        await abortRun(run, this.integrationDeps(agent, run))
+        const rollback = run.integration?.rollback
+        if (rollback && (!rollback.complete || rollback.errors.length)) {
+          throw new Error(`Discard was blocked because the interrupted delivery could not be fully recovered: ${rollback.errors.join('; ') || 'rollback incomplete'}. Review the source repository before discarding.`)
+        }
       }
       await removeRepositoryTargets(run.repositoryTargets)
       run.deliveryState = 'discarded'
@@ -651,6 +704,9 @@ export class HeliosService extends TypertRemoteService {
       const run = await this.read(agent, runId)
       if (!['completed', 'cancelled', 'failed'].includes(run.status)) throw new Error(`Cannot delete a ${run.status} run. Cancel it first.`)
       if (run.deliveryState === 'pending') throw new Error('Apply or discard the isolated changes before deleting this run.')
+      if (run.integration?.rollback && (!run.integration.rollback.complete || run.integration.rollback.errors.length)) {
+        throw new Error('Recover the incomplete delivery rollback before deleting this run.')
+      }
       run.deletedAt = new Date().toISOString()
       this.store.save(agent, run)
       this.parents.delete(run.id)
@@ -667,6 +723,9 @@ export class HeliosService extends TypertRemoteService {
       const definition = run.workflow.stages[run.currentStage]
       const latest = stage?.history.findLast(execution => execution.output)?.output
       const needsClarification = latest?.outcome === 'needs_clarification' && run.feedback === latest.artifact
+      // A custom workflow may map any outcome to `@pause`. Without resetting the
+      // stage, resume reuses the completed output and immediately pauses again.
+      const pausedByTransition = Boolean(definition && latest && definition.on[latest.outcome] === '@pause')
       if (needsClarification && !normalizedFeedback) {
         throw new Error('Please answer the clarification questions before resuming.')
       }
@@ -678,7 +737,7 @@ export class HeliosService extends TypertRemoteService {
       if (stage?.status === 'waiting_approval') {
         run.status = 'waiting_approval'
       } else {
-        if (needsClarification && stage) stage.status = 'pending'
+        if ((needsClarification || pausedByTransition) && stage) stage.status = 'pending'
         run.status = 'running'
       }
       this.store.save(agent, run)
@@ -869,8 +928,14 @@ export class HeliosService extends TypertRemoteService {
   private pump(): void {
     const limit = Math.max(1, Math.floor(this.options.maxConcurrentRuns?.() ?? 2))
     if (this.active.size >= limit) return
-    const queued = this.store.listAll({ status: 'queued' })
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    let queued: RunSnapshot[]
+    try {
+      queued = this.store.listAll({ status: 'queued' }).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    } catch {
+      // The plugin was unloaded while a run finished; recovery on the next load
+      // will pause queued rows.
+      return
+    }
     for (const run of queued) {
       const agent = this.parents.get(run.id)
       if (!agent || this.active.has(run.id)) continue
@@ -884,6 +949,7 @@ export class HeliosService extends TypertRemoteService {
   private async loop(entry: ActiveRun, run: RunSnapshot): Promise<void> {
     const agent = entry.parent
     while (run.status === 'running') {
+      if (this.stopping) return
       const stageId = run.currentStage
       const definition = run.workflow.stages[stageId]
       const stage = run.stages[stageId]
@@ -942,6 +1008,7 @@ export class HeliosService extends TypertRemoteService {
 
   private async executeStage(entry: ActiveRun, run: RunSnapshot, stageId: string): Promise<boolean> {
     const agent = entry.parent
+    await this.ensurePreflight(agent, run)
     const definition = run.workflow.stages[stageId]
     const stage = run.stages[stageId]
     const profile = definition ? run.agents[definition.agent] : undefined
@@ -955,6 +1022,12 @@ export class HeliosService extends TypertRemoteService {
     if (!targets.length) throw new Error('No repository target is available for this stage.')
     stage.visits += 1
     stage.status = 'running'
+    if (stage.history.length >= maxStageHistory) {
+      const removed = stage.history.splice(0, stage.history.length - maxStageHistory + 1)
+      if (run.preflight && removed.length) {
+        run.preflight.warnings = [...new Set([...run.preflight.warnings, `阶段 ${stageId} 历史执行超过 ${maxStageHistory} 条，已丢弃 ${removed.length} 条最旧记录。`])]
+      }
+    }
     const execution: StageExecution = {
       attempt: stage.visits,
       status: 'running',
@@ -1051,7 +1124,9 @@ export class HeliosService extends TypertRemoteService {
         label: `${definition.agent}: ${run.task.slice(0, 80)}`,
         name: `a-${run.id.slice(0, 6)}-${stageId.slice(0, 16)}-${execution.attempt}-${index}`,
         prompt: [{ type: 'text', text: this.promptFor(run, stageId, profile, target) }],
-        agentPreset: profile.preset,
+        // The fork provider inherits the parent composition and rejects
+        // agentPreset (capabilities.agentPreset === false).
+        ...(profile.backend === 'fork' ? {} : { agentPreset: profile.preset }),
         agentOptions,
         outputSchema: outputJsonSchema(definition.outcomes),
         maxDepth: 1,

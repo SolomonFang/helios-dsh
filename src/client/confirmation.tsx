@@ -26,7 +26,13 @@ export function InlineConfirmation({ label, description, confirmLabel, dismissLa
     dismissRef.current?.focus()
     return () => {
       const trigger = triggerRef.current
-      if (restoreFocusRef.current && trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus()
+      if (!restoreFocusRef.current) return
+      // The trigger can be unmounted while the confirmation replaces the action
+      // bar; fall back to the card so focus never lands on document.body.
+      const target = trigger?.isConnected && !trigger.matches(':disabled')
+        ? trigger
+        : document.querySelector<HTMLElement>('.helios-run-card')
+      target?.focus()
     }
   }, [])
 

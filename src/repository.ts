@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process'
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
+import { runGit } from './git.js'
 
-const execute = promisify(execFile)
 const maxDepth = 5
 const maxRepositories = 200
 const maxDirectories = 20000
@@ -44,10 +42,7 @@ export interface RepositoryDiscovery {
 
 async function repositoryRoot(cwd: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execute('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-    })
+    const { stdout } = await runGit(cwd, ['-C', cwd, 'rev-parse', '--show-toplevel'], { maxBuffer: 1024 * 1024 })
     const path = stdout.trim()
     return path ? realpath(path) : undefined
   } catch {
