@@ -346,13 +346,6 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
           <div className="helios-changes-actions">
             <button
               type="button"
-              style={buttonStyle('secondary', busy || !rebase.enabled)}
-              disabled={busy || !rebase.enabled}
-              title={reasonText(t, rebase)}
-              onClick={() => setConfirm('rebase')}
-            ><Icon name="refresh" size={14} />{t('card.integration.rebase')}</button>
-            <button
-              type="button"
               style={buttonStyle('primary', busy || !merge.enabled)}
               disabled={busy || !merge.enabled}
               title={reasonText(t, merge)}
@@ -360,22 +353,18 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
             ><Icon name="check" size={14} />{t('card.integration.merge')}</button>
             <button
               type="button"
+              style={buttonStyle('secondary', busy || !rebase.enabled)}
+              disabled={busy || !rebase.enabled}
+              title={reasonText(t, rebase) ?? t('card.integration.rebaseHint')}
+              onClick={() => setConfirm('rebase')}
+            ><Icon name="refresh" size={14} />{t('card.integration.rebase')}</button>
+            <button
+              type="button"
               style={buttonStyle('danger', busy || !discard.enabled)}
               disabled={busy || !discard.enabled}
               title={reasonText(t, discard)}
               onClick={() => setConfirm('discard')}
             ><Icon name="x" size={14} />{t('card.integration.discard')}</button>
-            {abort.reason === 'noActiveOperation' && run.integration ? (
-              <>
-                <button
-                  type="button"
-                  style={buttonStyle('secondary', true)}
-                  disabled
-                  title={reasonText(t, abort)}
-                ><Icon name="refresh" size={14} />{t('card.integration.cancelEdit')}</button>
-                <span className="helios-changes-summary" role="status">{reasonText(t, abort)}</span>
-              </>
-            ) : null}
           </div>
         ) : null}
       </div>

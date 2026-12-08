@@ -286,6 +286,54 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-repository-warning {
   color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
 }
+.helios-repository-execution-list {
+  display: grid;
+  gap: 8px;
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.helios-repository-execution {
+  display: grid;
+  gap: 5px;
+  border-left: 2px solid var(--dsw-alias-border-l3);
+  padding: 8px 10px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.helios-repository-execution[data-status='running'] {
+  border-left-color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
+}
+.helios-repository-execution[data-status='completed'] {
+  border-left-color: var(--helios-success-text, var(--dsw-alias-state-success-primary));
+}
+.helios-repository-execution[data-status='failed'] {
+  border-left-color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
+}
+.helios-repository-execution-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.helios-repository-execution-heading strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.helios-repository-execution-heading span {
+  flex-shrink: 0;
+  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
+  font-size: 11px;
+}
+.helios-repository-execution-summary {
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+}
+.helios-repository-execution-error {
+  color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
+  overflow-wrap: anywhere;
+}
 .helios-decision-list {
   display: grid;
   gap: 10px;
@@ -1086,6 +1134,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
   color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
 }
 .helios-run-center-item-title span[data-status='waiting_approval'],
+.helios-run-center-item-title span[data-status='needsClarification'],
 .helios-run-center-item-title span[data-status='pending'] {
   color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
 }
@@ -1106,6 +1155,15 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-run-center-item-meta span {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.helios-run-center-item-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .helios-run-center-item-error {
   color: var(--helios-error-text, var(--dsw-alias-state-error-primary));

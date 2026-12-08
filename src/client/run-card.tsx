@@ -217,6 +217,7 @@ const RunCardHeader = memo(function RunCardHeader({ run, active, notificationsSu
           <button
             type="button"
             aria-label={t('card.header.notifyEnable')}
+            title={t('card.header.notifyScope')}
             style={{ ...buttonStyle('secondary', notificationBusy), minHeight: 32, padding: '5px 9px', fontSize: 12 }}
             disabled={notificationBusy}
             onClick={onEnableNotifications}
@@ -479,6 +480,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
     ? selectedStage?.history.at(-1)
     : selectedStage?.history.find(item => item.attempt === selectedAttempt)
   const output = selectedExecution?.output
+  const repositoryExecutions = selectedExecution?.repositoryExecutions ?? []
   const findings = output?.findings ?? []
   const checks = output?.checks ?? []
   const acceptanceCriteria = output?.acceptanceCriteria ?? []
@@ -601,6 +603,23 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                 : selectedDefinition && !selectedDefinition.enabled ? t('card.output.empty.skipped') : t('card.output.empty.pending')}</span>
           </div>
         )}
+        {repositoryExecutions.length ? (
+          <details className="helios-details helios-evidence helios-repository-executions" open={selectedExecution?.status === 'running' || repositoryExecutions.some(repository => repository.status === 'failed')}>
+            <summary><Icon name="workflow" size={13} />{t('card.output.repositories.title')} · {t('card.output.repositories.summary', { completed: repositoryExecutions.filter(repository => repository.status === 'completed').length, total: repositoryExecutions.length })}</summary>
+            <ul className="helios-repository-execution-list helios-details-body">
+              {repositoryExecutions.map(repository => (
+                <li key={repository.sourcePath} className="helios-repository-execution" data-status={repository.status}>
+                  <div className="helios-repository-execution-heading">
+                    <strong>{repository.sourcePath}</strong>
+                    <span>{statusLabel(t, repository.status)}</span>
+                  </div>
+                  {repository.output?.summary ? <div className="helios-repository-execution-summary">{repository.output.summary}</div> : null}
+                  {repository.error ? <div className="helios-repository-execution-error" role="alert">{repository.error}</div> : null}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
         {selectedDefinition ? (
           <details className="helios-details" style={{ marginTop: 8 }}>
             <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.output.flow')}</summary>
@@ -688,7 +707,7 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
     <div className="helios-action-bar">
       {run.status === 'waiting_approval' ? <>
         <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
-        <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => onSend(buildCommand('reject', feedback || t('card.action.rejectFallbackFeedback')))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
+        <button type="button" style={buttonStyle('secondary', busy || !feedback.trim())} disabled={busy || !feedback.trim()} title={!feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
       </> : null}
       {run.status === 'running' ? <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => onSend('/helios pause')}><Icon name="pause" size={14} />{actionLabel(t, 'pause')}</button> : null}
       {run.status === 'paused' ? <button type="button" style={buttonStyle('primary', busy || (requiresFeedback && !feedback.trim()))} disabled={busy || (requiresFeedback && !feedback.trim())} onClick={() => onSend(buildCommand('resume', feedback))}><Icon name="play" size={14} />{run.error ? t('card.action.retryContinue') : requiresFeedback ? t('card.action.submitContinue') : actionLabel(t, 'resume')}</button> : null}
@@ -890,6 +909,10 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
       <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={handleSelectStage} t={t} />
       <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
 
+      {run.status === 'waiting_approval' && currentDefinition ? (
+        <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} t={t} />
+      ) : null}
+
       <DeliverySummary run={run} t={t} />
 
       <OutputSection
@@ -905,16 +928,12 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
 
       <ApprovalHistory run={run} t={t} />
 
-      {run.status === 'waiting_approval' && currentDefinition ? (
-        <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} t={t} />
-      ) : null}
-
       {run.error ? <div role="alert" className="helios-notice" style={{ borderColor: tone(theme.error, 20), background: tone(theme.error, 7), color: theme.error }}><Icon name="alert" size={16} style={{ flexShrink: 0, marginTop: 2 }} /><span>{run.error}</span></div> : null}
 
       {run.status === 'waiting_approval' || run.status === 'paused' || run.status === 'failed' ? (
         <div className="helios-feedback">
           <label htmlFor={feedbackId} style={{ fontSize: 12, fontWeight: 600, color: theme.secondary }}>
-            {needsClarification ? t('card.feedback.requiredLabel') : run.status === 'failed' ? t('card.feedback.retryLabel') : t('card.feedback.optionalLabel')}
+            {needsClarification ? t('card.feedback.requiredLabel') : run.status === 'failed' ? t('card.feedback.retryLabel') : run.status === 'waiting_approval' ? t('card.feedback.approvalLabel') : t('card.feedback.optionalLabel')}
           </label>
           <textarea
             id={feedbackId}

@@ -11,7 +11,7 @@ afterEach(() => setActiveLocale('en'))
 
 describe('shared labels', () => {
   it('maps every status through the common namespace', () => {
-    for (const status of ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed', 'pending', 'pausedError'] as const) {
+    for (const status of ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed', 'pending', 'pausedError', 'needsClarification'] as const) {
       expect(statusLabel(raw, status)).toMatch(/^status\./)
     }
   })
@@ -24,6 +24,7 @@ describe('shared labels', () => {
   it('maps modes and actions, including resume', () => {
     expect(modeLabel(raw, 'fast')).toBe('mode.fast')
     expect(actionLabel(raw, 'resume')).toBe('action.resume')
+    expect(actionLabel(raw, 'reviewApproval')).toBe('action.reviewApproval')
     expect(actionLabel(raw, 'pause')).toBe('action.pause')
     expect(actionLabel(raw, 'unknown-action')).toBe('unknown-action')
   })

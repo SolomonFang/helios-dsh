@@ -5,7 +5,7 @@ import type { HeliosKey } from './locales/index.js'
 
 export type HeliosTranslate = TranslateNS<'helios'>
 
-export type DisplayStatus = RunStatus | 'pending' | 'pausedError'
+export type DisplayStatus = RunStatus | 'pending' | 'pausedError' | 'needsClarification'
 
 const STATUS_KEYS: Record<DisplayStatus, HeliosKey> = {
   queued: 'status.queued',
@@ -17,6 +17,7 @@ const STATUS_KEYS: Record<DisplayStatus, HeliosKey> = {
   failed: 'status.failed',
   pending: 'status.pending',
   pausedError: 'status.pausedError',
+  needsClarification: 'status.needsClarification',
 }
 
 const STAGE_KEYS: Record<string, HeliosKey> = {
@@ -35,6 +36,7 @@ const MODE_KEYS: Record<DeliveryMode, HeliosKey> = {
 
 const ACTION_KEYS: Record<string, HeliosKey> = {
   approve: 'action.approve',
+  reviewApproval: 'action.reviewApproval',
   reject: 'action.reject',
   apply: 'action.apply',
   merge: 'action.merge',

@@ -4,6 +4,7 @@ import type { DeliveryMode } from '../domain.js'
 import { modeLabel, type HeliosTranslate } from './copy.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
+import { invalidRepositoryRoots } from './settings-logic.js'
 
 export interface HeliosSettingsValue {
   autoDispatch: boolean
@@ -129,6 +130,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
   if (snapshot.status === 'loading') return <p role="status">{t('settings.loading')}</p>
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
   const value = snapshot.value
+  const invalidRoots = invalidRepositoryRoots(repositoryRoots)
 
   const showNotice = (text: string, error: boolean, targetTab: SettingsTab | 'hero' = tab) => {
     setNotice({ text, error, tab: targetTab })
@@ -174,6 +176,10 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
 
   const saveRepositoryRoots = async () => {
     if (savingRepositoryRoots || !repositoryRootsDirty) return
+    if (invalidRoots.length) {
+      showNotice(t('settings.repositories.invalid', { paths: invalidRoots.join(t('card.listSeparator')) }), true, 'repositories')
+      return
+    }
     setSavingRepositoryRoots(true)
     setNotice({ text: '', error: false, tab: 'repositories' })
     try {
@@ -345,7 +351,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             })}
           </div>
           {warnings.length ? (
-            <details className="helios-details" style={{ ...panelStyle, background: tone(theme.warning, 6), borderColor: tone(theme.warning, 24), color: theme.warning }}>
+            <details open className="helios-details" style={{ ...panelStyle, background: tone(theme.warning, 6), borderColor: tone(theme.warning, 24), color: theme.warning }}>
               <summary style={{ color: theme.warning, fontWeight: 600 }}><Icon className="helios-chevron" name="chevron" size={13} /><Icon name="alert" size={15} />{t('settings.warning.summary', { count: warnings.length })}</summary>
               <div className="helios-details-body" style={{ marginTop: 8, paddingLeft: 21, fontSize: 12, lineHeight: 1.65 }}>
                 {warnings.map(warning => <div key={warning} style={{ marginTop: 4 }}>{warning}</div>)}
@@ -375,6 +381,8 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
           <div style={{ ...panelStyle, display: 'grid', gap: 12 }}>
             <textarea
               aria-label={t('settings.repositories.scanLabel')}
+              aria-invalid={invalidRoots.length > 0}
+              aria-describedby={invalidRoots.length ? `${tabIdPrefix}-repository-error` : undefined}
               rows={6}
               value={repositoryRoots}
               disabled={!snapshot.writable || savingRepositoryRoots}
@@ -386,6 +394,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
               placeholder={t('settings.repositories.placeholder')}
               style={{ width: '100%', resize: 'vertical', border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusMedium, padding: 11, font: 'inherit', fontSize: 13, lineHeight: 1.6, background: theme.input, color: theme.primary, opacity: savingRepositoryRoots ? 0.55 : 1 }}
             />
+            {invalidRoots.length ? <div id={`${tabIdPrefix}-repository-error`} role="alert" style={{ color: theme.error, fontSize: 12, lineHeight: 1.6 }}>{t('settings.repositories.invalid', { paths: invalidRoots.join(t('card.listSeparator')) })}</div> : null}
             <div style={{ fontSize: 11, lineHeight: 1.7, color: theme.tertiary }}>
               {t('settings.repositories.hint')}
             </div>
@@ -396,9 +405,9 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
               {currentNotice?.text ? <span role={currentNotice.error ? 'alert' : 'status'} style={{ flex: 1, minWidth: 180, fontSize: 12, color: currentNotice.error ? theme.error : theme.success }}>{currentNotice.text}</span> : null}
               <button
                 type="button"
-                disabled={!snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty}
+                disabled={!snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0}
                 onClick={() => void saveRepositoryRoots()}
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: 0, borderRadius: theme.radiusMedium, minHeight: 38, padding: '8px 16px', background: theme.button, color: theme.primaryForeground, font: 'inherit', fontSize: 13, fontWeight: 600, cursor: !snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty ? 'default' : 'pointer', opacity: !snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty ? 0.4 : 1 }}
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: 0, borderRadius: theme.radiusMedium, minHeight: 38, padding: '8px 16px', background: theme.button, color: theme.primaryForeground, font: 'inherit', fontSize: 13, fontWeight: 600, cursor: !snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0 ? 'default' : 'pointer', opacity: !snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0 ? 0.4 : 1 }}
               >{savingRepositoryRoots ? <span className="helios-spinner" /> : <Icon name="check" size={14} />}{savingRepositoryRoots ? t('settings.repositories.saving') : t('settings.repositories.save')}</button>
             </div>
           </div>
@@ -413,6 +422,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             {promptAgents.map((id, index) => {
               const label = t(`settings.agents.${id}.label`)
               const description = t(`settings.agents.${id}.description`)
+              const configured = Boolean(id === 'conflict-fix' ? value.conflictFixPrompt : value[`${id}Prompt`])
               return (
                 <details className="helios-agent-details" key={id} style={{ ...panelStyle, padding: 0, animationDelay: `${index * 55}ms` }}>
                   <summary style={{ padding: '13px 14px' }}>
@@ -420,7 +430,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                         <strong style={{ fontSize: 13 }}>{label}</strong>
-                        <span style={{ borderRadius: 999, padding: '1px 7px', background: prompts[id] ? tone(theme.success, 9) : theme.hover, color: prompts[id] ? theme.success : theme.tertiary, fontSize: 11, fontWeight: 500 }}>{prompts[id] ? t('settings.prompts.configured') : t('settings.prompts.unconfigured')}</span>
+                        <span style={{ borderRadius: 999, padding: '1px 7px', background: configured ? tone(theme.success, 9) : theme.hover, color: configured ? theme.success : theme.tertiary, fontSize: 11, fontWeight: 500 }}>{configured ? t('settings.prompts.configured') : t('settings.prompts.unconfigured')}</span>
                       </div>
                       <div style={{ marginTop: 2, overflow: 'hidden', color: theme.tertiary, fontSize: 11, fontWeight: 400, textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{description}</div>
                     </div>
