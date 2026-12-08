@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { createElement, useEffect } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -74,7 +74,37 @@ export function apply(ctx: Context): void {
   ctx.inject(['remote.helios'], scope => {
     heliosRemote = (scope.remote as unknown as { helios: HeliosRemote }).helios
   })
-  let openSession: RunCenterDriver['openSession']
+  let navigation: { sessionId: string; open: (sessionId: SessionId) => void; selectView: (view: string) => void } | undefined
+  let pendingChatSession = ''
+  const openSession = (sessionId: string) => {
+    const current = navigation
+    if (!current) return
+    if (current.sessionId === sessionId) {
+      current.selectView('chat')
+      return
+    }
+    pendingChatSession = sessionId
+    current.open(sessionId as SessionId)
+  }
+  const RunCenterHeaderEntry = (props: {
+    sessionId: string
+    open: (sessionId: SessionId) => void
+    selectView: (view: string) => void
+    t: HeliosTranslate
+  }) => {
+    const { sessionId, open, selectView } = props
+    useEffect(() => {
+      navigation = { sessionId, open, selectView }
+      if (pendingChatSession === sessionId) {
+        pendingChatSession = ''
+        selectView('chat')
+      }
+      return () => {
+        if (navigation?.sessionId === sessionId) navigation = undefined
+      }
+    }, [sessionId, open, selectView])
+    return createElement(RunCenterHeader, { sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t, onOpen: () => selectView('helios-runs') })
+  }
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
     query: async (sessionId, query) => {
@@ -91,7 +121,7 @@ export function apply(ctx: Context): void {
       const remote = heliosRemote
       return runSnapshotSchema.parse(unwrap(await remote.inspectRun(sessionId as SessionId, runId)))
     },
-    openSession: sessionId => openSession?.(sessionId),
+    openSession,
   }
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
@@ -108,10 +138,7 @@ export function apply(ctx: Context): void {
     name: 'conversation.session.header.utilities',
     id: 'helios-run-center',
     locale: HELIOS_LOCALE,
-  }, props => {
-    openSession = sessionId => props.open(sessionId as SessionId)
-    return createElement(RunCenterHeader, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t, onOpen: () => props.selectView('helios-runs') })
-  }))
+  }, props => createElement(RunCenterHeaderEntry, props)))
   ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'helios',

@@ -1,6 +1,6 @@
 import type { ReactNode, SVGProps } from 'react'
 
-export type IconName = 'alert' | 'arrow' | 'bell' | 'check' | 'chevron' | 'clock' | 'file' | 'pause' | 'play' | 'refresh' | 'sparkles' | 'workflow' | 'x'
+export type IconName = 'alert' | 'arrow' | 'bell' | 'check' | 'chevron' | 'clock' | 'file' | 'grip' | 'pause' | 'play' | 'refresh' | 'sparkles' | 'workflow' | 'x'
 
 const paths: Record<IconName, ReactNode> = {
   alert: <><path d="M12 3 2.8 19h18.4L12 3Z" /><path d="M12 9v4M12 16.5v.1" /></>,
@@ -10,6 +10,7 @@ const paths: Record<IconName, ReactNode> = {
   chevron: <path d="m9 6 6 6-6 6" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   file: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>,
+  grip: <><circle cx="9" cy="6" r=".7" fill="currentColor" stroke="none" /><circle cx="15" cy="6" r=".7" fill="currentColor" stroke="none" /><circle cx="9" cy="12" r=".7" fill="currentColor" stroke="none" /><circle cx="15" cy="12" r=".7" fill="currentColor" stroke="none" /><circle cx="9" cy="18" r=".7" fill="currentColor" stroke="none" /><circle cx="15" cy="18" r=".7" fill="currentColor" stroke="none" /></>,
   pause: <><path d="M9 5v14M15 5v14" /></>,
   play: <path d="m8 5 11 7-11 7V5Z" />,
   refresh: <><path d="M20 7v5h-5" /><path d="M18.5 16a8 8 0 1 1 1.2-7L20 12" /></>,

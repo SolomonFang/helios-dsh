@@ -5,9 +5,41 @@ export type RunCenterAttentionKind = 'approval' | 'apply' | 'retry' | 'clarifica
 
 export interface RunCenterState {
   status: RunSnapshot['status']
+  currentStage?: string | undefined
   deliveryState?: RunSnapshot['deliveryState']
   error?: string | undefined
   attentionKind?: RunCenterAttentionKind | undefined
+}
+
+export const runCenterColumnIds = ['analysis', 'design', 'coding', 'review', 'done', 'cancelled'] as const
+export type RunCenterColumnId = typeof runCenterColumnIds[number]
+
+export interface RunCenterMove {
+  action: 'approve' | 'reject' | 'cancel'
+}
+
+export function runCenterColumn(run: RunCenterState): RunCenterColumnId {
+  if (run.status === 'cancelled') return 'cancelled'
+  if (run.status === 'completed') return 'done'
+  const stage = run.currentStage ?? 'requirements'
+  if (stage === 'design' || /design/i.test(stage)) return 'design'
+  if (stage === 'development' || /develop|coding|implementation/i.test(stage)) return 'coding'
+  if (stage === 'review' || stage === 'testing' || /review|test|verification/i.test(stage)) return 'review'
+  return 'analysis'
+}
+
+export function runCenterMove(run: RunCenterState, target: RunCenterColumnId): RunCenterMove | undefined {
+  const source = runCenterColumn(run)
+  if (source === target) return undefined
+  if (target === 'cancelled') {
+    return ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status) ? { action: 'cancel' } : undefined
+  }
+  if (run.status !== 'waiting_approval') return undefined
+  const sourceIndex = runCenterColumnIds.indexOf(source)
+  const targetIndex = runCenterColumnIds.indexOf(target)
+  if (targetIndex === sourceIndex - 1) return { action: 'reject' }
+  if (targetIndex === sourceIndex + 1 && (target !== 'done' || run.currentStage === 'testing')) return { action: 'approve' }
+  return undefined
 }
 
 export function quickCommandFor(run: RunCenterState): 'retry' | 'resume' | 'merge' | undefined {

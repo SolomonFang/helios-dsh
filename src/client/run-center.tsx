@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { DragEvent } from 'react'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
 import { commandWithRunId, type runCenterItem } from '../format.js'
 import { actionLabel, formatDateTime, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { conciseTaskLabel, quickCommandFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition } from './run-center-logic.js'
+import { conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition, type RunCenterColumnId } from './run-center-logic.js'
 import { InlineConfirmation } from './confirmation.js'
 
 export type CenterItem = ReturnType<typeof runCenterItem>
@@ -128,12 +129,14 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [loading, setLoading] = useState(true)
   const [manualRefreshing, setManualRefreshing] = useState(false)
   const [busy, setBusy] = useState('')
-  const [confirmation, setConfirmation] = useState<{ item: CenterItem; action: 'merge' | 'discard' } | undefined>()
+  const [confirmation, setConfirmation] = useState<{ item: CenterItem; action: 'merge' | 'discard' | 'cancel' } | undefined>()
   const [error, setError] = useState('')
+  const [moveFeedback, setMoveFeedback] = useState('')
   const [detailError, setDetailError] = useState('')
   const [inspecting, setInspecting] = useState('')
   const [attention, setAttention] = useState(false)
-  const [status, setStatus] = useState<RunStatus | ''>('')
+  const [draggedRun, setDraggedRun] = useState<CenterItem | undefined>()
+  const [dropTarget, setDropTarget] = useState<RunCenterColumnId | undefined>()
   const [workspace, setWorkspace] = useState('')
   const [repository, setRepository] = useState('')
   const [mode, setMode] = useState<DeliveryMode | ''>('')
@@ -172,8 +175,10 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setBusy('')
     setConfirmation(undefined)
     setError('')
+    setMoveFeedback('')
+    setDraggedRun(undefined)
+    setDropTarget(undefined)
     setAttention(false)
-    setStatus('')
     setWorkspace('')
     setRepository('')
     setMode('')
@@ -183,7 +188,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setRuns([])
     setLoading(true)
     setError('')
-  }, [attention, mode, repository, sessionId, status, workspace])
+  }, [attention, mode, repository, sessionId, workspace])
 
   const loadCatalog = useCallback(async (current: number) => {
     const payload = await driver.query(sessionId, {})
@@ -197,7 +202,6 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     const current = ++generation.current
     const query: RunCenterQuery = {}
     if (attention) query.attention = true
-    if (status) query.status = status
     if (workspace) query.workspace = workspace
     if (repository) query.repository = repository
     if (mode) query.mode = mode
@@ -241,7 +245,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       }
     }
     return listResult.status === 'fulfilled' && Boolean(catalogRuns)
-  }, [attention, detailId, driver, loadCatalog, mode, notificationState, openDetail, repository, sessionId, status, t, workspace])
+  }, [attention, detailId, driver, loadCatalog, mode, notificationState, openDetail, repository, sessionId, t, workspace])
 
   useEffect(() => {
     let disposed = false
@@ -369,12 +373,14 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     }
   }, [driver, openDetail, sessionId, t])
 
-  const performAction = async (item: CenterItem, action: string) => {
+  const performAction = async (item: CenterItem, action: string, feedback?: string) => {
     setBusy(item.id)
+    setMoveFeedback('')
     try {
-      await driver.execute(item.sessionId, `/helios ${action} --run ${item.id}`)
+      await driver.execute(item.sessionId, commandWithRunId(`/helios ${action}${feedback ? ` ${feedback}` : ''}`, item.id))
       await refresh()
       if (detailIdRef.current === item.id) await inspect(item.id)
+      if (action === 'approve' || action === 'reject' || action === 'cancel') setMoveFeedback(t(`center.drag.${action === 'cancel' ? 'cancelled' : action}`))
     } catch (cause) {
       setError(describeError(t, cause))
     } finally {
@@ -382,11 +388,40 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     }
   }
   const operate = async (item: CenterItem, action: string) => {
-    if (action === 'merge' || action === 'discard') {
+    if (action === 'merge' || action === 'discard' || action === 'cancel') {
       setConfirmation({ item, action })
       return
     }
     await performAction(item, action)
+  }
+  const clearDrag = () => {
+    setDraggedRun(undefined)
+    setDropTarget(undefined)
+  }
+  const dragOverColumn = (event: DragEvent<HTMLElement>, column: RunCenterColumnId) => {
+    if (!draggedRun) return
+    event.preventDefault()
+    const allowed = Boolean(runCenterMove(draggedRun, column))
+    event.dataTransfer.dropEffect = allowed ? 'move' : 'none'
+    if (dropTarget !== column) setDropTarget(column)
+  }
+  const dropOnColumn = (event: DragEvent<HTMLElement>, column: RunCenterColumnId) => {
+    event.preventDefault()
+    if (!draggedRun) return
+    const item = draggedRun
+    const move = runCenterMove(item, column)
+    clearDrag()
+    if (!move) {
+      if (runCenterColumn(item) !== column) setMoveFeedback(t('center.drag.invalid'))
+      return
+    }
+    setError('')
+    setMoveFeedback('')
+    if (move.action === 'cancel') {
+      setConfirmation({ item, action: 'cancel' })
+    } else {
+      void performAction(item, move.action, move.action === 'reject' ? t('center.confirm.reworkFeedback') : undefined)
+    }
   }
 
   const workspaces = useMemo(() => [...new Set(catalog.map(run => run.workspace).filter(Boolean))], [catalog])
@@ -431,33 +466,45 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   }
   const clearFilters = () => {
     setAttention(false)
-    setStatus('')
     setWorkspace('')
     setRepository('')
     setMode('')
   }
-  const hasFilters = attention || Boolean(status || workspace || repository || mode)
+  const hasFilters = attention || Boolean(workspace || repository || mode)
+  const runsByColumn = useMemo(() => {
+    const groups = Object.fromEntries(runCenterColumnIds.map(column => [column, [] as CenterItem[]])) as Record<RunCenterColumnId, CenterItem[]>
+    for (const run of runs) groups[runCenterColumn(run)].push(run)
+    return groups
+  }, [runs])
+  const activeCount = runs.filter(run => !['completed', 'cancelled', 'failed'].includes(run.status)).length
 
   return (
     <div className="helios-themed helios-run-center">
       <div ref={contentRef} className="helios-run-center-content">
       <header className="helios-run-center-hero">
-        <div>
+        <div className="helios-run-center-hero-copy">
           <div className="helios-eyebrow">{t('center.hero.eyebrow')}</div>
           <h2>{t('center.hero.title')}</h2>
           <p>{t('center.hero.description')}</p>
         </div>
         <div className="helios-run-center-hero-actions">
+          {driver.openSession ? <button type="button" className="helios-run-center-back" onClick={() => driver.openSession?.(sessionId)}><Icon name="arrow" size={14} />{t('center.actions.backToSession')}</button> : null}
           {notificationState === 'default' ? <button type="button" disabled={requestingNotification} aria-busy={requestingNotification} title={t('center.actions.notificationsScope')} onClick={() => void requestNotifications()}>{requestingNotification ? <span className="helios-spinner" /> : <Icon name="bell" size={14} />}{requestingNotification ? t('center.actions.requestNotifications') : t('center.actions.enableNotifications')}</button> : null}
           <button type="button" disabled={manualRefreshing} aria-busy={manualRefreshing} onClick={() => void manualRefresh()}>{manualRefreshing ? <span className="helios-spinner" /> : <Icon name="refresh" size={14} />}{manualRefreshing ? t('center.actions.refreshing') : actionLabel(t, 'refresh')}</button>
         </div>
       </header>
 
+      <div className="helios-run-center-overview">
+        <div className="helios-run-center-metrics">
+          <span>{t('center.overview.total', { count: runs.length })}</span>
+          <span data-kind="active">{t('center.overview.active', { count: activeCount })}</span>
+          {attentionCount ? <span data-kind="attention">{t('center.overview.attention', { count: attentionCount })}</span> : null}
+        </div>
+        <span className="helios-run-center-drag-hint"><Icon name="grip" size={15} />{t('center.overview.dragHint')}</span>
+      </div>
+
       <section className="helios-run-center-filters" aria-label={t('center.filters.label')}>
         <button type="button" data-active={attention} aria-pressed={attention} onClick={() => setAttention(value => !value)}><Icon name="alert" size={14} />{t('center.filters.attention')}{attentionCount ? ` ${attentionCount}` : ''}</button>
-        <select aria-label={t('center.filters.status')} value={status} onChange={event => setStatus(event.target.value as RunStatus | '')}>
-          <option value="">{t('center.filters.statusAll')}</option><option value="queued">{statusLabel(t, 'queued')}</option><option value="running">{statusLabel(t, 'running')}</option><option value="waiting_approval">{statusLabel(t, 'waiting_approval')}</option><option value="paused">{statusLabel(t, 'paused')}</option><option value="completed">{statusLabel(t, 'completed')}</option><option value="failed">{statusLabel(t, 'failed')}</option><option value="cancelled">{statusLabel(t, 'cancelled')}</option>
-        </select>
         <select aria-label={t('center.filters.workspace')} value={workspace} onChange={event => setWorkspace(event.target.value)}>
           <option value="">{t('center.filters.workspaceAll')}</option>{workspaces.map(value => <option key={value} value={value}>{value}</option>)}
         </select>
@@ -467,18 +514,20 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
         <select aria-label={t('center.filters.mode')} value={mode} onChange={event => setMode(event.target.value as DeliveryMode | '')}>
           <option value="">{t('center.filters.modeAll')}</option><option value="fast">{modeLabel(t, 'fast')}</option><option value="standard">{modeLabel(t, 'standard')}</option><option value="strict">{modeLabel(t, 'strict')}</option>
         </select>
+        {hasFilters ? <button type="button" className="helios-run-center-clear-filters" onClick={clearFilters}><Icon name="x" size={13} />{t('center.actions.clearFilters')}</button> : null}
       </section>
 
       {notificationError ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.error, borderColor: tone(theme.error, 20), background: tone(theme.error, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.notificationPermission', { message: notificationError })}</span></div> : null}
       {error ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.error, borderColor: tone(theme.error, 20), background: tone(theme.error, 6) }}><Icon name="alert" size={15} /><span>{error}</span></div> : null}
+      {moveFeedback ? <div role="status" className="helios-notice helios-run-center-move-feedback"><Icon name="workflow" size={15} /><span>{moveFeedback}</span></div> : null}
       {detailError && !detail ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
       {confirmation ? (
         <InlineConfirmation
-          label={t(confirmation.action === 'discard' ? 'center.confirm.discardTitle' : 'center.confirm.mergeTitle')}
-          description={t(confirmation.action === 'discard' ? 'center.confirm.discard' : 'center.confirm.merge')}
+          label={t(confirmation.action === 'discard' ? 'center.confirm.discardTitle' : confirmation.action === 'cancel' ? 'center.confirm.cancelTitle' : 'center.confirm.mergeTitle')}
+          description={t(confirmation.action === 'discard' ? 'center.confirm.discard' : confirmation.action === 'cancel' ? 'center.confirm.cancel' : 'center.confirm.merge')}
           confirmLabel={actionLabel(t, confirmation.action)}
           dismissLabel={t('card.cancel.dismiss')}
-          kind={confirmation.action === 'discard' ? 'danger' : 'primary'}
+          kind={confirmation.action === 'discard' || confirmation.action === 'cancel' ? 'danger' : 'primary'}
           busy={busy === confirmation.item.id}
           onConfirm={() => {
             const pending = confirmation
@@ -488,7 +537,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
           onDismiss={() => setConfirmation(undefined)}
         />
       ) : null}
-      {loading ? <p role="status">{t('center.loading')}</p> : null}
+      {loading ? <p role="status" className="helios-run-center-loading">{t('center.loading')}</p> : null}
       {!loading && !error && !runs.length ? (
         <div className="helios-run-center-empty">
           <Icon name="workflow" size={22} />
@@ -498,37 +547,82 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
         </div>
       ) : null}
 
-      <div className="helios-run-center-list">
-        {runs.map(run => {
-          const action = quickCommandFor(run)
-          const needsApproval = run.status === 'waiting_approval'
-          const label = actionLabel(t, needsApproval ? 'reviewApproval' : action ?? 'detail')
-          const taskLabel = conciseTaskLabel(run.task)
-          const displayStatus = runCenterDisplayStatus(run)
-          const showError = run.error && run.status !== 'cancelled' && run.status !== 'completed'
+      {!loading && runs.length ? <div className="helios-run-center-board" aria-label={t('center.board.label')}>
+        {runCenterColumnIds.map(column => {
+          const columnRuns = runsByColumn[column]
+          const isDropTarget = dropTarget === column && Boolean(draggedRun)
+          const dropAllowed = isDropTarget && Boolean(draggedRun && runCenterMove(draggedRun, column))
           return (
-            <article key={run.id} className="helios-run-center-item" data-attention={Boolean(run.attentionKind)} aria-label={taskLabel}>
-              <div className="helios-run-center-item-main">
-                <div className="helios-run-center-item-title">
-                  <strong>{run.task}</strong>
-                  <span data-status={displayStatus}>{statusLabel(t, displayStatus)}{run.currentStage ? ` · ${stageLabel(t, run.currentStage)}` : ''}</span>
-                </div>
-                <div className="helios-run-center-item-meta">
-                  <span>{modeLabel(t, run.mode)}</span><span title={run.workspace || undefined}>{run.workspace || t('center.item.unknownWorkspace')}</span><span>{t('center.item.repositories', { count: run.repositories.length })}</span><span>{formatDateTime(t, run.updatedAt)}</span>
-                </div>
-                {run.summary ? <div className="helios-run-center-item-summary">{run.summary}</div> : null}
-                {showError ? <div className="helios-run-center-item-error">{run.error}</div> : null}
+            <section
+              key={column}
+              className="helios-run-center-column"
+              data-column={column}
+              data-drop-target={isDropTarget}
+              data-drop-allowed={dropAllowed}
+              aria-label={t(`center.column.${column}`)}
+              onDragOver={event => dragOverColumn(event, column)}
+              onDrop={event => dropOnColumn(event, column)}
+              onDragLeave={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null) && dropTarget === column) setDropTarget(undefined)
+              }}
+            >
+              <header className="helios-run-center-column-header">
+                <div><span className="helios-run-center-column-dot" /><h3>{t(`center.column.${column}`)}</h3></div>
+                <span className="helios-run-center-column-count">{columnRuns.length}</span>
+              </header>
+              <div className="helios-run-center-column-body">
+                {columnRuns.map(run => {
+                  const action = quickCommandFor(run)
+                  const needsApproval = run.status === 'waiting_approval'
+                  const label = actionLabel(t, needsApproval ? 'reviewApproval' : action ?? 'detail')
+                  const taskLabel = conciseTaskLabel(run.task)
+                  const displayStatus = runCenterDisplayStatus(run)
+                  const showError = run.error && run.status !== 'cancelled' && run.status !== 'completed'
+                  const canDrag = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
+                  return (
+                    <article
+                      key={run.id}
+                      className="helios-run-center-card"
+                      data-attention={Boolean(run.attentionKind)}
+                      data-dragging={draggedRun?.id === run.id}
+                      aria-label={taskLabel}
+                      draggable={canDrag && busy !== run.id}
+                      onDragStart={event => {
+                        event.dataTransfer.setData('text/plain', run.id)
+                        event.dataTransfer.effectAllowed = 'move'
+                        setError('')
+                        setMoveFeedback('')
+                        setDraggedRun(run)
+                      }}
+                      onDragEnd={clearDrag}
+                    >
+                      <div className="helios-run-center-card-topline">
+                        <span className="helios-run-center-card-status" data-status={displayStatus}><span />{statusLabel(t, displayStatus)}</span>
+                        {canDrag ? <span className="helios-run-center-card-grip" title={t('center.drag.handle', { task: taskLabel })}><Icon name="grip" size={17} /></span> : null}
+                      </div>
+                      <button type="button" className="helios-run-center-card-title" aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>
+                        <strong>{run.task}</strong>
+                      </button>
+                      <div className="helios-run-center-card-context"><span>{stageLabel(t, run.currentStage)}</span><span>{modeLabel(t, run.mode)}</span></div>
+                      {run.summary ? <p className="helios-run-center-card-summary">{run.summary}</p> : null}
+                      {showError ? <p className="helios-run-center-card-error">{run.error}</p> : null}
+                      <div className="helios-run-center-card-workspace" title={run.workspace || undefined}><Icon name="file" size={13} /><span>{run.workspace || t('center.item.unknownWorkspace')}</span></div>
+                      <div className="helios-run-center-card-meta"><span>{t('center.item.repositories', { count: run.repositories.length })}</span><time>{formatDateTime(t, run.updatedAt)}</time></div>
+                      <div className="helios-run-center-card-actions">
+                        {action || needsApproval ? <button type="button" className="helios-primary-action" disabled={busy === run.id || inspecting !== ''} aria-busy={needsApproval && inspecting === run.id} aria-label={t('center.item.actionAria', { action: label, task: taskLabel })} onClick={event => needsApproval ? void inspect(run.id, event.currentTarget) : action ? void operate(run, action) : undefined}>{needsApproval && inspecting === run.id ? <span className="helios-spinner" /> : null}{label}</button> : null}
+                        {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-label={t('center.item.discardAria', { task: taskLabel })} onClick={() => void operate(run, 'discard')}>{actionLabel(t, 'discard')}</button> : null}
+                        <button type="button" disabled={inspecting !== ''} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <span className="helios-spinner" /> : <Icon name="chevron" size={13} />}{actionLabel(t, 'detail')}</button>
+                        {driver.openSession ? <button type="button" className="helios-run-center-card-open" aria-label={t('center.item.openSessionAria', { task: taskLabel })} onClick={() => driver.openSession?.(run.sessionId)}><Icon name="arrow" size={13} />{actionLabel(t, 'openSession')}</button> : null}
+                      </div>
+                    </article>
+                  )
+                })}
+                {!columnRuns.length ? <div className="helios-run-center-column-empty"><span>{isDropTarget && dropAllowed ? t('center.column.dropEmpty') : t('center.column.empty')}</span></div> : null}
               </div>
-              <div className="helios-run-center-item-actions">
-                {action || needsApproval ? <button type="button" className="helios-primary-action" disabled={busy === run.id || inspecting !== ''} aria-busy={needsApproval && inspecting === run.id} aria-label={t('center.item.actionAria', { action: label, task: taskLabel })} onClick={event => needsApproval ? void inspect(run.id, event.currentTarget) : action ? void operate(run, action) : undefined}>{needsApproval && inspecting === run.id ? <><span className="helios-spinner" />{t('center.actions.loadingDetail')}</> : label}</button> : null}
-                {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-label={t('center.item.discardAria', { task: taskLabel })} onClick={() => void operate(run, 'discard')}>{actionLabel(t, 'discard')}</button> : null}
-                <button type="button" disabled={inspecting !== ''} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <><span className="helios-spinner" />{t('center.actions.loadingDetail')}</> : actionLabel(t, 'detail')}</button>
-                {driver.openSession ? <button type="button" aria-label={t('center.item.openSessionAria', { task: taskLabel })} onClick={() => driver.openSession?.(run.sessionId)}>{actionLabel(t, 'openSession')}</button> : null}
-              </div>
-            </article>
+            </section>
           )
         })}
-      </div>
+      </div> : null}
       </div>
 
       {detail ? (

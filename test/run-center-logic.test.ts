@@ -1,7 +1,40 @@
 import { describe, expect, it } from 'vitest'
-import { conciseTaskLabel, quickCommandFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
+import { conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
 
 describe('run center logic', () => {
+  it('maps every built-in stage and terminal state into the six kanban columns', () => {
+    expect(runCenterColumnIds).toEqual(['analysis', 'design', 'coding', 'review', 'done', 'cancelled'])
+    expect(runCenterColumn({ status: 'queued', currentStage: 'requirements' })).toBe('analysis')
+    expect(runCenterColumn({ status: 'running', currentStage: 'design' })).toBe('design')
+    expect(runCenterColumn({ status: 'running', currentStage: 'development' })).toBe('coding')
+    expect(runCenterColumn({ status: 'waiting_approval', currentStage: 'review' })).toBe('review')
+    expect(runCenterColumn({ status: 'waiting_approval', currentStage: 'testing' })).toBe('review')
+    expect(runCenterColumn({ status: 'completed', currentStage: 'testing' })).toBe('done')
+    expect(runCenterColumn({ status: 'cancelled', currentStage: 'development' })).toBe('cancelled')
+    expect(runCenterColumn({ status: 'failed', currentStage: 'custom_verification' })).toBe('review')
+  })
+
+  it('turns forward and backward approval drags into workflow decisions', () => {
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'requirements' }, 'design')).toEqual({ action: 'approve' })
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'design' }, 'coding')).toEqual({ action: 'approve' })
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'design' }, 'analysis')).toEqual({ action: 'reject' })
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'testing' }, 'coding')).toEqual({ action: 'reject' })
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'testing' }, 'done')).toEqual({ action: 'approve' })
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'review' }, 'done')).toBeUndefined()
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'requirements' }, 'done')).toBeUndefined()
+  })
+
+  it('allows cancellation only for active runs and never fabricates stage jumps', () => {
+    for (const status of ['queued', 'running', 'waiting_approval', 'paused'] as const) {
+      expect(runCenterMove({ status, currentStage: 'development' }, 'cancelled')).toEqual({ action: 'cancel' })
+    }
+    expect(runCenterMove({ status: 'failed', currentStage: 'development' }, 'cancelled')).toBeUndefined()
+    expect(runCenterMove({ status: 'completed', currentStage: 'testing' }, 'cancelled')).toBeUndefined()
+    expect(runCenterMove({ status: 'running', currentStage: 'development' }, 'review')).toBeUndefined()
+    expect(runCenterMove({ status: 'paused', currentStage: 'design' }, 'analysis')).toBeUndefined()
+    expect(runCenterMove({ status: 'waiting_approval', currentStage: 'design' }, 'design')).toBeUndefined()
+  })
+
   it('uses bounded exponential polling backoff', () => {
     expect(runCenterPollDelay(0)).toBe(5000)
     expect(runCenterPollDelay(1)).toBe(10000)
