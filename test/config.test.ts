@@ -27,6 +27,7 @@ describe('loadResolvedConfig', () => {
     const config = loadResolvedConfig(project)
     expect(config.sources).toEqual(['built-in'])
     expect(config.workflows.default?.entry).toBe('requirements')
+    expect(config.workflows.default?.stages.testing?.enabled).toBe(false)
     expect(config.workflows.default?.stages.testing?.approval).toBe(true)
     expect(config.workflows.default?.stages.design?.approvalOn).toEqual(['completed'])
     expect(config.repositoryRoots).toEqual([])
@@ -58,6 +59,7 @@ describe('loadResolvedConfig', () => {
     ].join('\n'))
     const config = loadResolvedConfig(project)
     const testing = config.workflows.default?.stages.testing
+    expect(testing?.enabled).toBe(false)
     expect(testing?.approval).toBe(true)
     expect(testing?.finalCheck).toBe(true)
     expect(testing?.freshStages).toEqual(['review'])
@@ -87,6 +89,7 @@ describe('loadResolvedConfig', () => {
     const { copyFileSync } = await import('node:fs')
     copyFileSync(new URL('../helios.example.yml', import.meta.url), join(project, '.helios.yml'))
     const config = loadResolvedConfig(project)
+    expect(config.workflows.default?.stages.testing?.enabled).toBe(false)
     expect(config.workflows.default?.stages.testing?.approval).toBe(true)
     expect(config.workflows.default?.stages.testing?.freshStages).toEqual(['review'])
     expect(config.agents.design?.preset).toBe('helios-design')

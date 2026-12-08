@@ -73,7 +73,7 @@ describe('HeliosService workflow contracts', () => {
     vi.restoreAllMocks()
   })
 
-  function setup(responses: Responses): void {
+  function setup(responses: Responses, testingEnabled?: boolean): void {
     const attempts = new Map<AgentId, number>()
     agent = {
       session: {
@@ -100,7 +100,11 @@ describe('HeliosService workflow contracts', () => {
       },
     }
     ctx.provide('subagents', subagents as unknown as Context['subagents'])
-    service = new HeliosService(ctx, { isolationEnabled: () => false, maxConcurrentRuns: () => 1 })
+    service = new HeliosService(ctx, {
+      isolationEnabled: () => false,
+      maxConcurrentRuns: () => 1,
+      enabledFor: id => id === 'testing' ? testingEnabled : undefined,
+    })
   }
 
   async function waitFor(runId: string, predicate: (run: RunSnapshot) => boolean): Promise<RunSnapshot> {
@@ -114,8 +118,8 @@ describe('HeliosService workflow contracts', () => {
     throw new Error(`Timed out at ${run.status}/${run.currentStage}: ${run.error ?? 'no error'}`)
   }
 
-  it('drives approvals, review rework, evidence validation, and final completion', async () => {
-    setup(successfulResponses())
+  it('drives approvals, review rework, evidence validation, and final completion when testing is enabled', async () => {
+    setup(successfulResponses(), true)
     const started = await service!.start(agent, 'deliver a feature')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     expect(design.stages.requirements?.visits).toBe(1)
@@ -130,6 +134,21 @@ describe('HeliosService workflow contracts', () => {
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design', 'testing'])
     expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
+  })
+
+  it('skips testing and final acceptance by default', async () => {
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'deliver a feature')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+
+    await service!.approve(agent, design.id, 'design accepted')
+    const completedRun = await waitFor(started.id, run => run.status === 'completed')
+
+    expect(completedRun.stages.testing?.visits).toBe(0)
+    expect(completedRun.stages.testing?.status).toBe('completed')
+    expect(completedRun.stages.testing?.history).toEqual([])
+    expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design'])
+    expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review'])
   })
 
   it('uses clarification pauses instead of approval gates for design needs_clarification', async () => {

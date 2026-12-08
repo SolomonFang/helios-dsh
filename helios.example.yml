@@ -48,6 +48,8 @@ workflows:
         agent: review
       testing:
         agent: testing
+        # 默认跳过测试及最终人工验收；设为 true 可重新启用。
+        enabled: false
         approval: true
         approvalOn: [passed]
         rejectTo: development
