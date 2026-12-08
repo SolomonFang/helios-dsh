@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
+import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldPollRunCenter, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
 
 describe('run center logic', () => {
   it('maps every built-in stage and terminal state into the six kanban columns', () => {
@@ -33,6 +33,12 @@ describe('run center logic', () => {
     expect(runCenterMove({ status: 'running', currentStage: 'development' }, 'review')).toBeUndefined()
     expect(runCenterMove({ status: 'paused', currentStage: 'design' }, 'analysis')).toBeUndefined()
     expect(runCenterMove({ status: 'waiting_approval', currentStage: 'design' }, 'design')).toBeUndefined()
+  })
+
+  it('keeps polling hidden runs when the browser can notify', () => {
+    expect(shouldPollRunCenter(true, 'granted')).toBe(true)
+    expect(shouldPollRunCenter(true, 'denied')).toBe(false)
+    expect(shouldPollRunCenter(false, 'default')).toBe(true)
   })
 
   it('uses bounded exponential polling backoff', () => {

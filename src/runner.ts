@@ -232,7 +232,7 @@ export class HeliosService extends TypertRemoteService {
   private readonly parents = new Map<string, Agent>()
   private readonly queues = new Map<string, Promise<void>>()
   private readonly fixes = new Map<string, AbortController>()
-  private readonly preflights = new Map<string, Promise<void>>()
+  private readonly preflights = new Map<string, { run: RunSnapshot; done: Promise<void> }>()
   private readonly preflightDone = new Set<string>()
   private stopping = false
 
@@ -367,12 +367,12 @@ export class HeliosService extends TypertRemoteService {
   private ensurePreflight(agent: Agent, run: RunSnapshot): Promise<void> {
     if (this.preflightDone.has(run.id)) return Promise.resolve()
     const existing = this.preflights.get(run.id)
-    if (existing) return existing
+    if (existing) return existing.done
     const promise = this.runPreflight(agent, run).finally(() => {
       this.preflights.delete(run.id)
       this.preflightDone.add(run.id)
     })
-    this.preflights.set(run.id, promise)
+    this.preflights.set(run.id, { run, done: promise })
     return promise
   }
 
@@ -547,7 +547,7 @@ export class HeliosService extends TypertRemoteService {
 
   private integrationDeps(agent: Agent, run: RunSnapshot): IntegrationDependencies {
     return {
-      persist: () => this.store.save(agent, run),
+      persist: checkpoint => this.store.save(agent, run, checkpoint),
       logger: this.ctx.logger,
       fixRunner: this.fixRunner(agent),
       fixProfile: () => this.conflictFixProfile(agent),
@@ -936,7 +936,10 @@ export class HeliosService extends TypertRemoteService {
       // will pause queued rows.
       return
     }
-    for (const run of queued) {
+    for (const row of queued) {
+      // listAll deserializes a copy. In-flight discovery writes into the live
+      // run and the stage must see those changes after awaiting its promise.
+      const run = this.preflights.get(row.id)?.run ?? row
       const agent = this.parents.get(run.id)
       if (!agent || this.active.has(run.id)) continue
       run.status = 'running'

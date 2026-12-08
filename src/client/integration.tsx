@@ -28,6 +28,7 @@ const reasonKeys: Record<IntegrationBlockReason, CardKey> = {
   deliveryNotPending: 'card.integration.reason.deliveryNotPending',
   noIsolation: 'card.integration.reason.noIsolation',
   operationInProgress: 'card.integration.reason.operationInProgress',
+  recoveryRequired: 'card.integration.reason.recoveryRequired',
   resolveConflictFirst: 'card.integration.reason.resolveConflictFirst',
   noActiveOperation: 'card.integration.reason.noActiveOperation',
   fixLimitReached: 'card.integration.reason.fixLimitReached',

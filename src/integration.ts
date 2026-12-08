@@ -21,7 +21,7 @@ import {
   parentCommit,
   prepareRepositoryApply,
   rebaseRepositoryTarget,
-  removeCopiedPaths,
+  recoverCopiedFiles,
   removePatchFile,
   removePreparedPatch,
   removeRepositoryTargets,
@@ -63,8 +63,8 @@ export interface FixRunner {
 }
 
 export interface IntegrationDependencies {
-  /** Persist the mutated run (runner passes `() => store.save(agent, run)`). */
-  persist: () => void
+  /** Journal-only checkpoints do not change the visible card. */
+  persist: (checkpoint?: 'journal') => void
   now?: () => Date
   logger?: { warn: (message: string, ...args: unknown[]) => void }
   fixRunner?: FixRunner
@@ -168,7 +168,6 @@ function conflictTarget(run: RunSnapshot): RepositoryTarget | undefined {
 export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
   const availability = rebaseAvailability(run)
   if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'rebase'))
-  const targets = isolatedTargets(run)
   const state = ensureIntegration(run)
   state.action = 'rebase'
   state.status = 'rebasing'
@@ -187,8 +186,15 @@ export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies)
   clearOutput(state)
   deps.persist()
 
+  await rebaseRemainingTargets(run, deps, 0)
+}
+
+async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDependencies, startIndex: number): Promise<void> {
+  const state = ensureIntegration(run)
+  const targets = isolatedTargets(run)
   try {
     for (const [index, target] of targets.entries()) {
+      if (index < startIndex) continue
       const sourceStatus = await captureSourceStatus(target.sourcePath)
       if (sourceStatus.length) {
         throw new Error(`The source repository has uncommitted changes, so rebasing was blocked before any write: ${target.sourcePath}. Commit or stash them first.`)
@@ -336,6 +342,7 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
         worktree: target.path,
         ...(base ? { base } : {}),
         ...(target.deliveryBranch ? { branch: target.deliveryBranch } : {}),
+        patchState: 'prepared',
         patchPath: plan.patchPath,
         copiedFiles: [],
         sourceStatus: statusSnapshot(await captureSourceStatus(target.sourcePath)),
@@ -352,10 +359,13 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
       // tree before the untracked files are copied, so a copy failure must roll
       // back this plan too instead of reporting that nothing was written.
       applied.push(plan)
-      await applyPreparedTarget(plan)
       const point = resumePointFor(state, plan.target.sourcePath)
-      if (point) point.copiedFiles = plan.copied.slice(0, 200)
-      deps.persist()
+      if (!point) throw new Error(`Missing merge recovery record for ${plan.target.sourcePath}`)
+      await applyPreparedTarget(plan, phase => {
+        if (phase === 'copy') point.copyIntents = plan.copyIntents
+        else point.patchState = phase
+        deps.persist('journal')
+      })
     }
     run.deliveryState = 'applied'
     state.status = 'succeeded'
@@ -374,7 +384,13 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
     }
   } catch (error) {
     const rollbackErrors: string[] = []
-    for (const plan of [...applied].reverse()) await rollbackPreparedTarget(plan, rollbackErrors)
+    for (const plan of [...applied].reverse()) {
+      const point = resumePointFor(state, plan.target.sourcePath)
+      await rollbackPreparedTarget(plan, rollbackErrors, () => {
+        if (point) point.patchState = 'reversed'
+        deps.persist()
+      })
+    }
     state.status = 'failed'
     state.stage = phase
     setMessage(state, `${current ? `${current.sourcePath}: ` : ''}${error instanceof Error ? error.message : String(error)}`)
@@ -390,12 +406,13 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
       setMessage(state, `${error instanceof Error ? error.message : String(error)}\nRollback was incomplete:\n- ${rollbackErrors.join('\n- ')}`)
     }
     state.endedAt = nowIso(deps)
+    if (!rollbackErrors.length) state.resumePoints = []
     deps.persist()
     preservePatches = rollbackErrors.length > 0
   } finally {
     for (const plan of plans) {
       // Keep the patch only when it may still be needed to recover the merge.
-      if (preservePatches && plan.patchApplied) continue
+      if (preservePatches) continue
       await removePreparedPatch(plan)
     }
   }
@@ -437,22 +454,35 @@ export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies):
         errors.push(error instanceof Error ? error.message : String(error))
       }
     }
-    // A surviving patch file means the host died while applying it, because the
-    // regular failure path reverses the patch and deletes the file inline.
-    // Reverse only when the source actually changed, so a crash after a completed
-    // rollback does not report a bogus failure.
-    if (resumePoint.action === 'merge' && resumePoint.patchPath && existsSync(resumePoint.patchPath)) {
-      attempted = true
-      if (currentStatus !== resumePoint.sourceStatus) {
-        const reversed = await reversePatchFile(target.sourcePath, resumePoint.patchPath)
-        if (reversed.output) outputs.push(reversed.output)
-        if (!reversed.ok) {
-          errors.push(`Unable to reverse the interrupted merge patch in ${target.sourcePath}: ${reversed.output}`)
-        }
-        errors.push(...await removeCopiedPaths(resumePoint.copiedFiles))
+    if (resumePoint.action === 'merge') {
+      const patch = resumePoint.patchPath
+      const before = errors.length
+      if (resumePoint.copyIntents?.length || resumePoint.copiedFiles.length) {
+        attempted = true
+        errors.push(...await recoverCopiedFiles(target, resumePoint.copyIntents ?? [], resumePoint.copiedFiles))
         currentStatus = statusSnapshot(await captureSourceStatus(target.sourcePath))
       }
-      await removePatchFile(resumePoint.patchPath)
+      // A crash between git apply and its acknowledgment leaves `started`.
+      // Older records only have the pre-merge status and the patch on disk.
+      const expectedRevision = target.deliveryBaseRevision ?? target.baseRevision
+      const atBaseline = expectedRevision && currentStatus === resumePoint.sourceStatus
+        && await captureRevision(target.sourcePath) === expectedRevision
+      const needsReverse = !atBaseline && (resumePoint.patchState === 'applied' || resumePoint.patchState === 'started' ||
+        (resumePoint.patchState === undefined && currentStatus !== resumePoint.sourceStatus))
+      if (needsReverse && patch && existsSync(patch)) {
+        attempted = true
+        const reversed = await reversePatchFile(target.sourcePath, patch)
+        if (reversed.output) outputs.push(reversed.output)
+        if (!reversed.ok) errors.push(`Unable to reverse the interrupted merge patch in ${target.sourcePath}: ${reversed.output}`)
+        else {
+          resumePoint.patchState = 'reversed'
+          deps.persist()
+        }
+        currentStatus = statusSnapshot(await captureSourceStatus(target.sourcePath))
+      } else if (needsReverse && resumePoint.patchState !== undefined) {
+        errors.push(`Missing recovery patch for ${target.sourcePath}`)
+      }
+      if (patch && errors.length === before && currentStatus === resumePoint.sourceStatus) await removePatchFile(patch)
     }
     if (resumePoint.sourceStatus !== undefined && currentStatus !== resumePoint.sourceStatus) {
       errors.push(`The source repository status changed since the operation started: ${target.sourcePath}`)
@@ -465,6 +495,7 @@ export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies):
     }
   }
   state.conflicts = []
+  if (errors.length) state.status = 'failed'
   state.rollback = { attempted: attempted || errors.length > 0, complete: errors.length === 0, errors: clipErrors(errors) }
   setOutput(state, outputs.join('\n'))
   setMessage(state, errors.length ? `Cancel did not fully complete; review the details below.\n- ${errors.join('\n- ')}` : undefined)
@@ -701,17 +732,16 @@ export async function completeConflictFix(run: RunSnapshot, deps: IntegrationDep
       const revision = await captureRevision(target.sourcePath)
       if (revision) target.deliveryBaseRevision = revision
       settleAttempt(run, resolution, deps)
-      state.status = 'succeeded'
+      state.status = 'rebasing'
       state.stage = 'rebase'
       state.conflicts = []
-      state.resumePoints = []
       delete state.conflictFingerprints
       delete state.conflictUnmerged
       setMessage(state, undefined)
       setOutput(state, resumed.output)
-      state.endedAt = nowIso(deps)
       deps.persist()
-      await refreshChanges(run, deps)
+      const index = isolatedTargets(run).findIndex(item => item.sourcePath === target.sourcePath)
+      await rebaseRemainingTargets(run, deps, index + 1)
       return
     }
     settleAttempt(run, { ...resolution, status: 'failed', error: resumed.message ?? 'The rebase is still conflicted.' }, deps)

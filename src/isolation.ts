@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
-import { constants, existsSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { constants, createReadStream, existsSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
 import { runGit, runGitResult } from './git.js'
 import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile } from './revision.js'
@@ -610,6 +610,7 @@ interface ApplyPlan {
   patchPath: string
   untracked: string[]
   copied: string[]
+  copyIntents: CopyIntent[]
   /** True once the patch itself reached the source working tree. */
   patchApplied: boolean
 }
@@ -628,18 +629,53 @@ function patchBase(target: RepositoryTarget): string {
   return target.deliveryBase ?? 'HEAD'
 }
 
-async function removeCopiedFiles(paths: string[], errors: string[]): Promise<void> {
-  for (const path of paths.reverse()) {
-    await rm(path, { force: true, recursive: true }).catch(error => {
-      errors.push(`Failed to remove copied file ${path}: ${error instanceof Error ? error.message : String(error)}`)
-    })
-  }
+interface CopyIntent {
+  path: string
+  fingerprint: string
 }
 
-/** Remove untracked files that an interrupted merge copied into a source repository. */
-export async function removeCopiedPaths(paths: string[]): Promise<string[]> {
+async function ensureSourceParents(root: string, parent: string): Promise<void> {
+  const rel = relative(root, parent)
+  if (!rel) return
+  if (!safeRelativePath(rel)) throw new Error(`Invalid destination directory: ${parent}`)
+  await ensureSourceParents(root, dirname(parent))
+  const info = await lstat(parent).catch(error => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (info && !info.isDirectory()) throw new Error(`Destination directory changed: ${parent}`)
+}
+
+async function copyFingerprint(path: string): Promise<string> {
+  const info = await lstat(path)
+  const hash = createHash('sha256')
+  if (info.isSymbolicLink()) return hash.update('link\0').update(await readlink(path, { encoding: 'buffer' })).digest('hex')
+  if (!info.isFile()) throw new Error(`Unsupported file type at ${path}`)
+  hash.update(`file:${info.mode & 0o777}\0`)
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+/** Old snapshots only have paths. Compare those with the retained worktree. */
+export async function recoverCopiedFiles(target: RepositoryTarget, intents: CopyIntent[], legacyPaths: string[] = []): Promise<string[]> {
   const errors: string[] = []
-  await removeCopiedFiles([...paths], errors)
+  for (const entry of [...intents, ...legacyPaths.map(path => ({ path, fingerprint: '' }))].reverse()) {
+    try {
+      const rel = relative(target.sourcePath, entry.path)
+      if (!safeRelativePath(rel)) throw new Error(`Invalid copied path: ${entry.path}`)
+      await ensureSourceParents(target.sourcePath, dirname(entry.path))
+      const actual = await copyFingerprint(entry.path).catch(error => {
+        if (error.code === 'ENOENT') return undefined
+        throw error
+      })
+      if (actual === undefined) continue
+      const expected = entry.fingerprint || await copyFingerprint(resolve(target.path, rel))
+      if (actual !== expected) throw new Error(`Copied file changed; kept ${entry.path}`)
+      await unlink(entry.path)
+    } catch (error) {
+      errors.push(String(error))
+    }
+  }
   return errors
 }
 
@@ -678,28 +714,46 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
     throw new Error(`The isolated worktree HEAD ${currentHead.slice(0, 12)} moved off the run baseline without a recorded delivery baseline; apply was blocked: ${target.path}. Cancel the edit and rebase again, or discard this run.`)
   }
   const base = patchBase(target)
-  const { stdout: diff } = await git(target.path, ['diff', '--binary', base, '--'])
-  const patchPath = `${target.path}.patch`
-  await writeFile(patchPath, diff, { flag: 'wx' }).catch(async error => {
-    if (error?.code !== 'EEXIST') throw error
-    await writeFile(patchPath, diff)
-  })
-  return { target, patchPath, untracked: await untrackedFiles(target.path), copied: [], patchApplied: false }
+  const untracked = await untrackedFiles(target.path)
+  // Linked worktree metadata is private and is pruned together with the worktree.
+  // A stop before the plan is journaled cannot block the next prepare operation.
+  const directory = await gitDirectory(target.path)
+  if (!directory) throw new Error(`Missing worktree Git directory: ${target.path}`)
+  const patchPath = join(directory, `helios-${randomUUID()}.patch`)
+  // Git writes the original bytes, including non-UTF-8 lines in text patches.
+  await writeFile(patchPath, '', { flag: 'wx' })
+  try {
+    await git(target.path, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', `--output=${patchPath}`, base, '--'])
+  } catch (error) {
+    await unlink(patchPath)
+    throw error
+  }
+  return { target, patchPath, untracked, copied: [], copyIntents: [], patchApplied: false }
 }
 
-/** Apply one prepared plan to its source repository. Throws on the first error. */
-export async function applyPreparedTarget(plan: ApplyPlan): Promise<void> {
+/** Persist the intent before each operation that can reach the source tree. */
+export async function applyPreparedTarget(plan: ApplyPlan, journal?: (phase: 'started' | 'applied' | 'copy') => void): Promise<void> {
   const { target, patchPath } = plan
-  const { stdout: diff } = await git(target.path, ['diff', '--binary', patchBase(target), '--'])
-  if (diff.trim()) {
+  if ((await lstat(patchPath)).size) {
+    journal?.('started')
     await git(target.sourcePath, ['apply', patchPath], 16 * 1024 * 1024, 600_000)
     plan.patchApplied = true
+    journal?.('applied')
   }
   for (const relative of plan.untracked) {
     const source = resolve(target.path, relative)
     const destination = resolve(target.sourcePath, relative)
     const info = await lstat(source)
+    await ensureSourceParents(target.sourcePath, dirname(destination))
     await mkdir(dirname(destination), { recursive: true })
+    try {
+      await lstat(destination)
+      throw new Error(`Destination already exists: ${destination}`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    plan.copyIntents.push({ path: destination, fingerprint: await copyFingerprint(source) })
+    journal?.('copy')
     if (info.isSymbolicLink()) {
       await symlink(await readlink(source), destination)
     } else if (info.isFile()) {
@@ -719,10 +773,10 @@ export async function applyPreparedTarget(plan: ApplyPlan): Promise<void> {
  * error. Calling this on a plan whose patch was applied but whose untracked copy
  * failed halfway removes exactly the copied files and reverses the patch.
  */
-export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[]): Promise<void> {
-  if (plan.copied.length) await removeCopiedFiles(plan.copied, errors)
+export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[], reversed?: () => void): Promise<void> {
+  if (plan.copied.length) errors.push(...await recoverCopiedFiles(plan.target, plan.copyIntents.filter(entry => plan.copied.includes(entry.path))))
   if (plan.patchApplied) {
-    await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath], 16 * 1024 * 1024, 600_000).catch(error => {
+    await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath], 16 * 1024 * 1024, 600_000).then(() => reversed?.()).catch(error => {
       errors.push(`Failed to reverse the patch in ${plan.target.sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
     })
   }

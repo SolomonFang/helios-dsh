@@ -344,7 +344,9 @@ export const integrationResumePointSchema = z.object({
   base: z.string().optional(),
   branch: z.string().max(200).optional(),
   patchPath: z.string().max(2000).optional(),
-  copiedFiles: z.array(z.string().max(2000)).max(200).default([]),
+  copiedFiles: z.array(z.string().max(2000)).max(200).default([]), // legacy snapshots
+  copyIntents: z.array(z.object({ path: z.string(), fingerprint: z.string() })).optional(),
+  patchState: z.enum(['prepared', 'started', 'applied', 'reversed']).optional(),
   sourceStatus: z.string().max(12000).optional(),
   recordedAt: z.string().datetime(),
 })

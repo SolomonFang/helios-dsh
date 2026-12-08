@@ -63,6 +63,10 @@ export function runCenterStateKey(run: RunCenterState): string {
   return `${run.status}:${run.deliveryState ?? ''}:${run.attentionKind ?? ''}`
 }
 
+export function shouldPollRunCenter(hidden: boolean, permission: NotificationPermission): boolean {
+  return !hidden || permission === 'granted'
+}
+
 export function runCenterPollDelay(failures: number): number {
   return failures === 0 ? 5000 : Math.min(5000 * 2 ** failures, 60000)
 }

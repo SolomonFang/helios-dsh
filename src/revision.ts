@@ -3,7 +3,7 @@ import { lstat, open, readlink } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
-import { runGit } from './git.js'
+import { gitOutputBytes, runGit } from './git.js'
 
 const noFollow = constants.O_NOFOLLOW ?? 0
 
@@ -91,18 +91,17 @@ export interface WorkspaceDiff {
   warnings: string[]
 }
 
-/**
- * Untracked files that commonly hold credentials and must not be copied into a
- * model prompt. Skip them from the review diff and report the omission instead.
- */
+// Use the same names for Git's tracked-file exclusions and untracked files.
+const sensitiveNames = ['.env', '.env.*', '.npmrc', '.netrc', '.pypirc', '.git-credentials',
+  ...['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].flatMap(name => [name, `${name}.*`]),
+  ...['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'kdbx', 'secret', 'secrets'].map(ext => `*.${ext}`),
+  'secrets', 'credentials']
+const sensitiveGlobs = [...sensitiveNames.map(name => `**/${name}`), '**/credentials/**', '**/secrets/**']
+const sensitiveBasename = new RegExp(`^(?:${sensitiveNames.map(name => name.replaceAll('.', '\\.').replaceAll('*', '.*')).join('|')})$`, 'is')
+
 export function isSensitivePath(path: string): boolean {
-  const normalized = path.replaceAll('\\', '/')
-  const name = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase()
-  if (name === '.env' || name.startsWith('.env.')) return true
-  if (['.npmrc', '.netrc', '.pypirc', '.git-credentials'].includes(name)) return true
-  if (/^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)/.test(name)) return true
-  if (/\.(?:pem|key|p12|pfx|jks|keystore|kdbx|secret|secrets)$/.test(name)) return true
-  return normalized.split('/').some(segment => segment.toLowerCase() === 'secrets' || segment.toLowerCase() === 'credentials')
+  const parts = path.replaceAll('\\', '/').toLowerCase().split('/')
+  return parts.includes('secrets') || parts.includes('credentials') || sensitiveBasename.test(parts.at(-1) ?? '')
 }
 
 export async function captureWorkspaceBaseline(cwd: string): Promise<WorkspaceBaseline | undefined> {
@@ -122,9 +121,9 @@ export async function captureWorkspaceBaseline(cwd: string): Promise<WorkspaceBa
 
 export async function captureRevision(cwd: string): Promise<string | undefined> {
   try {
-    const [{ stdout: head }, { stdout: diff }, { stdout: untracked }] = await Promise.all([
+    const [{ stdout: head }, diff, { stdout: untracked }] = await Promise.all([
       git(cwd, ['rev-parse', 'HEAD']),
-      git(cwd, ['diff', '--no-ext-diff', '--binary', 'HEAD', '--']),
+      gitOutputBytes(cwd, ['diff', '--no-ext-diff', '--binary', 'HEAD', '--']),
       git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
     ])
     const hash = createHash('sha256').update('head\0').update(head).update('diff\0').update(diff)
@@ -158,17 +157,18 @@ export async function captureRevision(cwd: string): Promise<string | undefined> 
 
 export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> {
   const options = { maxBuffer: 8 * 1024 * 1024 }
-  const [{ stdout: head }, { stdout: status }, { stdout: diff }, { stdout: untracked }] = await Promise.all([
+  const [{ stdout: head }, { stdout: status }, { stdout: diff }, { stdout: untracked }, { stdout: sensitiveTracked }] = await Promise.all([
     runGit(cwd, ['rev-parse', 'HEAD'], options),
     runGit(cwd, ['status', '--short', '--untracked-files=all'], options),
-    runGit(cwd, ['diff', '--no-ext-diff', '--no-color', 'HEAD', '--'], options),
+    runGit(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD', '--', ...sensitiveGlobs.map(glob => `:(top,exclude,icase,glob)${glob}`)], options),
     runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], options),
+    runGit(cwd, ['diff', '--no-renames', '--name-only', '-z', 'HEAD', '--', ...sensitiveGlobs.map(glob => `:(top,icase,glob)${glob}`)], options),
   ])
   const files = untracked.split('\0').filter(path => path && !isHeliosInternalFile(cwd, path))
   const warnings: string[] = []
   let additions = ''
   let omitted = 0
-  let sensitive = 0
+  let sensitive = sensitiveTracked.split('\0').filter(Boolean).length
   for (const [index, path] of files.entries()) {
     if (index >= 200 || additions.length >= 50000) {
       omitted = files.length - index
@@ -212,7 +212,7 @@ export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> 
     }
   }
   if (omitted) warnings.push(`${omitted} untracked file(s) were omitted because of count, size, type, or read limits.`)
-  if (sensitive) warnings.push(`${sensitive} sensitive untracked file(s) (environment, credential, key, or secret files) were omitted from the diff.`)
+  if (sensitive) warnings.push(`${sensitive} sensitive file(s) (environment, credential, key, or secret files) were omitted from the diff.`)
   const combined = `${diff}${additions}`
   const truncated = combined.length > 200000
   if (truncated) warnings.push('The textual diff was truncated at 200,000 characters.')
@@ -220,7 +220,7 @@ export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> 
     head: head.trim(),
     status,
     diff: truncated ? `${combined.slice(0, 200000)}\n...[diff truncated]` : combined,
-    complete: !omitted && !truncated,
+    complete: !omitted && !sensitive && !truncated,
     warnings,
   }
 }

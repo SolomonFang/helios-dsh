@@ -58,6 +58,15 @@ export async function runGit(cwd: string, args: string[], options: GitRunOptions
   })
 }
 
+/** Preserve byte identity for content hashes of Git patches. */
+export async function gitOutputBytes(cwd: string, args: string[]): Promise<Buffer> {
+  const result = await execute('git', args, {
+    cwd, encoding: 'buffer', env: gitEnv(), maxBuffer: 16 * 1024 * 1024,
+    timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true,
+  })
+  return result.stdout
+}
+
 /** Run one Git command without throwing so callers can report raw output. */
 export async function runGitResult(cwd: string, args: string[], options: GitRunOptions = {}): Promise<GitResult> {
   try {

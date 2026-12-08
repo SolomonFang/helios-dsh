@@ -6,6 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunSnapshot } from '../src/domain.js'
 import { HeliosService } from '../src/runner.js'
+import * as repository from '../src/repository.js'
 import { makeRun } from './helpers.js'
 
 type AgentId = 'requirements' | 'design' | 'development' | 'review' | 'testing'
@@ -274,6 +275,36 @@ describe('HeliosService workflow contracts', () => {
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.stages.testing?.visits).toBe(0)
     expect(calls).not.toContain('testing')
+  })
+
+  it('uses in-flight discovery when a queued run acquires its slot', async () => {
+    setup({ requirements: [completed(), completed()], design: [completed(), completed()] })
+    const discover = repository.discoverRepositories
+    const gate = () => {
+      let resolve!: () => void
+      const promise = new Promise<void>(done => { resolve = done })
+      return { promise, resolve }
+    }
+    const gates = [gate(), gate()] as const
+    const scan = vi.spyOn(repository, 'discoverRepositories')
+    for (const gate of gates) scan.mockImplementationOnce(async (...args) => {
+      await gate.promise
+      return discover(...args)
+    })
+    const first = await service!.start(agent, 'first task')
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1))
+    const second = await service!.start(agent, 'queued task')
+    expect(second.status).toBe('queued')
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(2))
+    gates[0].resolve()
+    await waitFor(first.id, run => run.status === 'waiting_approval')
+    await waitFor(second.id, run => run.status === 'running')
+    gates[1].resolve()
+    const finished = await waitFor(second.id, run => run.status === 'waiting_approval')
+    expect(finished.repositoryDiscovery).toBeDefined()
+    expect(finished.preflight?.repositoryScanComplete).toBe(true)
+    const activation = activationOptions.find(options => options.label === 'requirements: queued task')
+    expect(activation?.prompt).toEqual([expect.objectContaining({ text: expect.stringContaining('候选仓库:') })])
   })
 
   it('finishes background preflight before the requirements prompt runs', async () => {

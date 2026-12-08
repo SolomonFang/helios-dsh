@@ -591,13 +591,16 @@ export class RunStore {
     return row.count
   }
 
-  save(agent: Agent, run: RunSnapshot): void {
+  save(agent: Agent, run: RunSnapshot, checkpoint?: 'journal'): void {
     // A late save from an async stage must not reopen a closed database or
     // continue driving Git after the plugin was unloaded.
     if (this.disposed) return
     run.updatedAt = new Date().toISOString()
     const snapshot = runSnapshotSchema.parse(JSON.parse(JSON.stringify(run)))
     this.upsert(snapshot, this.ownerId)
+    this.sessions.get(String(agent.session.id))?.set(run.id, run)
+    this.touch(String(agent.session.id))
+    if (checkpoint === 'journal') return
     if (!appendRecord) {
       // Without the Host's own dsh-session copy the record cannot be written
       // (the bundled copy fails on the Session's private brand). SQLite still
@@ -618,7 +621,5 @@ export class RunStore {
         console.warn('helios: could not append the session run record:', error)
       }
     }
-    this.sessions.get(String(agent.session.id))?.set(run.id, run)
-    this.touch(String(agent.session.id))
   }
 }

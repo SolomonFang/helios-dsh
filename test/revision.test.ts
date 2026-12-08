@@ -1,5 +1,34 @@
 import { describe, expect, it } from 'vitest'
-import { isSensitivePath } from '../src/revision.js'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { captureWorkspaceDiff, isSensitivePath } from '../src/revision.js'
+
+it('omits modified, staged, and untracked sensitive contents while preserving ordinary changes', async () => {
+  const temp = mkdtempDisposableSync(join(tmpdir(), 'helios-review-'))
+  try {
+    const cwd = temp.path
+    const git = (...args: string[]) => execFileSync('git', args, { cwd })
+    git('init', '-q')
+    writeFileSync(join(cwd, '.env'), 'original-secret\n')
+    git('add', '-f', '.env')
+    git('-c', 'user.name=Helios', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline')
+    writeFileSync(join(cwd, '.env'), 'modified-secret\n')
+    mkdirSync(join(cwd, 'Credentials'))
+    writeFileSync(join(cwd, 'Credentials', 'service.txt'), 'staged-secret\n')
+    writeFileSync(join(cwd, 'app.txt'), 'ordinary change\n')
+    git('add', '-f', 'Credentials', 'app.txt')
+    writeFileSync(join(cwd, 'signing.KEY'), 'untracked-secret\n')
+    const result = await captureWorkspaceDiff(cwd)
+    expect(result.diff).toContain('ordinary change')
+    expect(result.diff).not.toContain('secret')
+    expect(result.complete).toBe(false)
+    expect(result.warnings.join(' ')).toContain('3 sensitive file(s)')
+  } finally {
+    temp.remove()
+  }
+})
 
 describe('isSensitivePath', () => {
   it('skips common credential and key files', () => {

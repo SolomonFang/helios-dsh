@@ -14,6 +14,7 @@ export type IntegrationBlockReason =
   | 'noIsolation'
   | 'operationInProgress'
   | 'resolveConflictFirst'
+  | 'recoveryRequired'
   | 'noActiveOperation'
   | 'fixLimitReached'
 
@@ -68,6 +69,7 @@ export function rebaseAvailability(run: RunSnapshot): Availability {
   if (delivery) return { enabled: false, reason: delivery }
   const operation = operationBlock(run)
   if (operation) return { enabled: false, reason: operation }
+  if (run.integration?.resumePoints?.some(point => point.action === 'merge')) return { enabled: false, reason: 'recoveryRequired' }
   if (run.integration?.status === 'conflict') return { enabled: false, reason: 'resolveConflictFirst' }
   if (!hasIsolatedTargets(run)) return { enabled: false, reason: 'noIsolation' }
   const pending = pendingBlock(run)
@@ -81,6 +83,7 @@ export function mergeAvailability(run: RunSnapshot): Availability {
   if (delivery) return { enabled: false, reason: delivery }
   const operation = operationBlock(run)
   if (operation) return { enabled: false, reason: operation }
+  if (run.integration?.resumePoints?.some(point => point.action === 'merge')) return { enabled: false, reason: 'recoveryRequired' }
   if (run.integration?.status === 'conflict') return { enabled: false, reason: 'resolveConflictFirst' }
   if (!hasIsolatedTargets(run)) return { enabled: false, reason: 'noIsolation' }
   const pending = pendingBlock(run)
@@ -120,7 +123,7 @@ export function abortAvailability(run: RunSnapshot): Availability {
   const pending = pendingBlock(run)
   if (pending) return { enabled: false, reason: pending }
   const status = run.integration?.status
-  if (status === 'conflict' || status === 'failed') return { enabled: true }
+  if (run.integration?.resumePoints?.length || status === 'conflict' || status === 'failed') return { enabled: true }
   return { enabled: false, reason: 'noActiveOperation' }
 }
 
@@ -158,6 +161,7 @@ export function integrationBlockMessage(reason: IntegrationBlockReason | undefin
     case 'deliveryNotPending': return `Cannot ${action}: this run has no isolated changes waiting for integration.`
     case 'noIsolation': return `Cannot ${action}: this run has no isolated worktree, so there is nothing safe to rebase or merge.`
     case 'operationInProgress': return `Cannot ${action}: another integration operation is still running. Wait for it to finish.`
+    case 'recoveryRequired': return `Cancel the interrupted merge before starting another ${action}.`
     case 'resolveConflictFirst': return `Cannot ${action}: the rebase is still conflicted. Resolve it with AI fix or cancel the edit first.`
     case 'noActiveOperation': return `Cannot ${action}: there is no conflicted or failed rebase/merge to recover.`
     case 'fixLimitReached': return `Cannot ${action}: the conflict fix reached its ${MAX_FIX_ATTEMPTS}-attempt limit. Cancel the edit and retry.`

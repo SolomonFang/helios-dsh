@@ -6,7 +6,7 @@ import { actionLabel, formatDateTime, modeLabel, stageLabel, statusLabel, type H
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldNotifyRunTransition, type RunCenterColumnId } from './run-center-logic.js'
+import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterMove, runCenterPollDelay, runCenterStateKey, shouldPollRunCenter, shouldNotifyRunTransition, type RunCenterColumnId } from './run-center-logic.js'
 import { InlineConfirmation } from './confirmation.js'
 
 export type CenterItem = ReturnType<typeof runCenterItem>
@@ -263,7 +263,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       timer = window.setTimeout(() => void run(), delay)
     }
     const run = async () => {
-      if (disposed || inFlight || document.hidden) return
+      if (disposed || inFlight || !shouldPollRunCenter(document.hidden, notificationState)) return
       inFlight = true
       let ok: boolean | undefined = false
       try {
@@ -290,7 +290,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       document.removeEventListener('visibilitychange', handleVisibility)
       generation.current += 1
     }
-  }, [refresh])
+  }, [refresh, notificationState])
 
   useEffect(() => {
     const content = contentRef.current

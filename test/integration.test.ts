@@ -757,6 +757,36 @@ describe('conflict fix', () => {
 })
 
 describe('multi-repository integration', () => {
+  it('continues onto the next conflicted repository after each fix', async () => {
+    const repoB = join(root, 'repo-b')
+    initRepo(repoB)
+    const targets = await Promise.all([repo, repoB].map((path, index) => createRepositoryTarget(path, 'run-multi-fix', index, true)))
+    try {
+      for (const target of targets) {
+        writeFileSync(join(target.path, 'app.txt'), 'delivery\n')
+        writeFileSync(join(target.sourcePath, 'app.txt'), 'source\n')
+        commitRepo(target.sourcePath, 'advance source')
+      }
+      const run = completedRun(targets)
+      await rebaseRun(run, deps())
+      for (const target of targets) {
+        expect(run.integration?.status).toBe('conflict')
+        expect(run.integration?.conflicts[0]?.sourcePath).toBe(target.sourcePath)
+        await startConflictFix(run, deps())
+        writeFileSync(join(target.path, 'app.txt'), 'resolved\n')
+        await completeConflictFix(run, deps(), { status: 'succeeded' })
+      }
+      expect(run.integration?.status).toBe('succeeded')
+      expect(run.integration?.attempt).toBe(1)
+      expect(run.integration?.fixAttempts).toHaveLength(2)
+      await mergeRun(run, deps())
+      expect(run.deliveryState).toBe('applied')
+      for (const target of targets) expect(readFileSync(join(target.sourcePath, 'app.txt'), 'utf8')).toBe('resolved\n')
+    } finally {
+      await removeRepositoryTargets(targets)
+    }
+  })
+
   it('rebases and merges every repository', async () => {
     const repoB = join(root, 'repo-b')
     initRepo(repoB, 'app.txt', 'b1\n')
