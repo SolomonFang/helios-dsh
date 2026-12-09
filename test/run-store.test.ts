@@ -334,3 +334,35 @@ describe('RunStore card records', () => {
     expect(card.approvalHistory).toEqual(run.approvalHistory)
   })
 })
+
+describe('profile isolation', () => {
+  it('scopes newly written runs to the profile that saved them', async () => {
+    const path = tempDatabase()
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const session = Session.create(SessionId(run.sessionId))
+    const agent = { session } as Agent
+    const web = new RunStore(path, 'web')
+    try {
+      await web.ensureLoaded(agent)
+      web.save(agent, run)
+    } finally {
+      web.close()
+    }
+    const desktop = new RunStore(path, 'desktop')
+    try {
+      expect(desktop.listAll()).toEqual([])
+      expect(desktop.listAllItems()).toEqual([])
+      expect(desktop.attentionCount()).toBe(0)
+      expect(desktop.getGlobal(run.id)).toBeUndefined()
+    } finally {
+      desktop.close()
+    }
+    const reopened = new RunStore(path, 'web')
+    try {
+      expect(reopened.listAllItems()).toHaveLength(1)
+      expect(reopened.getGlobal(run.id)?.id).toBe(run.id)
+    } finally {
+      reopened.close()
+    }
+  })
+})

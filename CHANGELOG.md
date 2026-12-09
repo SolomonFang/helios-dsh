@@ -10,6 +10,7 @@
 - **Tool exposure**: `helios_start` is only visible in the Helios delivery-chain mode or when auto-dispatch is enabled; `helios_git_diff` is limited to the root agent, Helios agents, and Helios worktrees.
 - **Config validation**: `defaultMode` and `maxConcurrentRuns` are validated at activation instead of failing later in `start`.
 - **Market index**: `publishTimestamp` uses the version commit instead of the generation time, so regenerating the index no longer rewrites history.
+- **Profile-scoped run store**: newly saved runs record the writing DSH profile; the run center, `/helios runs --all`, and `inspect` only return runs for the current profile. Pre-upgrade rows without a profile marker stay visible everywhere so no history disappears.
 
 - Worktree isolation can now require a pause before proceeding in a dirty or unversioned source directory. Resume retries isolation, and explicit consent permits in-place work on the listed paths.
 - Preflight and delivery summaries distinguish planned testing and final human acceptance from recorded executions and decisions.
@@ -41,7 +42,7 @@
 
 ### Tests
 
-- 264 tests across 35 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 265 tests across 35 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

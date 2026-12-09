@@ -184,7 +184,10 @@ export class RunStore {
   private disposed = false
   private heartbeat: NodeJS.Timeout | undefined
 
-  constructor(private readonly databasePath = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.sqlite')) {}
+  constructor(
+    private readonly databasePath = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.sqlite'),
+    private readonly profile = process.env.DSH_PROFILE ?? '',
+  ) {}
 
   private ensureOpen(): DatabaseSync {
     if (this.disposed) throw new Error('Helios run store is closed.')
@@ -212,7 +215,8 @@ export class RunStore {
         summary TEXT,
         attention_kind TEXT,
         owner TEXT,
-        heartbeat_at TEXT
+        heartbeat_at TEXT,
+        profile TEXT
       );
       CREATE INDEX IF NOT EXISTS runs_session_idx ON runs(session_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS runs_status_idx ON runs(status, updated_at DESC);
@@ -226,9 +230,10 @@ export class RunStore {
       CREATE INDEX IF NOT EXISTS run_repositories_path_idx ON run_repositories(source_path, run_id);
     `)
     const columns = new Set((database.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map(column => column.name))
-    for (const column of ['error', 'summary', 'attention_kind', 'owner', 'heartbeat_at']) {
+    for (const column of ['error', 'summary', 'attention_kind', 'owner', 'heartbeat_at', 'profile']) {
       if (!columns.has(column)) database.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`)
     }
+    database.exec('CREATE INDEX IF NOT EXISTS runs_profile_idx ON runs(profile, updated_at DESC)')
     this.database = database
     this.recoverGlobal()
     this.startHeartbeat()
@@ -346,8 +351,8 @@ export class RunStore {
   private recoverGlobal(): void {
     if (this.recovered || !this.database) return
     const rows = this.database
-      .prepare(`SELECT snapshot, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued')`)
-      .all() as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>
+      .prepare(`SELECT snapshot, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued') AND (profile IS NULL OR profile = ?)`)
+      .all(this.profile) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>
     for (const row of rows) {
       // Another live DSH process owns this run: never touch it from here.
       if (this.ownerIsRunning(row.owner, row.heartbeat_at)) continue
@@ -365,15 +370,15 @@ export class RunStore {
     this.recovered = true
   }
 
-  private upsert(run: RunSnapshot, owner: string | null): void {
+  private upsert(run: RunSnapshot, owner: string | null, profile: string | null = this.profile): void {
     const database = this.ensureOpen()
     const currentOutput = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
     database.exec('BEGIN IMMEDIATE')
     const heartbeatAt = owner ? new Date().toISOString() : null
     try {
       database.prepare(`
-        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at, profile)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           session_id = excluded.session_id,
           task = excluded.task,
@@ -390,7 +395,8 @@ export class RunStore {
           summary = excluded.summary,
           attention_kind = excluded.attention_kind,
           owner = excluded.owner,
-          heartbeat_at = excluded.heartbeat_at
+          heartbeat_at = excluded.heartbeat_at,
+          profile = COALESCE(runs.profile, excluded.profile)
       `).run(
         run.id,
         run.sessionId,
@@ -409,6 +415,7 @@ export class RunStore {
         attentionKindOf(run) ?? null,
         owner,
         heartbeatAt,
+        profile,
       )
       database.prepare('DELETE FROM run_repositories WHERE run_id = ?').run(run.id)
       const insertRepository = database.prepare('INSERT INTO run_repositories (run_id, source_path) VALUES (?, ?)')
@@ -494,12 +501,12 @@ export class RunStore {
       // reloading an evicted session must not pause its own active work.
       if (imported.has(id)) {
         if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
-        this.upsert(run, null)
+        this.upsert(run, null, null)
       }
       if (run.status !== 'running' && run.status !== 'queued') continue
       if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
       this.interruptRun(run)
-      this.save(agent, run)
+      this.upsert(run, null, null)
     }
   }
 
@@ -521,8 +528,10 @@ export class RunStore {
   }
 
   private whereClause(query: RunQuery): { where: string; parameters: string[] } {
-    const conditions: string[] = [notDeletedCondition]
-    const parameters: string[] = []
+    // Runs written before the profile column are global: keeping them visible
+    // avoids hiding every historical run after an upgrade.
+    const conditions: string[] = [notDeletedCondition, '(runs.profile IS NULL OR runs.profile = ?)']
+    const parameters: string[] = [this.profile]
     if (query.status) {
       conditions.push('runs.status = ?')
       parameters.push(query.status)
@@ -582,12 +591,12 @@ export class RunStore {
   }
 
   getGlobal(runId: string): RunSnapshot | undefined {
-    const row = this.ensureOpen().prepare(`SELECT snapshot FROM runs WHERE id = ? AND json_valid(snapshot) AND (CASE WHEN json_valid(snapshot) THEN json_extract(snapshot, '$.deletedAt') END) IS NULL`).get(runId)
+    const row = this.ensureOpen().prepare(`SELECT snapshot FROM runs WHERE id = ? AND (profile IS NULL OR profile = ?) AND json_valid(snapshot) AND (CASE WHEN json_valid(snapshot) THEN json_extract(snapshot, '$.deletedAt') END) IS NULL`).get(runId, this.profile)
     return row ? this.parseRow(row) : undefined
   }
 
   attentionCount(): number {
-    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition} AND ${notDeletedCondition}`).get() as { count: number }
+    const row = this.ensureOpen().prepare(`SELECT COUNT(*) AS count FROM runs WHERE ${attentionCondition} AND ${notDeletedCondition} AND (runs.profile IS NULL OR runs.profile = ?)`).get(this.profile) as { count: number }
     return row.count
   }
 
