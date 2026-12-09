@@ -3,7 +3,7 @@ import { type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
-import { aggregateRepositoryOutputs, clipText } from './aggregate.js'
+import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, clipText } from './aggregate.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
 import { deliveryModeSchema, stageOutputSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type RepositoryExecution, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
 import { formatAcceptanceCriterion, formatFinding, formatValidationCheck, latestOutput, type RunCenterItem } from './format.js'
@@ -503,7 +503,28 @@ export class HeliosService extends TypertRemoteService {
     return { sourcePath, path: sourcePath, isolated: false, ...(run.baseRevision ? { baseRevision: run.baseRevision } : {}) }
   }
 
-  private async prepareTargets(agent: Agent, run: RunSnapshot, selectedPaths?: string[]): Promise<boolean> {
+  private canPrepareTargets(entry: ActiveRun, run: RunSnapshot): boolean {
+    // Resume may have set status back to running while the old drive is draining.
+    return !this.stopping && run.status === 'running' && !entry.controller.signal.aborted
+  }
+
+  private async prepareTargets(entry: ActiveRun, run: RunSnapshot, selectedPaths?: string[]): Promise<boolean> {
+    const targets: RepositoryTarget[] = []
+    try {
+      return await this.collectTargets(entry, run, targets, selectedPaths).finally(async () => {
+        // Committed targets have been transferred to the run and cleared from this list.
+        if (targets.length) await removeRepositoryTargets(targets).catch(error =>
+          this.ctx.logger.warn('Helios target preparation cleanup failed for %o: %o', targets.map(target => target.path), error))
+      })
+    } catch (error) {
+      if (this.canPrepareTargets(entry, run)) throw error
+      return false
+    }
+  }
+
+  private async collectTargets(entry: ActiveRun, run: RunSnapshot, targets: RepositoryTarget[], selectedPaths?: string[]): Promise<boolean> {
+    const agent = entry.parent
+    if (!this.canPrepareTargets(entry, run)) return false
     const prepared = new Map(run.repositoryTargets.map(target => [target.sourcePath, target]))
     if (run.isolationRequired && run.repositoryTargets.some(target => !target.isolated && !run.originalWorkspaceConsent?.includes(target.sourcePath))) {
       throw new Error('Required isolation has an original workspace without recorded consent.')
@@ -516,6 +537,7 @@ export class HeliosService extends TypertRemoteService {
     const paths: string[] = []
     for (const path of requested) {
       const normalized = await normalizeRepositoryPath(path, run.preflight?.workspace ?? cwdOf(agent))
+      if (!this.canPrepareTargets(entry, run)) return false
       // Prefer an exact repository match, then the most specific containing root
       // so a nested repository is never widened to its parent checkout.
       const match = available.find(root => root === normalized)
@@ -536,6 +558,7 @@ export class HeliosService extends TypertRemoteService {
         const check = captureWorkspaceBaseline(path)
         baselines.set(path, check)
         const baseline = await check
+        if (!this.canPrepareTargets(entry, run)) return false
         if ((!baseline?.revision || baseline.dirty) && !run.originalWorkspaceConsent?.includes(path)) blocked.push(path)
       }
       if (blocked.length) {
@@ -546,29 +569,24 @@ export class HeliosService extends TypertRemoteService {
         this.store.save(agent, run)
         return false
       }
-      delete run.isolationBlockId
-      delete run.isolationBlockedPaths
     }
-    const targets: RepositoryTarget[] = []
-    try {
-      for (const sourcePath of paths) {
-        const existing = prepared.get(sourcePath)
-        if (existing) continue
-        const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true, baselines.get(sourcePath))
-        if (run.isolationRequired && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {
-          throw new Error(`Original workspace lacks isolation consent: ${sourcePath}`)
-        }
-        targets.push(target)
+    for (const sourcePath of paths) {
+      if (prepared.has(sourcePath)) continue
+      const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true, baselines.get(sourcePath))
+      targets.push(target)
+      if (!this.canPrepareTargets(entry, run)) return false
+      if (run.isolationRequired && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {
+        throw new Error(`Original workspace lacks isolation consent: ${sourcePath}`)
       }
-    } catch (error) {
-      await removeRepositoryTargets(targets).catch(() => {})
-      throw error
     }
+    delete run.isolationBlockId
+    delete run.isolationBlockedPaths
     for (const target of targets) prepared.set(target.sourcePath, target)
     run.repositoryTargets = paths.map(path => prepared.get(path)!)
     if (targets.some(target => target.isolated)) run.deliveryState = 'pending'
     const warnings = targets.flatMap(target => target.warning ? [target.warning] : [])
     if (run.preflight && warnings.length) run.preflight.warnings = [...new Set([...run.preflight.warnings, ...warnings])]
+    targets.length = 0
     this.store.save(agent, run)
     return true
   }
@@ -1094,8 +1112,9 @@ export class HeliosService extends TypertRemoteService {
         output = stage.history.at(-1)?.output
       }
       if (!output) throw new Error(`Stage ${stageId} completed without output.`)
-      if (run.isolationRequired && stageId === 'requirements' && output.outcome === 'completed'
-        && !await this.prepareTargets(agent, run, output.repositoryPaths)) return
+      if (stageId === 'requirements' && output.outcome === 'completed') {
+        if (!await this.prepareTargets(entry, run, output.repositoryPaths) || !this.canPrepareTargets(entry, run)) return
+      }
       delete run.feedback
       if (definition.approval && (!definition.approvalOn || definition.approvalOn.includes(output.outcome))) {
         stage.status = 'waiting_approval'
@@ -1119,7 +1138,8 @@ export class HeliosService extends TypertRemoteService {
     const profile = definition ? run.agents[definition.agent] : undefined
     if (!definition || !stage || !profile) throw new Error(`Missing stage or agent definition: ${stageId}`)
     const discoveryStage = stageId === 'requirements' && (!run.isolationRequired || (profile.preset === 'helios-requirements' && profile.backend !== 'fork'))
-    if (!discoveryStage && !await this.prepareTargets(agent, run)) return false
+    if (!discoveryStage && !await this.prepareTargets(entry, run)) return false
+    if (!this.canPrepareTargets(entry, run)) return false
     const perRepository = ['design', 'development', 'review', 'testing'].includes(stageId)
       || ['helios-design', 'helios-development', 'helios-review', 'helios-testing'].includes(profile.preset)
     const parallelReadOnly = stageId === 'design' || stageId === 'review' || ['helios-design', 'helios-review'].includes(profile.preset)
@@ -1164,10 +1184,7 @@ export class HeliosService extends TypertRemoteService {
         })
       } else {
         for (const [index, target] of targets.entries()) {
-          const repositoryExecution = await this.executeRepository(entry, run, execution, stageId, profile, target, index)
-          if (!run.isolationRequired && stageId === 'requirements' && repositoryExecution.output?.outcome === 'completed') {
-            await this.prepareTargets(agent, run, repositoryExecution.output.repositoryPaths)
-          }
+          await this.executeRepository(entry, run, execution, stageId, profile, target, index)
         }
       }
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
@@ -1208,6 +1225,10 @@ export class HeliosService extends TypertRemoteService {
       if (run.status === 'running' && entry.reason !== 'pause' && entry.reason !== 'cancel') {
         run.status = 'paused'
         run.error = entry.reason === 'timeout' ? `Stage ${stageId} timed out after ${profile.timeoutMs}ms.` : execution.error
+        if (error instanceof AmbiguousRepositoryOutcomes) {
+          stage.status = 'pending'
+          run.error = `${execution.error}\nUse /helios resume --run ${run.id} <feedback> to rerun ${stageId} for all repositories with your guidance.`
+        }
       }
       this.store.save(agent, run)
       return false

@@ -50,7 +50,8 @@ jobs:
           tarball="$(ls /tmp/helios-pack/helios-dsh-*.tgz | head -1)"
           dsh plugin --profile compat add "$tarball"
           dsh --profile compat --dump-config | grep -q "helios"
-          dsh --profile compat --no-open --host 127.0.0.1 --port 3999 > /tmp/dsh-compat.log 2>&1 &
+          node -e 'console.log(JSON.stringify([{insert:[{id:"helios-compat-probe",name:require("node:path").resolve("scripts/compat-probe.mjs")}]}]))' > "$RUNNER_TEMP/compat-probe.yml"
+          dsh --profile compat --patch "$RUNNER_TEMP/compat-probe.yml" --no-open --host 127.0.0.1 --port 3999 > /tmp/dsh-compat.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           ready=""
@@ -59,13 +60,15 @@ jobs:
             # Follow this ephemeral CI server's browser handoff. An unauthenticated
             # GET to / correctly returns 401 on current DSH releases.
             launch_url="$(awk '$1 == "dsh" && $2 == "web:" && $3 ~ /^http:\/\/127\.0\.0\.1:3999\// {print $3; exit}' /tmp/dsh-compat.log)"
-            if [ -n "$launch_url" ]; then
+            if grep -q '^helios-compat: workflow probe failed' /tmp/dsh-compat.log; then break; fi
+            if [ -n "$launch_url" ] && grep -qx 'helios-compat: workflow probe passed' /tmp/dsh-compat.log; then
               code="$(curl --max-time 3 --max-redirs 2 -sL -b '' -o /dev/null -w '%{http_code}' "$launch_url" || true)"
               if [ "$code" = "200" ]; then ready="yes"; break; fi
             fi
             sleep 1
           done
           awk '!/dsh web: /' /tmp/dsh-compat.log
+          grep -qx 'helios-compat: workflow probe passed' /tmp/dsh-compat.log || { echo '::error::Installed helios_list did not return the default workflow'; exit 1; }
           test -n "$ready" || { echo "::error::DSH did not serve HTTP 200 (last status ${code:-unavailable})"; exit 1; }
           if grep -qiE 'ERR_MODULE_NOT_FOUND|Cannot find package|UNSUPPORTED_CAPABILITY|agentPreset' /tmp/dsh-compat.log; then
             echo "::error::the plugin failed to load under the latest DSH"

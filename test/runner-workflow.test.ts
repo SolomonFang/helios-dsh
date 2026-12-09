@@ -269,6 +269,50 @@ describe('HeliosService workflow contracts', () => {
     expect(service!.reviewRange(child)).toEqual({ base: target.baseHead, head: target.deliveryHead })
   })
 
+  it('pauses conflicting custom outcomes and reruns both repositories with feedback', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), `repositoryRoots: [../sibling]
+workflows:
+  assess:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: classify}
+      classify:
+        agent: design
+        outcomes: [ready, blocked]
+        on: {ready: '@complete', blocked: '@fail'}
+        maxVisits: 1
+`)
+    initRepository()
+    initRepository(sibling)
+    const ready = { ...completed(), outcome: 'ready', summary: 'ready', artifact: 'verified' }
+    const blocked = { ...completed(), outcome: 'blocked', summary: 'blocked', artifact: 'unresolved issue' }
+    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling] }], design: [ready, blocked, ready, ready] })
+    const run = await service!.start(agent, 'classify repositories', 'assess')
+    const paused = await waitFor(run.id, r => r.status !== 'running')
+    expect(paused.status).toBe('paused')
+    expect(paused.currentStage).toBe('classify')
+    expect(paused.error).toContain('workspace: ready')
+    expect(paused.error).toContain('sibling: blocked')
+    expect(paused.error).toContain(`/helios resume --run ${run.id}`)
+    const first = paused.stages.classify!.history[0]!
+    expect(first.output).toBeUndefined()
+    expect(first.repositoryExecutions.map(r => r.output?.artifact)).toEqual(['verified', 'unresolved issue'])
+    const feedback = 'Recheck both repositories against the updated acceptance criteria.'
+    await service!.resume(agent, feedback, run.id)
+    const done = await waitFor(run.id, r => r.status !== 'running')
+    expect(done.status).toBe('completed')
+    expect(done.stages.classify!.history.map(a => a.status)).toEqual(['failed', 'completed'])
+    expect(done.stages.classify!.history[0]!.repositoryExecutions).toEqual(first.repositoryExecutions)
+    expect(done.stages.classify!.history[1]!.output?.outcome).toBe('ready')
+    expect(calls).toEqual(['requirements', 'design', 'design', 'design', 'design'])
+    for (const activation of activationOptions.slice(-2)) expect(JSON.stringify(activation.prompt)).toContain(feedback)
+  })
+
   it('pins separately approved commits for both repositories', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)

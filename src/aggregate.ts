@@ -7,6 +7,8 @@ export function clipText(value: string, max = 24000): string {
   return `${value.slice(0, Math.max(0, max - suffix.length))}${suffix}`
 }
 
+export class AmbiguousRepositoryOutcomes extends Error {}
+
 export interface AggregatedStageOutput {
   output: StageOutput
   warnings: string[]
@@ -23,6 +25,13 @@ export interface AggregatedStageOutput {
  */
 export function aggregateRepositoryOutputs(executions: RepositoryExecution[]): AggregatedStageOutput {
   const outputs = executions.flatMap(item => item.output ? [item.output] : [])
+  const outcomes = new Set(outputs.map(output => output.outcome))
+  const overridingOutcome = ['needs_clarification', 'failed', 'changes_requested'].find(value => outcomes.has(value))
+  if (!overridingOutcome && outcomes.size > 1) {
+    const results = executions.flatMap(item => item.output ? [`${item.sourcePath}: ${item.output.outcome}`] : []).sort()
+    throw new AmbiguousRepositoryOutcomes(`Repositories returned conflicting outcomes:\n${results.join('\n')}`)
+  }
+  const outcome = overridingOutcome ?? outputs[0]?.outcome ?? 'completed'
   const warnings: string[] = []
   const criteria = new Map<string, StageOutput['acceptanceCriteria'][number]>()
   for (const execution of executions) {
@@ -44,10 +53,6 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[]): A
       previous.evidence = previous.evidence.slice(0, 20)
     }
   }
-  const outcome = outputs.some(output => output.outcome === 'needs_clarification') ? 'needs_clarification'
-    : outputs.some(output => output.outcome === 'failed') ? 'failed'
-      : outputs.some(output => output.outcome === 'changes_requested') ? 'changes_requested'
-        : outputs[0]?.outcome ?? 'completed'
   const fullSummary = executions.map(item => `【${item.sourcePath}】${item.output?.summary ?? '无摘要'}`).join('\n')
   const fullArtifact = executions.map(item => `## 仓库：${item.sourcePath}\n\n${item.output?.artifact ?? '无产物'}`).join('\n\n---\n\n')
   const allFindings = executions.flatMap(item => item.output?.findings.map(finding => ({ ...finding, repository: item.sourcePath })) ?? [])

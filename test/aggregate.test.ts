@@ -54,11 +54,23 @@ describe('aggregateRepositoryOutputs', () => {
       [['passed', 'failed'], 'failed'],
       [['completed', 'needs_clarification'], 'needs_clarification'],
       [['completed', 'completed'], 'completed'],
+      [['ready', 'ready'], 'ready'],
+      [['failed', 'ready', 'needs_clarification', 'changes_requested'], 'needs_clarification'],
+      [['changes_requested', 'ready', 'failed'], 'failed'],
+      [['ready', 'changes_requested'], 'changes_requested'],
     ]
     for (const [outcomes, expected] of cases) {
-      const { output } = aggregateRepositoryOutputs(outcomes.map((outcome, index) =>
-        execution(`/repo/${index}`, { outcome, summary: 's', artifact: 'a' })))
-      expect(output.outcome).toBe(expected)
+      const rows = outcomes.map((outcome, index) => execution(`/repo/${index}`, { outcome, summary: 's', artifact: 'a' }))
+      expect(aggregateRepositoryOutputs(rows).output.outcome).toBe(expected)
+      expect(aggregateRepositoryOutputs(rows.toReversed()).output.outcome).toBe(expected)
+    }
+  })
+
+  it('reports the same per-repository disagreement in either order', () => {
+    const rows = [execution('/repo/a', { outcome: 'ready', summary: 's', artifact: 'a' }),
+      execution('/repo/b', { outcome: 'blocked', summary: 's', artifact: 'b' })]
+    for (const order of [rows, rows.toReversed()]) {
+      expect(() => aggregateRepositoryOutputs(order)).toThrow('Repositories returned conflicting outcomes:\n/repo/a: ready\n/repo/b: blocked')
     }
   })
 
