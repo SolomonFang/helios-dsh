@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -54,6 +55,7 @@ describe('HeliosService workflow contracts', () => {
   let previousHome: string | undefined
   let service: HeliosService | undefined
   let agent: Agent
+  let isolated = false
   let calls: AgentId[]
   let activationOptions: Array<Record<string, unknown>>
 
@@ -63,6 +65,7 @@ describe('HeliosService workflow contracts', () => {
     mkdirSync(workspace, { recursive: true })
     previousHome = process.env.DSH_HOME
     process.env.DSH_HOME = join(root, 'home')
+    isolated = false
     calls = []
     activationOptions = []
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -95,6 +98,7 @@ describe('HeliosService workflow contracts', () => {
         calls.push(id)
         const attempt = (attempts.get(id) ?? 0) + 1
         attempts.set(id, attempt)
+        if (isolated && id === 'development') writeFileSync(join(String(options.cwd), 'feature'), String(attempt))
         const structured = responses[id]?.[attempt - 1]
         if (!structured) throw new Error(`No fake response for ${id} attempt ${attempt}`)
         return {
@@ -106,7 +110,7 @@ describe('HeliosService workflow contracts', () => {
     }
     ctx.provide('subagents', subagents as unknown as Context['subagents'])
     service = new HeliosService(ctx, {
-      isolationEnabled: () => false,
+      isolationEnabled: () => isolated,
       maxConcurrentRuns: () => 1,
       enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' ? testingEnabled : undefined),
     })
@@ -114,7 +118,7 @@ describe('HeliosService workflow contracts', () => {
 
   async function waitFor(runId: string, predicate: (run: RunSnapshot) => boolean): Promise<RunSnapshot> {
     if (!service) throw new Error('Service is not initialized')
-    for (let attempt = 0; attempt < 200; attempt += 1) {
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
       const run = await service.get(agent, runId)
       if (predicate(run)) return run
       await new Promise(resolve => setTimeout(resolve, 5))
@@ -139,6 +143,115 @@ describe('HeliosService workflow contracts', () => {
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design', 'testing'])
     expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
+  })
+
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+
+  function initRepository(cwd = workspace) {
+    git(cwd, 'init', '-q')
+    git(cwd, 'config', 'user.name', 'Helios Test')
+    git(cwd, 'config', 'user.email', 'helios@example.test')
+    git(cwd, 'add', '-A')
+    git(cwd, 'commit', '--allow-empty', '-qm', 'base')
+    isolated = true
+  }
+
+  it.each([true, false])('checkpoints renamed development by preset only after evidence validation (valid=%s)', async valid => {
+    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+  renamed:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: implement}
+      implement:
+        agent: development
+        outcomes: [completed]
+        on: {completed: '@complete'}
+`)
+    initRepository()
+    setup({ requirements: [completed()], development: [completed(valid ? [criterion('met', ['code'])] : [])] })
+    const run = await service!.start(agent, 'renamed stage', 'renamed')
+    const finished = await waitFor(run.id, r => ['paused', 'completed'].includes(r.status))
+    const target = finished.repositoryTargets[0]!
+    expect(target.checkpointed).toBe(true)
+    if (!valid) {
+      expect(finished.error).toMatch(/requirements baseline/)
+      expect(git(target.path, 'rev-parse', 'HEAD')).toBe(target.baseHead)
+      return
+    }
+    expect(finished.status).toBe('completed')
+    expect(target.deliveryHead).not.toBe(target.baseHead)
+    expect(finished.stages.implement!.history[0]?.repositoryRevisions[target.sourcePath]).toBe(git(target.path, 'rev-parse', 'HEAD'))
+    const child = { session: { id: 'child', header: { cwd: target.path } } } as unknown as Agent
+    expect(service!.reviewRange(child)).toEqual({ base: target.baseHead, head: target.deliveryHead })
+  })
+
+  it('pins separately approved commits for both repositories', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    initRepository()
+    initRepository(sibling)
+    const responses = successfulResponses()
+    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling] }]
+    responses.design!.push(completed())
+    responses.review = [responses.review![1]!, responses.review![1]!]
+    responses.testing!.push(responses.testing![0]!)
+    setup(responses, true)
+    const started = await service!.start(agent, 'multi-repository delivery')
+    await waitFor(started.id, r => r.status === 'waiting_approval')
+    await service!.approve(agent, started.id)
+    await waitFor(started.id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
+    const approved = await service!.approve(agent, started.id)
+    const revisions = Object.fromEntries(approved.repositoryTargets.map(target => [target.sourcePath, git(target.path, 'rev-parse', 'HEAD')]))
+    expect(new Set(Object.values(revisions)).size).toBe(2)
+    expect(approved.approvalHistory.at(-1)?.repositoryRevisions).toEqual(revisions)
+    for (const stage of ['development', 'review', 'testing']) {
+      expect(approved.stages[stage]?.history[0]?.repositoryRevisions).toEqual(revisions)
+    }
+  })
+
+  it.each(['dirty', 'head'])('revalidates development after %s drift before final approval', async drift => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!, responses.review![1]!]
+    responses.testing!.push(responses.testing![0]!)
+    setup(responses, true)
+    const run = await service!.start(agent, 'checkpoint delivery')
+    await waitFor(run.id, r => r.status === 'waiting_approval' && r.currentStage === 'design')
+    await service!.approve(agent, run.id)
+    const waiting = await waitFor(run.id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
+    const target = waiting.repositoryTargets[0]!
+    const initial = git(target.path, 'rev-parse', 'HEAD')
+    for (const stage of ['development', 'review', 'testing']) {
+      expect(waiting.stages[stage]!.history[0]!.repositoryRevisions[target.sourcePath]).toBe(initial)
+    }
+    writeFileSync(join(target.path, 'extra'), 'updated')
+    if (drift === 'head') {
+      git(target.path, 'add', 'extra')
+      git(target.path, 'commit', '-qm', 'unexpected advance')
+    }
+    const rework = await service!.approve(agent, run.id)
+    expect(rework.currentStage).toBe('development')
+    expect(rework.approvalHistory.map(item => item.stage)).toEqual(['design'])
+    if (drift === 'head') {
+      const blocked = await waitFor(run.id, r => r.status === 'paused')
+      expect(blocked.error).toMatch(/new commits|history changed/)
+      expect(blocked.repositoryTargets[0]?.deliveryHead).toBe(initial)
+      expect(blocked.approvalHistory.map(item => item.stage)).toEqual(['design'])
+      return
+    }
+    const verified = await waitFor(run.id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
+    const finalHead = git(target.path, 'rev-parse', 'HEAD')
+    expect(finalHead).not.toBe(initial)
+    for (const stage of ['development', 'review', 'testing']) {
+      expect(verified.stages[stage]!.history.map(item => item.repositoryRevisions[target.sourcePath])).toEqual([initial, finalHead])
+    }
+    const approved = await service!.approve(agent, run.id)
+    expect(approved.approvalHistory.at(-1)?.repositoryRevisions[target.sourcePath]).toBe(finalHead)
+    expect(approved.status).toBe('completed')
   })
 
   it('skips testing and final acceptance by default', async () => {

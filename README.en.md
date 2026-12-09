@@ -10,7 +10,7 @@ Helios-style multi-agent software delivery for DeepSeek Harness (DSH). Choose th
 - Explicit `/helios run` for automation and manual control.
 - Three delivery modes (`fast`, `standard`, `strict`) for the built-in workflow; explicit Profile stage settings win over mode defaults.
 - Human approval gates, acceptance criteria, code/review/test evidence, and rework loops.
-- Detached Git worktree isolation, change inspection, rebase/apply/discard, and AI conflict fixing.
+- Isolated delivery branches with a local commit after successful development. Inspect the diff between the baseline and delivery commit, then apply it by fast-forwarding the source branch. Older runs retain patch-based integration.
 - Cross-session run center, localized run card, and settings page under **Settings → Helios delivery chain**.
 - Durable SQLite state plus compact session-card replay.
 

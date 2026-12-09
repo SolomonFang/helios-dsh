@@ -9,8 +9,9 @@ import { deliveryModeSchema, stageOutputSchema, workflowDefinitionSchema, type A
 import { formatAcceptanceCriterion, formatFinding, formatValidationCheck, latestOutput, type RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
-import { createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { assertDeliveryCheckpoint, checkpointDelivery, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
+import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunStore, type RunQuery } from './run-store.js'
 
 const maxStageHistory = 50
@@ -105,6 +106,10 @@ function parseOutput(value: unknown, outcomes: string[]): StageOutput {
     throw new Error(`Agent returned an invalid outcome: ${parsed.data.outcome}`)
   }
   return parsed.data
+}
+
+function isDevelopment(stageId: string, preset?: string): boolean {
+  return stageId === 'development' || preset === 'helios-development'
 }
 
 export function validateEvidence(run: RunSnapshot, stageId: string, preset: string, output: StageOutput): void {
@@ -450,19 +455,43 @@ export class HeliosService extends TypertRemoteService {
     return run
   }
 
+  reviewRange(agent: Agent): { base: string; head: string } | undefined {
+    const parent = this.ctx.subagents.rootOf(agent)
+    const cwd = cwdOf(agent)
+    for (const run of this.store.list(String(parent.session.id))) {
+      const stage = run.workflow.stages[run.currentStage]
+      if (run.status === 'running' && isDevelopment(run.currentStage, stage && run.agents[stage.agent]?.preset)) continue
+      const target = run.repositoryTargets.find(item => item.checkpointed && item.isolated && item.path === cwd)
+      const base = target?.deliveryBase ?? target?.baseHead
+      const head = target?.deliveryHead ?? target?.baseHead
+      if (base && head) return { base, head }
+    }
+    return undefined
+  }
+
+  async fileDiff(agent: Agent, query: FileDiffQuery): Promise<string> {
+    const run = await this.inspectRun(agent, query.runId)
+    if (String(agent.session.id) !== run.sessionId) throw new Error('Run belongs to another session.')
+    return historicalFileDiff(run, query)
+  }
+
   async attentionCount(agent: Agent): Promise<number> {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
     return this.store.attentionCount()
   }
 
-  private async captureTargetRevisions(agent: Agent, run: RunSnapshot): Promise<Record<string, string>> {
-    const paths = run.repositoryTargets.length ? run.repositoryTargets.map(target => target.path) : [cwdOf(agent)]
-    const revisions: Record<string, string> = {}
-    for (const path of paths) {
-      const revision = await captureRevision(path)
-      if (revision) revisions[path] = revision
+  private async decisionRevisions(agent: Agent, run: RunSnapshot, execution: StageExecution) {
+    const targets = run.repositoryTargets.length ? run.repositoryTargets : [this.primaryTarget(agent, run)]
+    const repositoryRevisions: Record<string, string> = {}
+    let revision: string | undefined
+    for (const [index, target] of targets.entries()) {
+      const value = target.checkpointed
+        ? execution.repositoryRevisions[target.sourcePath]
+        : await captureRevision(target.path)
+      if (value) repositoryRevisions[target.checkpointed ? target.sourcePath : target.path] = value
+      if (index === 0) revision = value
     }
-    return revisions
+    return { repositoryRevisions, revision }
   }
 
   private primaryTarget(agent: Agent, run: RunSnapshot): RepositoryTarget {
@@ -776,8 +805,7 @@ export class HeliosService extends TypertRemoteService {
       const execution = stage?.history.findLast(item => item.output)
       if (!stage || !execution?.output) throw new Error('Approval stage has no output.')
       const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback ?? 'User requested changes.'
-      const repositoryRevisions = await this.captureTargetRevisions(agent, run)
-      const revision = await captureRevision(run.repositoryTargets[0]?.path ?? cwdOf(agent))
+      const { repositoryRevisions, revision } = await this.decisionRevisions(agent, run, execution)
       stage.status = 'completed'
       run.approvalHistory.push({
         stage: run.currentStage,
@@ -807,26 +835,24 @@ export class HeliosService extends TypertRemoteService {
       const execution = stage?.history.findLast(item => item.output)
       const output = execution?.output
       if (!definition || !stage || !execution || !output) throw new Error('Approval stage has no output.')
-      if (definition.finalCheck) {
-        const recheck = await this.staleStage(agent, run)
-        if (recheck) {
-          run.feedback = 'The working tree changed after a previous check; revalidate the current revision.'
-          run.currentStage = recheck
-          run.status = 'running'
-          const recheckStage = run.stages[recheck]
-          if (recheckStage) recheckStage.status = 'pending'
-          if (recheck !== stageId) {
-            const approvalStage = run.stages[stageId]
-            if (approvalStage) approvalStage.status = 'pending'
-          }
-          this.store.save(agent, run)
-          this.drive(agent, run)
-          return run
+      const recheck = await this.changedCheckpoint(run, execution)
+        ?? (definition.finalCheck ? await this.staleStage(agent, run) : undefined)
+      if (recheck) {
+        run.feedback = 'The working tree changed after a previous check; revalidate the current revision.'
+        run.currentStage = recheck
+        run.status = 'running'
+        const recheckStage = run.stages[recheck]
+        if (recheckStage) recheckStage.status = 'pending'
+        if (recheck !== stageId) {
+          const approvalStage = run.stages[stageId]
+          if (approvalStage) approvalStage.status = 'pending'
         }
+        this.store.save(agent, run)
+        this.drive(agent, run)
+        return run
       }
       const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback
-      const repositoryRevisions = await this.captureTargetRevisions(agent, run)
-      const revision = await captureRevision(run.repositoryTargets[0]?.path ?? cwdOf(agent))
+      const { repositoryRevisions, revision } = await this.decisionRevisions(agent, run, execution)
       stage.status = 'completed'
       const target = transition(run, output.outcome)
       run.approvalHistory.push({
@@ -851,6 +877,25 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
+  private async changedCheckpoint(run: RunSnapshot, execution: StageExecution): Promise<string | undefined> {
+    for (const target of run.repositoryTargets.filter(item => item.checkpointed)) {
+      try {
+        await assertDeliveryCheckpoint(target)
+        const checked = execution.repositoryRevisions[target.sourcePath]
+        if (!checked || checked === (target.deliveryHead ?? target.baseHead)) continue
+        throw new Error(`The checkpoint for ${target.sourcePath} differs from the stage result.`)
+      } catch (error) {
+        const development = Object.entries(run.workflow.stages).find(([id, stage]) =>
+          isDevelopment(id, run.agents[stage.agent]?.preset) && run.stages[id]?.history.some(item => item.status === 'completed'),
+        )
+        // Never skip a design approval to repair a checkout before development.
+        if (!development) throw error
+        return development[0]
+      }
+    }
+    return undefined
+  }
+
   private async staleStage(agent: Agent, run: RunSnapshot): Promise<string | undefined> {
     const definition = run.workflow.stages[run.currentStage]
     if (!definition) return undefined
@@ -860,7 +905,8 @@ export class HeliosService extends TypertRemoteService {
       if (outputExecution.repositoryExecutions.length) {
         for (const repository of outputExecution.repositoryExecutions) {
           if (!repository.output || !repository.revision) continue
-          const current = await captureRevision(repository.path)
+          const target = run.repositoryTargets.find(item => item.path === repository.path)
+          const current = target?.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(repository.path)
           if (!current || current !== repository.revision) return stageId
         }
       } else if (outputExecution.revision) {
@@ -979,7 +1025,11 @@ export class HeliosService extends TypertRemoteService {
           return
         }
         const completed = await this.executeStage(entry, run, stageId)
-        if (!completed || run.status !== 'running') return
+        if (run.status !== 'running') return
+        if (!completed) {
+          if (run.currentStage !== stageId) continue
+          return
+        }
         if (entry.controller.signal.aborted) {
           // A stage can still finish successfully after its controller was
           // aborted (a timeout the provider did not honor, or an abort that
@@ -1040,7 +1090,21 @@ export class HeliosService extends TypertRemoteService {
     }
     stage.history.push(execution)
     this.store.save(agent, run)
+    const checksDelivery = ['review', 'testing'].includes(stageId) || ['helios-review', 'helios-testing'].includes(profile.preset)
+    const returnToDevelopment = async () => {
+      if (!checksDelivery || entry.controller.signal.aborted) return false
+      const recheck = await this.changedCheckpoint(run, execution)
+      if (!recheck) return false
+      execution.status = 'failed'
+      execution.error = 'Delivery changed during verification; revalidate from development.'
+      execution.endedAt = new Date().toISOString()
+      stage.status = 'pending'
+      run.feedback = execution.error
+      this.applyTarget(agent, run, recheck)
+      return true
+    }
     try {
+      if (await returnToDevelopment()) return false
       if (parallelReadOnly) {
         await mapConcurrent(targets, 4, async (target, index) => {
           await this.executeRepository(entry, run, execution, stageId, profile, target, index)
@@ -1056,8 +1120,18 @@ export class HeliosService extends TypertRemoteService {
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
       const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions)
-      execution.output = aggregated.output
       validateEvidence(run, stageId, profile.preset, aggregated.output)
+      if (await returnToDevelopment()) return false
+      if (isDevelopment(stageId, profile.preset) && aggregated.output.outcome === 'completed') {
+        for (const item of execution.repositoryExecutions) {
+          const target = targets.find(target => target.sourcePath === item.sourcePath)
+          if (!target?.isolated || !target.checkpointed) continue
+          entry.controller.signal.throwIfAborted()
+          item.revision = await checkpointDelivery(target, `Helios ${run.id}: ${stageId} attempt ${execution.attempt}`, () => this.store.save(agent, run))
+          this.store.save(agent, run)
+        }
+      }
+      execution.output = aggregated.output
       if (aggregated.warnings.length && run.preflight) {
         run.preflight.warnings = [...new Set([...run.preflight.warnings, ...aggregated.warnings])]
       }
@@ -1072,7 +1146,7 @@ export class HeliosService extends TypertRemoteService {
       this.store.save(agent, run)
       // Capture the development changes early so review/testing can show a
       // read-only preview before the run completes.
-      if (stageId === 'development') this.refreshChangesLater(agent, run)
+      if (isDevelopment(stageId, profile.preset)) this.refreshChangesLater(agent, run)
       return true
     } catch (error) {
       execution.status = 'failed'
@@ -1146,7 +1220,7 @@ export class HeliosService extends TypertRemoteService {
       validateEvidence(run, stageId, profile.preset, output)
       repositoryExecution.output = output
       repositoryExecution.status = 'completed'
-      const revision = await captureRevision(target.path)
+      const revision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
       if (revision) repositoryExecution.revision = revision
       repositoryExecution.endedAt = new Date().toISOString()
       this.store.save(agent, run)

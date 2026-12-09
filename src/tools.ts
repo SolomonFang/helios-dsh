@@ -27,7 +27,8 @@ export function registerTools(ctx: Context, service: HeliosService): void {
     parameters: {},
     output: objectOutput,
     async execute(_args, exec) {
-      return json(await captureWorkspaceDiff(requireAgent(exec).session.header.cwd ?? process.cwd()))
+      const agent = requireAgent(exec)
+      return json(await captureWorkspaceDiff(agent.session.header.cwd ?? process.cwd(), await service.reviewRange(agent)))
     },
   }))
 

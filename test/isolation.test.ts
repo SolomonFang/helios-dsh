@@ -8,6 +8,7 @@ import {
   applyRepositoryTargets,
   captureConflictFingerprints,
   captureUnmergedFiles,
+  checkpointDelivery,
   conflictLimitError,
   createRepositoryTarget,
   removeRepositoryTargets,
@@ -55,7 +56,7 @@ afterEach(() => {
 })
 
 describe('worktree isolation', () => {
-  it('creates a detached worktree without touching the source repository', async () => {
+  it('creates a dedicated branch worktree without touching the source repository', async () => {
     const target = await createRepositoryTarget(repo, 'run-1', 0, true)
     expect(target.isolated).toBe(true)
     expect(target.path).not.toBe(repo)
@@ -69,16 +70,38 @@ describe('worktree isolation', () => {
     writeFileSync(join(target.path, 'app.txt'), 'v2\n')
     writeFileSync(join(target.path, 'new.txt'), 'added\n')
 
+    const first = await checkpointDelivery(target, 'develop')
+    writeFileSync(join(target.path, 'new.txt'), 'refined\n')
+    const second = await checkpointDelivery(target, 'refine')
+    expect(git(repo, ['rev-parse', `${second}^`]).trim()).toBe(first)
     await applyRepositoryTargets([target])
 
     expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v2\n')
-    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('added\n')
-    const status = git(repo, ['status', '--porcelain'])
-    expect(status).toMatch(/app\.txt/)
-    expect(status).toMatch(/new\.txt/)
-    // Applying must never create a commit in the source repository.
-    expect(git(repo, ['rev-list', '--count', 'HEAD']).trim()).toBe('1')
+    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('refined\n')
+    expect(git(repo, ['status', '--porcelain']).trim()).toBe('')
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(second)
     await removeRepositoryTargets([target])
+    expect(git(repo, ['rev-parse', `refs/heads/${target.deliveryBranch}`]).trim()).toBe(second)
+  })
+
+  it('recovers only a host commit matching the persisted pre-write intent', async () => {
+    const target = await createRepositoryTarget(repo, 'recover', 0, true)
+    writeFileSync(join(target.path, 'app.txt'), 'delivery\n')
+    let intent = structuredClone(target)
+    const head = await checkpointDelivery(target, 'checkpoint', () => { intent = structuredClone(target) })
+    expect(intent.deliveryHead).toBe(target.baseHead)
+    expect(intent.pendingDeliveryHead).toBe(head)
+    expect(await checkpointDelivery(intent, 'resume')).toBe(head)
+    git(target.path, ['commit', '--allow-empty', '-m', 'unexpected'])
+    await expect(checkpointDelivery(intent, 'retry')).rejects.toThrow(/new commits/)
+  })
+
+  it('rejects an untracked sensitive file before staging it', async () => {
+    const target = await createRepositoryTarget(repo, 'secret', 0, true)
+    writeFileSync(join(target.path, '.env'), 'TOKEN=test\n')
+    await expect(checkpointDelivery(target, 'develop')).rejects.toThrow(/敏感文件/)
+    expect(git(target.path, ['diff', '--cached', '--name-only'])).toBe('')
+    expect(git(target.path, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
   })
 
   it('blocks apply when the source repository moved after the run started', async () => {

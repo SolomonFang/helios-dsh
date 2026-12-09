@@ -25,6 +25,15 @@ it('omits modified, staged, and untracked sensitive contents while preserving or
     expect(result.diff).not.toContain('secret')
     expect(result.complete).toBe(false)
     expect(result.warnings.join(' ')).toContain('3 sensitive file(s)')
+    const base = git('rev-parse', 'HEAD').toString().trim()
+    git('-c', 'user.name=Helios', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'checkpoint')
+    const head = git('rev-parse', 'HEAD').toString().trim()
+    writeFileSync(join(cwd, 'app.txt'), 'later edit\n')
+    const committed = await captureWorkspaceDiff(cwd, { base, head })
+    expect(committed.head).toBe(head)
+    expect(committed.diff).toContain('+ordinary change')
+    expect(committed.diff).not.toMatch(/later edit|secret/)
+    expect(committed.complete).toBe(false)
   } finally {
     temp.remove()
   }

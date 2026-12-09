@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import type { ChangeFile, RunSnapshot } from '../domain.js'
 import {
   abortAvailability,
@@ -18,6 +18,9 @@ import type { CardKey } from './locales/card.js'
 import { buttonStyle } from './ui.js'
 import { theme, tone } from './theme.js'
 import { InlineConfirmation } from './confirmation.js'
+import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
+
+import { SidebarDiff, AfterSidebarOpen } from './sidebar-diff.js'
 
 const GROUP_LIMIT = 8
 
@@ -69,14 +72,19 @@ function noticeIcon(kind: IntegrationNoticeKind): 'check' | 'alert' | 'sparkles'
 }
 
 interface ChangeGroupsProps {
+  getHistoricalDiff?: HistoricalDiffReader | undefined
   run: RunSnapshot
   expanded: ReadonlySet<string>
   onToggle: (sourcePath: string) => void
   t: HeliosTranslate
 }
 
-function ChangeGroups({ run, expanded, onToggle, t }: ChangeGroupsProps) {
+function ChangeGroups({ run, expanded, onToggle, getHistoricalDiff, t }: ChangeGroupsProps) {
+  const openSidebar = useContext(SidebarDiff)
+  const afterOpen = useContext(AfterSidebarOpen)
+  const [selected, select] = useState<{ sourcePath: string; path: string; trigger: HTMLButtonElement } | null>(null)
   const changes = run.changes
+  const file = selected && changes?.sets.find(set => set.sourcePath === selected.sourcePath)?.files.find(item => item.path === selected.path)
   if (!changes || !changes.sets.length) {
     return <div className="helios-changes-empty" role="status">{t('card.changes.empty')}</div>
   }
@@ -104,14 +112,21 @@ function ChangeGroups({ run, expanded, onToggle, t }: ChangeGroupsProps) {
               <>
                 <ul className="helios-change-list">
                   {files.map(file => (
-                    <li className="helios-change-item" key={file.path}>
-                      <span className="helios-change-path">{file.fromPath ? <><del>{file.fromPath}</del> → {file.path}</> : file.path}</span>
-                      <span className="helios-change-badge" data-type={file.changeType}>{t(changeTypeKeys[file.changeType])}</span>
-                      <span className="helios-diff-stat">
-                        {file.binary
-                          ? t('card.changes.binary')
-                          : <><span data-kind="add">{t('card.changes.additions', { count: file.additions ?? 0 })}</span>{' '}<span data-kind="del">{t('card.changes.deletions', { count: file.deletions ?? 0 })}</span></>}
-                      </span>
+                    <li key={file.path}>
+                      <button type="button" className="helios-change-item" aria-haspopup="dialog"
+                        title={t('card.diff.title', { path: file.path })}
+                        onClick={event => {
+                           if (openSidebar(run, set.sourcePath, file)) afterOpen()
+                           else select({ sourcePath: set.sourcePath, path: file.path, trigger: event.currentTarget })
+                         }}>
+                        <span className="helios-change-path">{file.fromPath ? <><del>{file.fromPath}</del> → {file.path}</> : file.path}</span>
+                        <span className="helios-change-badge" data-type={file.changeType}>{t(changeTypeKeys[file.changeType])}</span>
+                        <span className="helios-diff-stat">
+                          {file.binary
+                            ? t('card.changes.binary')
+                            : <><span data-kind="add">{t('card.changes.additions', { count: file.additions ?? 0 })}</span>{' '}<span data-kind="del">{t('card.changes.deletions', { count: file.deletions ?? 0 })}</span></>}
+                        </span>
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -131,6 +146,7 @@ function ChangeGroups({ run, expanded, onToggle, t }: ChangeGroupsProps) {
           </div>
         )
       })}
+      {selected && file && <DiffDrawer file={file} sourcePath={selected.sourcePath} trigger={selected.trigger} getHistoricalDiff={getHistoricalDiff} onClose={() => select(null)} t={t} />}
       {changes.warnings.length ? (
         <ul className="helios-preflight-warnings">
           {changes.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
@@ -274,6 +290,7 @@ function IntegrationNotice({ run, kind, fix, abort, rebase, merge, busy, onSend,
 }
 
 export interface DeliveryIntegrationProps {
+  getHistoricalDiff?: HistoricalDiffReader | undefined
   run: RunSnapshot
   busy: boolean
   onSend: (command: string) => void
@@ -285,7 +302,7 @@ export interface DeliveryIntegrationProps {
  * still executed by the host through a `/helios` command; this block only
  * decides what may be offered and renders the structured state.
  */
-export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegrationProps) {
+export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }: DeliveryIntegrationProps) {
   const visibility = changesVisibility(run)
   const [confirm, setConfirm] = useState<'rebase' | 'merge' | 'discard' | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -300,6 +317,7 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
 
   if (!visibility.visible) return null
 
+  const checkpointed = run.repositoryTargets.some(target => target.checkpointed)
   const rebase = rebaseAvailability(run)
   const merge = mergeAvailability(run)
   const discard = discardAvailability(run)
@@ -320,7 +338,7 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
   }
   const confirmExplain = confirm === 'rebase'
     ? t('card.integration.rebaseExplain')
-    : confirm === 'merge' ? t('card.integration.mergeExplain') : t('card.integration.discardExplain')
+    : confirm === 'merge' ? t(checkpointed ? 'card.integration.fastForwardExplain' : 'card.integration.mergeExplain') : t('card.integration.discardExplain')
   const confirmConfirm = confirm === 'rebase'
     ? t('card.integration.rebaseConfirm')
     : confirm === 'merge' ? t('card.integration.mergeConfirm') : t('card.integration.discardConfirm')
@@ -351,14 +369,14 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
               disabled={busy || !merge.enabled}
               title={reasonText(t, merge)}
               onClick={() => setConfirm('merge')}
-            ><Icon name="check" size={14} />{t('card.integration.merge')}</button>
-            <button
+            ><Icon name="check" size={14} />{t(checkpointed ? 'card.integration.fastForward' : 'card.integration.merge')}</button>
+            {!checkpointed && <button
               type="button"
               style={buttonStyle('secondary', busy || !rebase.enabled)}
               disabled={busy || !rebase.enabled}
               title={reasonText(t, rebase) ?? t('card.integration.rebaseHint')}
               onClick={() => setConfirm('rebase')}
-            ><Icon name="refresh" size={14} />{t('card.integration.rebase')}</button>
+            ><Icon name="refresh" size={14} />{t('card.integration.rebase')}</button>}
             <button
               type="button"
               style={buttonStyle('danger', busy || !discard.enabled)}
@@ -370,6 +388,7 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
         ) : null}
       </div>
 
+      {!hideActions && checkpointed && <div className="helios-changes-summary">{t('card.integration.newBaseline')}</div>}
       {!hideActions && reasons.length ? (
         <div className="helios-changes-summary" role="status">{reasons.map(reason => t(reasonKeys[reason])).join(' ')}</div>
       ) : null}
@@ -393,7 +412,7 @@ export function DeliveryIntegration({ run, busy, onSend, t }: DeliveryIntegratio
 
       {visibility.mode === 'discarded'
         ? <div className="helios-changes-empty" role="status">{t('card.changes.emptyDiscarded')}</div>
-        : <ChangeGroups run={run} expanded={expanded} onToggle={toggleGroup} t={t} />}
+        : <ChangeGroups key={run.id} getHistoricalDiff={getHistoricalDiff} run={run} expanded={expanded} onToggle={toggleGroup} t={t} />}
 
       {visibility.mode === 'preview' ? <div className="helios-changes-summary" role="status">{t('card.changes.preview')}</div> : null}
 

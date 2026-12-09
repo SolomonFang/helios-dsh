@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
 import { runGit, runGitResult } from './git.js'
-import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile } from './revision.js'
+import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile, isSensitivePath } from './revision.js'
 
 async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, timeoutMs?: number) {
   return runGit(cwd, args, { maxBuffer, ...(timeoutMs ? { timeoutMs } : {}) })
@@ -52,14 +52,73 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
   const path = join(root, `${index + 1}-${basename(sourcePath).replace(/[^a-zA-Z0-9._-]/g, '-')}`)
   const { stdout: head } = await git(sourcePath, ['rev-parse', 'HEAD'])
   await mkdir(root, { recursive: true })
+  const baseHead = head.trim()
+  const deliveryBranch = `helios/${randomUUID()}`
+  const sourceBranch = (await gitResult(sourcePath, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
   try {
-    await git(sourcePath, ['worktree', 'add', '--detach', path, 'HEAD'])
-    return { sourcePath, path, isolated: true, baseRevision: baseline.revision, baseHead: head.trim() }
+    await git(sourcePath, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-b', deliveryBranch, path, baseHead])
+    return { sourcePath, path, isolated: true, checkpointed: true, baseRevision: baseline.revision, baseHead,
+      deliveryBase: baseHead, deliveryHead: baseHead, deliveryBranch, ...(sourceBranch ? { sourceBranch } : {}) }
   } catch (error) {
-    await git(sourcePath, ['worktree', 'remove', '--force', path]).catch(() => {})
-    await rm(path, { recursive: true, force: true }).catch(() => {})
     throw new Error(`Unable to create isolated worktree for ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+async function currentBranch(cwd: string): Promise<string> {
+  return (await gitResult(cwd, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
+}
+
+async function assertDeliveryIdentity(target: RepositoryTarget): Promise<string> {
+  const { path, sourcePath, deliveryHead, deliveryBranch, deliveryBase } = target
+  if (!target.isolated || !target.checkpointed || !deliveryHead || !deliveryBranch?.startsWith('helios/') || !deliveryBase || deliveryBase !== target.baseHead) {
+    throw new Error(`Missing delivery checkpoint metadata: ${path}`)
+  }
+  const commonDir = async (cwd: string) => (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).stdout.trim()
+  if (await commonDir(path) !== await commonDir(sourcePath) || await gitDirectory(path) === await gitDirectory(sourcePath)
+    || await currentBranch(path) !== `refs/heads/${deliveryBranch}`) throw new Error(`Delivery worktree or branch changed: ${path}`)
+  if (await captureGitHead(path) !== deliveryHead || !(await isAncestorCommit(path, deliveryBase, deliveryHead))) {
+    throw new Error(`The isolated worktree contains new commits or its history changed: ${path}`)
+  }
+  if (await rebaseInProgress(path) || await mergeInProgress(path)) throw new Error(`Git operation in progress: ${path}`)
+  return deliveryHead
+}
+
+export async function assertDeliveryCheckpoint(target: RepositoryTarget): Promise<void> {
+  await assertDeliveryIdentity(target)
+  if ((await captureSourceStatus(target.path)).length) throw new Error(`Delivery has uncommitted changes: ${target.path}`)
+}
+
+/** Host-owned commit, with the preceding checkpoint as its only permitted parent. */
+export async function checkpointDelivery(target: RepositoryTarget, message: string, persistIntent?: () => void): Promise<string> {
+  // The host may have stopped after the ref transaction but before saving its
+  // acknowledgement. Only adopt the exact object recorded before that write.
+  const pending = target.pendingDeliveryHead
+  if (pending && await captureGitHead(target.path) === pending) {
+    await assertDeliveryIdentity({ ...target, deliveryHead: pending })
+    if (await parentCommit(target.path, pending) !== target.deliveryHead) throw new Error('Invalid delivery checkpoint recovery parent')
+    target.deliveryHead = pending
+  }
+  delete target.pendingDeliveryHead
+  const previous = await assertDeliveryIdentity(target)
+  const localGit = (args: string[]) => git(target.path, ['-c', 'core.hooksPath=/dev/null', ...args])
+  const rejectSensitive = (paths: string[]) => {
+    if (paths.some(isSensitivePath)) throw new Error('交付含有敏感文件，请移除敏感更改后再重试。')
+  }
+  const status = await localGit(['status', '--porcelain=v1', '--no-renames', '-uall', '-z'])
+  rejectSensitive(status.stdout.split('\0').map(entry => entry.slice(3)).filter(Boolean))
+  await localGit(['add', '-A'])
+  const tree = (await git(target.path, ['write-tree'])).stdout.trim()
+  rejectSensitive((await localGit(['diff', '--no-renames', '--name-only', '-z', previous, tree, '--'])).stdout.split('\0'))
+  if (tree !== (await git(target.path, ['rev-parse', `${previous}^{tree}`])).stdout.trim()) {
+    const commit = (await git(target.path, ['-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', previous, '-m', message])).stdout.trim()
+    target.pendingDeliveryHead = commit
+    persistIntent?.()
+    await localGit(['update-ref', `refs/heads/${target.deliveryBranch}`, commit, previous])
+    target.deliveryHead = commit
+    delete target.pendingDeliveryHead
+  }
+  await assertDeliveryCheckpoint(target)
+  return target.deliveryHead!
 }
 
 /** Read the current HEAD commit of a worktree or repository. */
@@ -149,6 +208,7 @@ export interface RebaseOptions {
  * and the rebase left in progress so the caller can fix or abort it.
  */
 export async function rebaseRepositoryTarget(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
+  if (target.checkpointed) throw new Error('变基会改变已批准的提交。请基于当前源 HEAD 新建运行并重新批准。')
   const branch = options.branch
   const created = await gitResult(target.path, ['switch', '-c', branch])
   if (!created.ok) {
@@ -482,6 +542,7 @@ export interface ContinueRebaseOptions {
  * unmerged index entries, so checking afterwards can never fail.
  */
 export async function continueRepositoryRebase(target: RepositoryTarget, options: ContinueRebaseOptions = {}): Promise<RebaseResult> {
+  if (target.checkpointed) throw new Error('变基后的交付需要重新批准。')
   const inProgress = await rebaseInProgress(target.path)
   const unmerged = await captureUnmergedFiles(target.path)
   const limit = conflictLimitError(unmerged)
@@ -613,6 +674,7 @@ interface ApplyPlan {
   copyIntents: CopyIntent[]
   /** True once the patch itself reached the source working tree. */
   patchApplied: boolean
+  fastForwardStarted?: boolean
 }
 
 export type { ApplyPlan }
@@ -679,6 +741,26 @@ export async function recoverCopiedFiles(target: RepositoryTarget, intents: Copy
   return errors
 }
 
+async function checkSource(target: RepositoryTarget, expected: string): Promise<void> {
+  const cwd = target.sourcePath
+  if (!target.sourceBranch?.startsWith('refs/heads/') || await currentBranch(cwd) !== target.sourceBranch
+    || await captureGitHead(cwd) !== expected || (await captureSourceStatus(cwd)).length
+    || await rebaseInProgress(cwd) || await mergeInProgress(cwd)) {
+    throw new Error(`Source repository changed; restore the clean original branch or start a new run: ${cwd}`)
+  }
+}
+
+/** Reverse only our exact fast-forward, keeping later user changes for manual recovery. */
+export async function rollbackDelivery(target: RepositoryTarget, base: string, head: string, branch: string): Promise<void> {
+  if (base !== target.deliveryBase || head !== target.deliveryHead || branch !== target.sourceBranch) throw new Error('Invalid fast-forward recovery record')
+  if (await currentBranch(target.sourcePath) === branch && await captureGitHead(target.sourcePath) === base) return
+  await checkSource(target, head)
+  // A two-tree dry run (without ignore exclusions) detects untracked/ignored
+  // paths that would collide with files being restored from the original commit.
+  await git(target.sourcePath, ['read-tree', '-n', '-u', '-m', head, base])
+  await git(target.sourcePath, ['-c', 'core.hooksPath=/dev/null', 'reset', '--keep', base])
+}
+
 /**
  * Validate one isolated target and write its patch. Nothing is applied yet, so
  * any baseline problem leaves both repositories untouched.
@@ -690,6 +772,11 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
     if (!current || current !== expected) {
       throw new Error(`Source repository changed after the run started; apply was blocked: ${target.sourcePath} (expected ${expected.slice(0, 12)}, found ${current ? current.slice(0, 12) : 'none'})`)
     }
+  }
+  if (target.checkpointed) {
+    await assertDeliveryCheckpoint(target)
+    await checkSource(target, target.deliveryBase!)
+    return { target, patchPath: '', untracked: [], copied: [], copyIntents: [], patchApplied: false }
   }
   const head = expectedHead(target)
   const currentHead = await captureGitHead(target.path)
@@ -734,6 +821,20 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
 /** Persist the intent before each operation that can reach the source tree. */
 export async function applyPreparedTarget(plan: ApplyPlan, journal?: (phase: 'started' | 'applied' | 'copy') => void): Promise<void> {
   const { target, patchPath } = plan
+  if (target.checkpointed) {
+    await assertDeliveryCheckpoint(target)
+    if (target.deliveryHead === target.deliveryBase) {
+      await checkSource(target, target.deliveryBase!)
+      return
+    }
+    journal?.('started')
+    await checkSource(target, target.deliveryBase!)
+    plan.fastForwardStarted = true
+    await git(target.sourcePath, ['-c', 'core.hooksPath=/dev/null', 'merge', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target.deliveryHead!])
+    plan.patchApplied = true
+    journal?.('applied')
+    return
+  }
   if ((await lstat(patchPath)).size) {
     journal?.('started')
     await git(target.sourcePath, ['apply', patchPath], 16 * 1024 * 1024, 600_000)
@@ -774,6 +875,16 @@ export async function applyPreparedTarget(plan: ApplyPlan, journal?: (phase: 'st
  * failed halfway removes exactly the copied files and reverses the patch.
  */
 export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[], reversed?: () => void): Promise<void> {
+  if (plan.target.checkpointed) {
+    if (plan.fastForwardStarted) {
+      const { deliveryBase, deliveryHead, sourceBranch } = plan.target
+      try {
+        await rollbackDelivery(plan.target, deliveryBase!, deliveryHead!, sourceBranch!)
+        reversed?.()
+      } catch (error) { errors.push(String(error)) }
+    }
+    return
+  }
   if (plan.copied.length) errors.push(...await recoverCopiedFiles(plan.target, plan.copyIntents.filter(entry => plan.copied.includes(entry.path))))
   if (plan.patchApplied) {
     await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath], 16 * 1024 * 1024, 600_000).then(() => reversed?.()).catch(error => {
@@ -784,7 +895,7 @@ export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[], 
 
 /** Remove the temporary patch file of a plan. */
 export async function removePreparedPatch(plan: ApplyPlan): Promise<void> {
-  await unlink(plan.patchPath).catch(() => {})
+  if (plan.patchPath) await unlink(plan.patchPath).catch(() => {})
 }
 
 /**
@@ -842,9 +953,17 @@ export async function applyRepositoryTargets(targets: RepositoryTarget[]): Promi
   }
 }
 
-export async function removeRepositoryTargets(targets: RepositoryTarget[]): Promise<void> {
+export async function removeRepositoryTargets(targets: RepositoryTarget[], options: { applied?: boolean } = {}): Promise<void> {
   const errors: string[] = []
   for (const target of targets.filter(item => item.isolated)) {
+    if (target.checkpointed) {
+      // Git verifies registration. Never recursively remove a recorded path on failure.
+      try {
+        if (options.applied) await assertDeliveryCheckpoint(target)
+        await git(target.sourcePath, ['worktree', 'remove', ...(options.applied ? [] : ['--force']), target.path])
+      } catch (error) { errors.push(String(error)) }
+      continue // Retain the delivery branch as a durable local ref.
+    }
     await git(target.sourcePath, ['worktree', 'remove', '--force', target.path]).catch(() => {})
     try {
       await rm(target.path, { recursive: true, force: true })

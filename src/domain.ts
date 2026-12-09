@@ -268,6 +268,10 @@ export const repositoryTargetSchema = z.object({
   isolated: z.boolean(),
   baseRevision: z.string().optional(),
   baseHead: z.string().optional(),
+  // New runs pin isolated stage results to commits on a dedicated delivery branch.
+  checkpointed: z.boolean().optional(),
+  sourceBranch: z.string().optional(),
+  pendingDeliveryHead: z.string().optional(),
   warning: z.string().optional(),
   // Recorded when a delivery commit is created in the isolated worktree so the
   // worktree HEAD may legitimately move off `baseHead` (see AC-023).
@@ -283,6 +287,8 @@ export const repositoryTargetSchema = z.object({
 
 export const changeTypeSchema = z.enum(['added', 'modified', 'deleted', 'renamed'])
 
+export const MAX_FILE_DIFF_BYTES = 16 * 1024
+
 export const changeFileSchema = z.object({
   path: z.string().min(1).max(1000),
   fromPath: z.string().min(1).max(1000).optional(),
@@ -290,6 +296,11 @@ export const changeFileSchema = z.object({
   additions: z.number().int().nonnegative().optional(),
   deletions: z.number().int().nonnegative().optional(),
   binary: z.boolean().optional(),
+  diffPreview: z.object({
+    text: z.string().max(MAX_FILE_DIFF_BYTES).optional(),
+    reason: z.enum(['sensitive', 'binary', 'limit', 'unavailable']).optional(),
+    truncated: z.boolean().optional(),
+  }).optional(),
 })
 
 export const repositoryChangeSetSchema = z.object({
@@ -297,6 +308,7 @@ export const repositoryChangeSetSchema = z.object({
   path: z.string().min(1),
   isolated: z.boolean(),
   base: z.string().min(1),
+  head: z.string().optional(),
   files: z.array(changeFileSchema).max(500).default([]),
   fileCount: z.number().int().nonnegative().default(0),
   additions: z.number().int().nonnegative().default(0),

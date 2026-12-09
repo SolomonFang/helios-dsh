@@ -1,3 +1,4 @@
+import { createLegacyTarget } from './legacy-target.js'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { runSnapshotSchema, type IntegrationResumePoint, type RepositoryTarget } from '../src/domain.js'
 import { abortRun, mergeRun, rebaseRun, reconcileInterruptedIntegration } from '../src/integration.js'
-import { applyPreparedTarget, createRepositoryTarget, prepareRepositoryApply } from '../src/isolation.js'
+import { applyPreparedTarget, prepareRepositoryApply } from '../src/isolation.js'
 import { makeRun } from './helpers.js'
 
 const originalHome = process.env.DSH_HOME
@@ -24,7 +25,7 @@ beforeEach(async () => {
   writeFileSync(join(repo, 'tracked'), 'original\n')
   git('add', 'tracked')
   git('-c', 'user.name=Test', '-c', 'user.email=t@example.com', 'commit', '-qm', 'initial')
-  target = await createRepositoryTarget(repo, 'run', 0, true)
+  target = await createLegacyTarget(repo, 'run', 0, true)
 })
 
 afterEach(() => {

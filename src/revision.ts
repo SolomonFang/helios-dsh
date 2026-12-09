@@ -155,14 +155,16 @@ export async function captureRevision(cwd: string): Promise<string | undefined> 
   }
 }
 
-export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> {
+export async function captureWorkspaceDiff(cwd: string, range?: { base: string; head: string }): Promise<WorkspaceDiff> {
+  const revisions = range ? [range.base, range.head] : ['HEAD']
+  if (range && !revisions.every(value => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value))) throw new Error('Invalid delivery revision.')
   const options = { maxBuffer: 8 * 1024 * 1024 }
   const [{ stdout: head }, { stdout: status }, { stdout: diff }, { stdout: untracked }, { stdout: sensitiveTracked }] = await Promise.all([
     runGit(cwd, ['rev-parse', 'HEAD'], options),
     runGit(cwd, ['status', '--short', '--untracked-files=all'], options),
-    runGit(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD', '--', ...sensitiveGlobs.map(glob => `:(top,exclude,icase,glob)${glob}`)], options),
-    runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], options),
-    runGit(cwd, ['diff', '--no-renames', '--name-only', '-z', 'HEAD', '--', ...sensitiveGlobs.map(glob => `:(top,icase,glob)${glob}`)], options),
+    runGit(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', ...revisions, '--', ...sensitiveGlobs.map(glob => `:(top,exclude,icase,glob)${glob}`)], options),
+    range ? { stdout: '' } : runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], options),
+    runGit(cwd, ['diff', '--no-renames', '--name-only', '-z', ...revisions, '--', ...sensitiveGlobs.map(glob => `:(top,icase,glob)${glob}`)], options),
   ])
   const files = untracked.split('\0').filter(path => path && !isHeliosInternalFile(cwd, path))
   const warnings: string[] = []
@@ -217,7 +219,7 @@ export async function captureWorkspaceDiff(cwd: string): Promise<WorkspaceDiff> 
   const truncated = combined.length > 200000
   if (truncated) warnings.push('The textual diff was truncated at 200,000 characters.')
   return {
-    head: head.trim(),
+    head: range?.head ?? head.trim(),
     status,
     diff: truncated ? `${combined.slice(0, 200000)}\n...[diff truncated]` : combined,
     complete: !omitted && !sensitive && !truncated,

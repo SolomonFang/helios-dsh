@@ -26,6 +26,7 @@ import {
   removePreparedPatch,
   removeRepositoryTargets,
   reversePatchFile,
+  rollbackDelivery,
   rollbackPreparedTarget,
   verifyConflictResolution,
   type ApplyPlan,
@@ -298,11 +299,29 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
   }
 }
 
-/**
- * Merge the isolated delivery into the source repositories as a working-tree
- * patch. No commit, merge commit or fast-forward is created; a failure rolls
- * back everything applied so far and reports it on `run.integration`.
- */
+function assertAuthorizedCommit(run: RunSnapshot, target: RepositoryTarget): void {
+  if (target.deliveryHead === target.baseHead) return // Empty delivery.
+  const executions = Object.entries(run.stages).flatMap(([id, stage]) => {
+    const execution = stage.history.at(-1)
+    const definition = run.workflow.stages[id]
+    return execution && definition ? [{ id, execution, definition }] : []
+  })
+  const development = executions.filter(({ id, definition }) => id === 'development' || run.agents[definition.agent]?.preset === 'helios-development')
+    .sort((a, b) => b.execution.startedAt.localeCompare(a.execution.startedAt))[0]
+  if (!development || development.execution.status !== 'completed' || development.execution.repositoryRevisions[target.sourcePath] !== target.deliveryHead) {
+    throw new Error(`Delivery commit differs from the completed development checkpoint: ${target.sourcePath}`)
+  }
+  for (const { id, definition, execution } of executions) {
+    if (execution.startedAt < development.execution.startedAt || !definition.approval || !execution.output) continue
+    if (definition.approvalOn && !definition.approvalOn.includes(execution.output.outcome)) continue
+    const decision = run.approvalHistory.findLast(item => item.stage === id && item.attempt === execution.attempt)
+    if (decision?.action !== 'approved' || decision.repositoryRevisions[target.sourcePath] !== target.deliveryHead) {
+      throw new Error(`Delivery commit differs from the approval for ${id}: ${target.sourcePath}`)
+    }
+  }
+}
+
+/** Journal and apply either a reviewed fast-forward or a legacy working-tree patch. */
 export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
   const availability = mergeAvailability(run)
   if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'merge'))
@@ -333,6 +352,9 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
   try {
     for (const target of targets) {
       current = target
+      if (target.checkpointed) {
+        assertAuthorizedCommit(run, target)
+      }
       const plan = await prepareRepositoryApply(target)
       plans.push(plan)
       const base = target.deliveryBase ?? target.baseHead
@@ -343,7 +365,7 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
         ...(base ? { base } : {}),
         ...(target.deliveryBranch ? { branch: target.deliveryBranch } : {}),
         patchState: 'prepared',
-        patchPath: plan.patchPath,
+        ...(target.checkpointed ? { head: target.deliveryHead, branch: target.sourceBranch } : { patchPath: plan.patchPath }),
         copiedFiles: [],
         sourceStatus: statusSnapshot(await captureSourceStatus(target.sourcePath)),
         recordedAt: nowIso(deps),
@@ -367,16 +389,16 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
         deps.persist('journal')
       })
     }
+    // Freeze the delivery preview while the isolated worktrees still exist.
+    await refreshChanges(run, deps)
     run.deliveryState = 'applied'
     state.status = 'succeeded'
     state.stage = 'cleanup'
     state.endedAt = nowIso(deps)
     state.resumePoints = []
     deps.persist()
-    // Capture the applied file list before the worktrees disappear.
-    await refreshChanges(run, deps)
     try {
-      await removeRepositoryTargets(run.repositoryTargets)
+      await removeRepositoryTargets(run.repositoryTargets, { applied: true })
     } catch (error) {
       const warning = `代码已合并，但部分 Worktree 清理失败：${error instanceof Error ? error.message : String(error)}`
       if (run.preflight) run.preflight.warnings = [...new Set([...run.preflight.warnings, warning])]
@@ -440,6 +462,18 @@ export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies):
   // claim that the source repositories were rolled back.
   let attempted = false
   for (const target of targets) {
+    if (target.checkpointed) {
+      const point = resumePointFor(state, target.sourcePath)
+      if (point?.action === 'merge' && (point.patchState === 'started' || point.patchState === 'applied')) {
+        attempted = true
+        try {
+          await rollbackDelivery(target, point.base ?? '', point.head ?? '', point.branch ?? '')
+          point.patchState = 'reversed'
+          deps.persist('journal')
+        } catch (error) { errors.push(String(error)) }
+      }
+      continue
+    }
     const result = await abortRepositoryRebase(target)
     if (result.aborted || result.errors.length) attempted = true
     errors.push(...result.errors)
@@ -536,7 +570,7 @@ export function reconcileInterruptedIntegration(run: RunSnapshot, activeFix: boo
 /** Collect the real Git change list for the card. */
 export async function refreshChanges(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
   if (!run.repositoryTargets.length) return
-  if (run.deliveryState === 'discarded') return
+  if (run.deliveryState === 'discarded' || run.deliveryState === 'applied') return
   try {
     const preview = run.status !== 'completed'
     const changes: ChangeList = await collectRunChanges(run.repositoryTargets, { preview })

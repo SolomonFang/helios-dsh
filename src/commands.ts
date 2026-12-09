@@ -63,7 +63,7 @@ const HELP = `Helios commands:
   /helios apply                      Apply isolated changes to source repositories
   /helios discard                    Discard isolated changes and remove worktrees
   /helios rebase                     Rebase isolated changes onto the source repository HEAD
-  /helios merge                      Merge isolated changes into the source working tree
+  /helios merge                      Fast-forward the source branch to the delivery commit (legacy runs apply a patch)
   /helios fix                        Resolve a rebase conflict with a child agent
   /helios abort                      Cancel the current rebase/merge and keep the changes
   /helios changes                    Refresh the changed-file list

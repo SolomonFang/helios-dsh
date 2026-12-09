@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { buildChangeFiles, collectRepositoryChanges, collectRunChanges, MAX_FILES_PER_REPOSITORY, parseNameStatusZ, parseNumstatZ } from '../src/changes.js'
-import { createRepositoryTarget, removeRepositoryTargets } from '../src/isolation.js'
-import type { RepositoryTarget } from '../src/domain.js'
+import { buildChangeFiles, captureFileDiffPreview, collectRepositoryChanges, collectRunChanges, MAX_FILES_PER_REPOSITORY, MAX_RUN_DIFF_BYTES, parseNameStatusZ, parseNumstatZ } from '../src/changes.js'
+import { removeRepositoryTargets } from '../src/isolation.js'
+import { createLegacyTarget as legacyTarget } from './legacy-target.js'
+import { changeFileSchema, MAX_FILE_DIFF_BYTES, type RepositoryTarget } from '../src/domain.js'
 
 let root = ''
 let repo = ''
@@ -106,7 +107,7 @@ describe('buildChangeFiles', () => {
 
 describe('collectRepositoryChanges', () => {
   it('reads the isolated worktree against its delivery baseline', async () => {
-    const target = await createRepositoryTarget(repo, 'run-changes', 0, true)
+    const target = await legacyTarget(repo, 'run-changes', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v1\nv2\n')
       writeFileSync(join(target.path, 'new.txt'), 'brand new\n')
@@ -122,6 +123,10 @@ describe('collectRepositoryChanges', () => {
       expect(byPath.get('new.txt')).toMatchObject({ changeType: 'added', additions: 1 })
       expect(byPath.get('old.txt')).toMatchObject({ changeType: 'deleted', deletions: 1 })
       expect(byPath.get('moved.txt')).toMatchObject({ changeType: 'renamed', fromPath: 'move.txt' })
+      expect(byPath.get('app.txt')?.diffPreview?.text).toContain('+v2')
+      expect(byPath.get('new.txt')?.diffPreview?.text).toContain('+brand new')
+      expect(byPath.get('old.txt')?.diffPreview?.text).toContain('-old')
+      expect(byPath.get('moved.txt')?.diffPreview?.text).toContain('rename from move.txt')
       expect(set.fileCount).toBe(4)
       expect(set.additions).toBeGreaterThanOrEqual(2)
     } finally {
@@ -150,6 +155,33 @@ describe('collectRepositoryChanges', () => {
     expect(set.files.map(file => file.path)).toEqual(['app.txt'])
   })
 
+  it('redacts both ends of sensitive renames, binary files, and symbolic links', async () => {
+    writeFileSync(join(repo, '.env'), 'PRIVATE-VALUE\n')
+    symlinkSync('outside-target', join(repo, 'old-link'))
+    commitRepo('baseline')
+    git(repo, ['mv', '.env', 'plain.txt'])
+    git(repo, ['rm', 'old-link'])
+    writeFileSync(join(repo, 'settings.key'), 'PRIVATE-VALUE')
+    writeFileSync(join(repo, 'image'), Buffer.from([1, 0, 2]))
+    symlinkSync('plain.txt', join(repo, 'new-link'))
+    const set = await collectRepositoryChanges({ path: repo, sourcePath: repo, isolated: false })
+    const previews = Object.fromEntries(set.files.map(f => [f.path, f.diffPreview]))
+    expect(previews).toMatchObject({ 'plain.txt': { reason: 'sensitive' }, 'settings.key': { reason: 'sensitive' },
+      image: { reason: 'binary' }, 'old-link': { reason: 'unavailable' }, 'new-link': { reason: 'unavailable' } })
+    expect(JSON.stringify(previews)).not.toMatch(/PRIVATE-VALUE|outside-target/)
+  })
+
+  it('reads literal filenames only and refuses a directory replacement or traversal', async () => {
+    mkdirSync(join(repo, 'dir'))
+    writeFileSync(join(repo, 'dir', '.env'), 'PRIVATE-VALUE')
+    writeFileSync(join(repo, '*.txt'), 'literal')
+    git(repo, ['add', '-A'])
+    const preview = (path: string) => captureFileDiffPreview(repo, 'HEAD', { path, changeType: 'added' }, false)
+    expect((await preview('*.txt')).text).toContain('+literal')
+    expect(await preview('dir')).toEqual({ reason: 'unavailable' })
+    expect(await preview('../outside')).toEqual({ reason: 'unavailable' })
+  })
+
   it('reports an error state instead of throwing when Git cannot be read', async () => {
     const set = await collectRepositoryChanges({ sourcePath: join(root, 'missing'), path: join(root, 'missing'), isolated: false })
     expect(set.files).toEqual([])
@@ -164,8 +196,8 @@ describe('collectRepositoryChanges', () => {
     git(repoB, ['add', '-A'])
     git(repoB, ['commit', '-m', 'init'])
 
-    const targetA = await createRepositoryTarget(repo, 'run-multi-changes', 0, true)
-    const targetB = await createRepositoryTarget(repoB, 'run-multi-changes', 1, true)
+    const targetA = await legacyTarget(repo, 'run-multi-changes', 0, true)
+    const targetB = await legacyTarget(repoB, 'run-multi-changes', 1, true)
     try {
       writeFileSync(join(targetA.path, 'app.txt'), 'v2\n')
       writeFileSync(join(targetB.path, 'c.txt'), 'c\n')
@@ -178,8 +210,23 @@ describe('collectRepositoryChanges', () => {
     }
   })
 
+  it('reads checkpoint files and patches from Git even after worktree cleanup and later edits', async () => {
+    const base = git(repo, ['rev-parse', 'HEAD']).trim()
+    writeFileSync(join(repo, 'app.txt'), 'approved version\n')
+    git(repo, ['add', 'app.txt'])
+    git(repo, ['commit', '-qm', 'deliver'])
+    const head = git(repo, ['rev-parse', 'HEAD']).trim()
+    writeFileSync(join(repo, 'app.txt'), 'later change\n')
+    writeFileSync(join(repo, 'other.txt'), 'unrelated\n')
+    const set = await collectRepositoryChanges({ sourcePath: repo, path: join(root, 'removed-worktree'), isolated: true, checkpointed: true, baseHead: base, deliveryBase: base, deliveryHead: head })
+    expect(set.head).toBe(head)
+    expect(set.files.map(file => file.path)).toEqual(['app.txt'])
+    expect(set.files[0]?.diffPreview?.text).toContain('+approved version')
+    expect(set.files[0]?.diffPreview?.text).not.toContain('later change')
+  })
+
   it('uses the recorded delivery baseline after a rebase', async () => {
-    const target = await createRepositoryTarget(repo, 'run-changes-rebase', 0, true)
+    const target = await legacyTarget(repo, 'run-changes-rebase', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       // Simulate a completed rebase: the worktree HEAD moved to a delivery commit
@@ -199,7 +246,7 @@ describe('collectRepositoryChanges', () => {
   })
 
   it('falls back to uncommitted changes when the baseline is not an ancestor of HEAD', async () => {
-    const target = await createRepositoryTarget(repo, 'run-changes-stale-base', 0, true)
+    const target = await legacyTarget(repo, 'run-changes-stale-base', 0, true)
     try {
       // A delivery commit on its own baseline, but the record points the patch
       // baseline at a commit the worktree does not contain: diffing it would show
@@ -228,7 +275,7 @@ describe('collectRepositoryChanges', () => {
   })
 
   it('lists only uncommitted changes when HEAD moved without a delivery baseline', async () => {
-    const target = await createRepositoryTarget(repo, 'run-changes-no-base', 0, true)
+    const target = await legacyTarget(repo, 'run-changes-no-base', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       git(target.path, ['checkout', '-q', '-b', 'helios/delivery'])
@@ -247,6 +294,22 @@ describe('collectRepositoryChanges', () => {
 })
 
 describe('limits', () => {
+  it('bounds UTF-8 text per file and across repositories, preserving legacy records', async () => {
+    const repoB = join(root, 'clone')
+    git(root, ['clone', '-q', repo, repoB])
+    for (const path of [repo, repoB]) {
+      for (let i = 0; i < 6; i++) writeFileSync(join(path, `${i}.txt`), '界'.repeat(6000))
+    }
+    const changes = await collectRunChanges([repo, repoB].map(path => ({ path, sourcePath: path, isolated: false })))
+    const previews = changes.sets.flatMap(s => s.files.map(f => f.diffPreview))
+    const sizes = previews.map(p => Buffer.byteLength(p?.text ?? ''))
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(MAX_FILE_DIFF_BYTES)
+    expect(sizes.reduce((a, b) => a + b)).toBeLessThanOrEqual(MAX_RUN_DIFF_BYTES)
+    expect(previews[0]?.truncated).toBe(true)
+    expect(previews.at(-1)).toEqual({ reason: 'limit' })
+    expect(changeFileSchema.parse({ path: 'x', changeType: 'modified' }).diffPreview).toBeUndefined()
+  })
+
   it('keeps the per-repository cap small enough for a card', () => {
     expect(MAX_FILES_PER_REPOSITORY).toBeLessThanOrEqual(500)
   })

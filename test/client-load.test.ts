@@ -63,7 +63,7 @@ function makeContext() {
       return typeof result === 'function' ? result : () => {}
     },
     inject(_dependencies: string[], callback: (scope: unknown) => void) {
-      callback({ remote: { helios: heliosRemote } })
+      if (_dependencies.includes('remote.helios')) callback({ remote: { helios: heliosRemote } })
       return () => {}
     },
     remote,

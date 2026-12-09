@@ -1,3 +1,4 @@
+import { createLegacyTarget } from './legacy-target.js'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5,10 +6,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runSnapshotSchema, type AgentDefinition, type IntegrationState, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixRunner, type IntegrationDependencies } from '../src/integration.js'
+import { historicalFileDiff } from '../src/historical-diff.js'
 import { fixAvailability } from '../src/integration-rules.js'
-import { applyPreparedTarget, applyRepositoryTargets, createRepositoryTarget, mergeInProgress, prepareRepositoryApply, rebaseInProgress, rebaseRepositoryTarget, removeRepositoryTargets } from '../src/isolation.js'
+import { checkpointDelivery, createRepositoryTarget, applyPreparedTarget, applyRepositoryTargets, mergeInProgress, prepareRepositoryApply, rebaseInProgress, rebaseRepositoryTarget, removeRepositoryTargets } from '../src/isolation.js'
 import { captureRevision } from '../src/revision.js'
-import { makeRun } from './helpers.js'
+import { makeExecution, makeRun } from './helpers.js'
 
 let root = ''
 let repo = ''
@@ -82,7 +84,7 @@ afterEach(() => {
 
 describe('rebaseRun', () => {
   it('rebases the delivery onto the new source HEAD without touching the source', async () => {
-    const target = await createRepositoryTarget(repo, 'run-rebase-1', 0, true)
+    const target = await createLegacyTarget(repo, 'run-rebase-1', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       writeFileSync(join(repo, 'other.txt'), 'source move\n')
@@ -113,7 +115,7 @@ describe('rebaseRun', () => {
   })
 
   it('reports a conflict with its files and raw git output', async () => {
-    const target = await createRepositoryTarget(repo, 'run-rebase-conflict', 0, true)
+    const target = await createLegacyTarget(repo, 'run-rebase-conflict', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'worktree\n')
       writeFileSync(join(repo, 'app.txt'), 'source\n')
@@ -147,7 +149,7 @@ describe('rebaseRun', () => {
   })
 
   it('refuses to rebase while the source repository is dirty', async () => {
-    const target = await createRepositoryTarget(repo, 'run-rebase-dirty', 0, true)
+    const target = await createLegacyTarget(repo, 'run-rebase-dirty', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       writeFileSync(join(repo, 'app.txt'), 'user edit\n')
@@ -166,7 +168,7 @@ describe('rebaseRun', () => {
 
 describe('abortRun', () => {
   it('aborts the rebase, keeps the delivery and is idempotent', async () => {
-    const target = await createRepositoryTarget(repo, 'run-abort', 0, true)
+    const target = await createLegacyTarget(repo, 'run-abort', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'worktree\n')
       writeFileSync(join(repo, 'app.txt'), 'source\n')
@@ -196,7 +198,7 @@ describe('abortRun', () => {
   })
 
   it('does not claim a rollback when there was nothing to roll back', async () => {
-    const target = await createRepositoryTarget(repo, 'run-abort-noop', 0, true)
+    const target = await createLegacyTarget(repo, 'run-abort-noop', 0, true)
     try {
       const run = completedRun([target], {
         integration: { action: 'merge', status: 'failed', attempt: 1, conflicts: [], fixAttempts: [] },
@@ -214,7 +216,7 @@ describe('abortRun', () => {
   })
 
   it('reverses a merge patch and its copied files left by an interrupted host', async () => {
-    const target = await createRepositoryTarget(repo, 'run-abort-merge', 0, true)
+    const target = await createLegacyTarget(repo, 'run-abort-merge', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       writeFileSync(join(target.path, 'new.txt'), 'delivered\n')
@@ -262,7 +264,7 @@ describe('abortRun', () => {
 
 describe('mergeRun', () => {
   it('applies the rebased delivery without creating a commit', async () => {
-    const target = await createRepositoryTarget(repo, 'run-merge', 0, true)
+    const target = await createLegacyTarget(repo, 'run-merge', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       writeFileSync(join(target.path, 'new.txt'), 'brand new\n')
@@ -289,7 +291,7 @@ describe('mergeRun', () => {
   })
 
   it('blocks on baseline drift and rolls back without writing', async () => {
-    const target = await createRepositoryTarget(repo, 'run-merge-blocked', 0, true)
+    const target = await createLegacyTarget(repo, 'run-merge-blocked', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       writeFileSync(join(target.path, 'new.txt'), 'brand new\n')
@@ -319,7 +321,7 @@ describe('mergeRun', () => {
   })
 
   it('keeps the delivery mergeable after a failed rebase', async () => {
-    const target = await createRepositoryTarget(repo, 'run-merge-after-failure', 0, true)
+    const target = await createLegacyTarget(repo, 'run-merge-after-failure', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       const result = await rebaseRepositoryTarget(target, {
@@ -346,6 +348,21 @@ describe('mergeRun', () => {
     }
   })
 
+  it('keeps the file patch after cleanup and reconstructs listed files for legacy cards', async () => {
+    const target = await createLegacyTarget(repo, 'diff-preview', 0, true)
+    writeFileSync(join(target.path, 'new file.txt'), 'added line\n')
+    const run = completedRun([target])
+    await mergeRun(run, deps())
+    expect(existsSync(target.path)).toBe(false)
+    await refreshChanges(run, deps())
+    const file = run.changes?.sets[0]?.files[0]
+    expect(file?.diffPreview?.text).toContain('+added line')
+    const query = { runId: run.id, sourcePath: repo, path: 'new file.txt' }
+    if (file) delete file.diffPreview // legacy metadata-only run
+    expect(await historicalFileDiff(run, query)).toContain('+added line')
+    await expect(historicalFileDiff(run, { ...query, path: 'unlisted.txt' })).rejects.toThrow(/unavailable/)
+  })
+
   it('rejects merges without isolation', async () => {
     const target: RepositoryTarget = { sourcePath: repo, path: repo, isolated: false }
     const run = completedRun([target], { deliveryState: undefined })
@@ -358,7 +375,7 @@ describe('mergeRun', () => {
   // that already exists. Dropping it made `prepareRepositoryApply` refuse the
   // delivery forever and degraded the change list to an empty one.
   it('keeps the delivery mergeable after cancelling a rebase conflict and retrying', async () => {
-    const target = await createRepositoryTarget(repo, 'run-rebase-retry', 0, true)
+    const target = await createLegacyTarget(repo, 'run-rebase-retry', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'worktree\n')
       writeFileSync(join(repo, 'app.txt'), 'source\n')
@@ -404,7 +421,7 @@ describe('mergeRun', () => {
     writeFileSync(join(repo, '.gitignore'), 'blocked.txt\n')
     commitRepo(repo, 'ignore blocked')
     writeFileSync(join(repo, 'blocked.txt'), 'existing\n')
-    const target = await createRepositoryTarget(repo, 'run-merge-copy-fail', 0, true)
+    const target = await createLegacyTarget(repo, 'run-merge-copy-fail', 0, true)
     try {
       writeFileSync(join(target.path, '.gitignore'), '')
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
@@ -438,7 +455,7 @@ describe('mergeRun', () => {
   // `git diff <base>` was the source commit in reverse and merging it silently
   // reverted the user's committed work.
   it('merges an empty delivery without touching the advanced source repository', async () => {
-    const target = await createRepositoryTarget(repo, 'run-empty-delivery', 0, true)
+    const target = await createLegacyTarget(repo, 'run-empty-delivery', 0, true)
     try {
       writeFileSync(join(repo, 'new.txt'), 'source commit\n')
       writeFileSync(join(repo, 'app.txt'), 'v2\n')
@@ -474,7 +491,7 @@ describe('mergeRun', () => {
     // Two commits so `HEAD^` exists: a wrong baseline would be a real commit.
     writeFileSync(join(repo, 'base.txt'), 'baseline\n')
     commitRepo(repo, 'baseline')
-    const target = await createRepositoryTarget(repo, 'run-empty-baseline', 0, true)
+    const target = await createLegacyTarget(repo, 'run-empty-baseline', 0, true)
     try {
       writeFileSync(join(repo, 'moved.txt'), 'x\n')
       commitRepo(repo, 'advance source')
@@ -492,7 +509,7 @@ describe('mergeRun', () => {
   })
 
   it('blocks a stale delivery base instead of applying a reversed patch', async () => {
-    const target = await createRepositoryTarget(repo, 'run-empty-stale', 0, true)
+    const target = await createLegacyTarget(repo, 'run-empty-stale', 0, true)
     try {
       writeFileSync(join(repo, 'new.txt'), 'source commit\n')
       commitRepo(repo, 'advance source')
@@ -525,7 +542,7 @@ describe('mergeRun', () => {
 
 describe('conflict fix', () => {
   async function conflicted(): Promise<{ target: RepositoryTarget; run: RunSnapshot }> {
-    const target = await createRepositoryTarget(repo, `run-fix-${Math.random().toString(16).slice(2, 8)}`, 0, true)
+    const target = await createLegacyTarget(repo, `run-fix-${Math.random().toString(16).slice(2, 8)}`, 0, true)
     writeFileSync(join(target.path, 'app.txt'), 'worktree\n')
     writeFileSync(join(repo, 'app.txt'), 'source\n')
     commitRepo(repo, 'source edit')
@@ -698,7 +715,7 @@ describe('conflict fix', () => {
   it('accepts a retried fix for the files a previous attempt left unresolved', async () => {
     writeFileSync(join(repo, 'lib.txt'), 'lib v1\n')
     commitRepo(repo, 'add lib')
-    const target = await createRepositoryTarget(repo, 'run-fix-partial', 0, true)
+    const target = await createLegacyTarget(repo, 'run-fix-partial', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'worktree\n')
       writeFileSync(join(target.path, 'lib.txt'), 'worktree lib\n')
@@ -746,7 +763,7 @@ describe('conflict fix', () => {
   })
 
   it('rejects a fix when there is no conflict', async () => {
-    const target = await createRepositoryTarget(repo, 'run-fix-none', 0, true)
+    const target = await createLegacyTarget(repo, 'run-fix-none', 0, true)
     try {
       const run = completedRun([target])
       await expect(startConflictFix(run, deps())).rejects.toThrow(/no conflicted or failed/)
@@ -760,7 +777,7 @@ describe('multi-repository integration', () => {
   it('continues onto the next conflicted repository after each fix', async () => {
     const repoB = join(root, 'repo-b')
     initRepo(repoB)
-    const targets = await Promise.all([repo, repoB].map((path, index) => createRepositoryTarget(path, 'run-multi-fix', index, true)))
+    const targets = await Promise.all([repo, repoB].map((path, index) => createLegacyTarget(path, 'run-multi-fix', index, true)))
     try {
       for (const target of targets) {
         writeFileSync(join(target.path, 'app.txt'), 'delivery\n')
@@ -790,8 +807,8 @@ describe('multi-repository integration', () => {
   it('rebases and merges every repository', async () => {
     const repoB = join(root, 'repo-b')
     initRepo(repoB, 'app.txt', 'b1\n')
-    const targetA = await createRepositoryTarget(repo, 'run-multi', 0, true)
-    const targetB = await createRepositoryTarget(repoB, 'run-multi', 1, true)
+    const targetA = await createLegacyTarget(repo, 'run-multi', 0, true)
+    const targetB = await createLegacyTarget(repoB, 'run-multi', 1, true)
     try {
       writeFileSync(join(targetA.path, 'app.txt'), 'a2\n')
       writeFileSync(join(targetB.path, 'app.txt'), 'b2\n')
@@ -823,7 +840,7 @@ describe('multi-repository integration', () => {
 
 describe('delivery baseline after a rebase (AC-023)', () => {
   it('applies the diff from the recorded delivery base', async () => {
-    const target = await createRepositoryTarget(repo, 'run-apply-recorded', 0, true)
+    const target = await createLegacyTarget(repo, 'run-apply-recorded', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       writeFileSync(join(repo, 'other.txt'), 'source move\n')
@@ -844,7 +861,7 @@ describe('delivery baseline after a rebase (AC-023)', () => {
   })
 
   it('still blocks an unrecorded worktree commit', async () => {
-    const target = await createRepositoryTarget(repo, 'run-apply-blocked', 0, true)
+    const target = await createLegacyTarget(repo, 'run-apply-blocked', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       git(target.path, ['add', '-A'])
@@ -866,7 +883,7 @@ describe('delivery baseline after a rebase (AC-023)', () => {
 
 describe('change capture', () => {
   it('marks a running preview and stores the list', async () => {
-    const target = await createRepositoryTarget(repo, 'run-preview', 0, true)
+    const target = await createLegacyTarget(repo, 'run-preview', 0, true)
     try {
       writeFileSync(join(target.path, 'app.txt'), 'v2\n')
       const run = makeRun({ status: 'running', currentStage: 'review', repositoryTargets: [target] })
@@ -897,5 +914,76 @@ describe('interrupted integration recovery', () => {
 
     const conflicted: RunSnapshot = { ...base, integration: { action: 'rebase', status: 'conflict', attempt: 1, conflicts: [], fixAttempts: [] } }
     expect(reconcileInterruptedIntegration(conflicted, false)).toBe(false)
+  })
+})
+
+
+describe('checkpointed delivery', () => {
+  async function ready(sourcePath: string) {
+    const target = await createRepositoryTarget(sourcePath, 'checkpoint-run', 0, true)
+    writeFileSync(join(target.path, 'app.txt'), 'delivered\n')
+    await checkpointDelivery(target, 'implement')
+    return target
+  }
+
+  function reviewed(targets: RepositoryTarget[]) {
+    const run = completedRun(targets)
+    run.stages.development!.history.push(makeExecution(1, {
+      repositoryRevisions: Object.fromEntries(targets.map(t => [t.sourcePath, t.deliveryHead!])),
+    }))
+    return run
+  }
+
+  it('rejects changed review SHAs and only advances the approved source branch', async () => {
+    const target = await ready(repo)
+    const run = reviewed([target])
+    const execution = run.stages.development!.history[0]!
+    execution.repositoryRevisions[repo] = target.baseHead!
+    await mergeRun(run, deps())
+    expect(run.integration?.status).toBe('failed')
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
+    execution.repositoryRevisions[repo] = target.deliveryHead!
+    git(repo, ['switch', '-qc', 'different-branch'])
+    await mergeRun(run, deps())
+    expect(run.integration?.status).toBe('failed')
+    git(repo, ['switch', '-q', '-'])
+    await rebaseRun(run, deps())
+    expect(run.integration?.message).toContain('重新批准')
+    await mergeRun(run, deps())
+    expect(run.deliveryState).toBe('applied')
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
+  })
+
+  it('rolls back the first fast-forward if the next repository gains user edits', async () => {
+    const repoB = join(root, 'repo-b')
+    initRepo(repoB)
+    const [a, b] = await Promise.all([ready(repo), ready(repoB)])
+    const run = reviewed([a, b])
+    await mergeRun(run, deps({ persist: () => {
+      if (run.integration?.resumePoints?.[0]?.patchState === 'applied') writeFileSync(join(repoB, 'app.txt'), 'user edit\n')
+    } }))
+    expect(run.integration?.rollback).toMatchObject({ attempted: true, complete: true })
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(a.baseHead)
+    expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v1\n')
+    expect(readFileSync(join(repoB, 'app.txt'), 'utf8')).toBe('user edit\n')
+  })
+
+  it('recovers a fast-forward between write and acknowledgement, preserving user edits', async () => {
+    const target = await ready(repo)
+    const run = reviewed([target])
+    let persisted: RunSnapshot | undefined
+    await mergeRun(run, deps({ persist: () => {
+      if (run.integration?.resumePoints?.[0]?.patchState === 'started') persisted = runSnapshotSchema.parse(structuredClone(run))
+    } }))
+    const resumed = persisted!
+    expect(reconcileInterruptedIntegration(resumed, false)).toBe(true)
+    writeFileSync(join(repo, 'app.txt'), 'user edit\n')
+    await abortRun(resumed, deps())
+    expect(resumed.integration?.rollback?.complete).toBe(false)
+    expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('user edit\n')
+    git(repo, ['restore', 'app.txt'])
+    await abortRun(resumed, deps())
+    expect(resumed.integration?.rollback?.complete).toBe(true)
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
   })
 })

@@ -14,6 +14,7 @@ export declare function apply(ctx: Context): void
 /** Conversation card rendered for `plugin:helios/run` records. */
 export declare function HeliosRunCard(props: ChatNodeViewProps & {
   execute: (sessionId: string, command: string) => Promise<void>
+  loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
   t: Translate
 }): ReactElement | null
 
@@ -21,6 +22,7 @@ export declare function HeliosRunCard(props: ChatNodeViewProps & {
 export declare function HeliosRunCardContent(props: {
   run: unknown
   execute: (sessionId: string, command: string) => Promise<void>
+  loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
   t: Translate
 }): ReactElement | null
 

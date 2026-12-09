@@ -1,3 +1,4 @@
+import { registerSidebarDiff, SidebarDiff } from './sidebar-diff.js'
 import { createElement, useEffect } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -25,6 +26,7 @@ export { HeliosSettings } from './settings.js'
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
   inspectRun(agentId: SessionId, runId: string): Promise<RemoteResult<RunSnapshot>>
+  fileDiff(agentId: SessionId, query: { runId: string; sourcePath: string; path: string }): Promise<RemoteResult<string>>
   attentionCount(agentId: SessionId): Promise<RemoteResult<number>>
 }
 
@@ -102,8 +104,13 @@ export function apply(ctx: Context): void {
     }, [sessionId, open, selectView])
     return createElement(RunCenterHeader, { sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t, onOpen: () => selectView('helios-runs') })
   }
+  const loadFileDiff = async (sessionId: string, runId: string, sourcePath: string, path: string) => {
+    if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+    return unwrap(await heliosRemote.fileDiff(sessionId as SessionId, { runId, sourcePath, path }))
+  }
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
+    loadFileDiff,
     query: async (sessionId, query) => {
       if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
       const remote = heliosRemote
@@ -124,17 +131,18 @@ export function apply(ctx: Context): void {
     },
     openSession,
   }
+  const openDiff = registerSidebarDiff(ctx, runCenterDriver.inspect, loadFileDiff)
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
     key: 'helios-run',
     locale: HELIOS_LOCALE,
-  }, props => createElement(HeliosRunCard, { ...props, execute })))
+  }, props => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...props, execute, loadFileDiff }))))
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'helios-runs',
     locale: HELIOS_LOCALE,
     label: () => t('nav.runCenter'),
-  }, props => createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t })))
+  }, props => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t }))))
   ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
     name: 'conversation.session.header.utilities',
     id: 'helios-run-center',

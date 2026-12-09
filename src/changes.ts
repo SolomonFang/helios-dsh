@@ -1,8 +1,10 @@
-import { lstat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isUtf8 } from 'node:buffer'
+import { lstat, realpath } from 'node:fs/promises'
+import { dirname, join, win32 } from 'node:path'
+import { MAX_FILE_DIFF_BYTES } from './domain.js'
 import type { ChangeFile, ChangeList, ChangeType, RepositoryChangeSet, RepositoryTarget } from './domain.js'
 import { runGit } from './git.js'
-import { isHeliosInternalFile, openRegularFile, readPrefix } from './revision.js'
+import { isHeliosInternalFile, isSensitivePath, openRegularFile, readPrefix } from './revision.js'
 
 /** Upper bound for a single repository listing; keeps session records and SQLite rows small. */
 export const MAX_FILES_PER_REPOSITORY = 200
@@ -104,7 +106,8 @@ export function parseNumstatZ(stdout: string): NumstatEntry[] {
       index += 1
       continue
     }
-    const [additions, deletions, path] = fields as [string, string, string]
+    const [additions, deletions] = fields
+    const path = fields.slice(2).join('\t')
     const added = numeric(additions)
     const removed = numeric(deletions)
     const binary = additions === '-' || deletions === '-'
@@ -206,11 +209,87 @@ export function buildChangeFiles(
   return { files: displayable.slice(0, perRepository), fileCount: displayable.length, additions, deletions, binaryFiles, truncated, warnings }
 }
 
+export const MAX_RUN_DIFF_BYTES = 128 * 1024
+const safeBaseline = /^(HEAD|[0-9a-f]{4,64})$/i
+const safeDiff = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short']
+type DiffPreview = NonNullable<ChangeFile['diffPreview']>
+
+function safeRelativePath(path: string): boolean {
+  return !win32.isAbsolute(path) && !path.includes('\\') && !path.includes('\0') &&
+    path.split('/').every(part => !!part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')
+}
+
+function boundedPreview(text: string, limit: number): DiffPreview {
+  const bytes = Buffer.from(text)
+  if (bytes.length <= limit) return { text }
+  // Streaming decode omits an incomplete UTF-8 character at the boundary.
+  return { text: new TextDecoder().decode(bytes.subarray(0, limit), { stream: true }), truncated: true, reason: 'limit' }
+}
+
+/** Capture exactly one file. Treat saved paths and Git pathspec metacharacters as data. */
+export async function captureFileDiffPreview(cwd: string, base: string, file: ChangeFile, untracked: boolean, head?: string): Promise<DiffPreview> {
+  const paths = file.fromPath === undefined ? [file.path] : [file.fromPath, file.path]
+  if (paths.some(path => !safeRelativePath(path) || isHeliosInternalFile(cwd, path))) return { reason: 'unavailable' }
+  if (paths.some(isSensitivePath)) return { reason: 'sensitive' }
+  if (file.binary) return { reason: 'binary' }
+  if (!safeBaseline.test(base) || (head !== undefined && (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) || untracked))) return { reason: 'unavailable' }
+  try {
+    const root = await realpath(cwd)
+    for (const path of head ? [] : paths) {
+      const full = join(root, path)
+      const info = await lstat(full).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      if (info && (!info.isFile() || await realpath(full) !== full)) return { reason: 'unavailable' }
+    }
+    if (untracked) {
+      if (file.changeType !== 'added' || file.fromPath) return { reason: 'unavailable' }
+      const { stdout } = await git(root, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', file.path])
+      if (stdout !== `${file.path}\0`) return { reason: 'unavailable' }
+      const path = join(root, file.path)
+      if (await realpath(dirname(path)) !== dirname(path)) return { reason: 'unavailable' }
+      const opened = await openRegularFile(path)
+      if (!opened) return { reason: 'unavailable' }
+      try {
+        if (opened.size > MAX_UNTRACKED_BYTES) return { reason: 'limit' }
+        const content = await readPrefix(opened.handle, MAX_UNTRACKED_BYTES + 1)
+        const current = await lstat(path)
+        const held = await opened.handle.stat()
+        if (current.ino !== held.ino || current.dev !== held.dev || await realpath(path) !== path) return { reason: 'unavailable' }
+        if (content.length > MAX_UNTRACKED_BYTES) return { reason: 'limit' }
+        if (content.includes(0) || !isUtf8(content)) return { reason: 'binary' }
+        const lines = content.toString('utf8').split('\n')
+        const newline = lines.at(-1) === ''
+        if (newline) lines.pop()
+        const header = `--- /dev/null\n+++ b/${file.path}\n`
+        const hunk = lines.length ? `@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n` : ''
+        return boundedPreview(header + hunk + (newline ? '' : '\\ No newline at end of file\n'), MAX_FILE_DIFF_BYTES)
+      } finally {
+        await opened.handle.close()
+      }
+    }
+    const { stdout } = await git(root, ['--literal-pathspecs', ...safeDiff, '--raw', '-z', '--patch', '-M', base, ...(head ? [head] : []), '--', ...paths], 4 * MAX_FILE_DIFF_BYTES)
+    // A literal pathspec can still select a directory. Validate the modes and
+    // exact paths from the SAME diff before returning any of its patch bytes.
+    const split = stdout.indexOf('\0\0')
+    if (split < 0) return { reason: 'unavailable' }
+    const [record, ...actual] = stdout.slice(0, split).split('\0')
+    if (!/^:(?:000000|100644|100755) (?:000000|100644|100755) /.test(record ?? '') ||
+        actual.length !== paths.length || paths.some((path, i) => path !== actual[i])) return { reason: 'unavailable' }
+    const patch = stdout.slice(split + 2)
+    if (patch.includes('\0') || /^Binary files .* differ$/m.test(patch)) return { reason: 'binary' }
+    return boundedPreview(patch, MAX_FILE_DIFF_BYTES)
+  } catch (error) {
+    return { reason: (error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'limit' : 'unavailable' }
+  }
+}
+
 async function countUntrackedLines(fullPath: string): Promise<{ additions?: number; binary?: boolean }> {
   const info = await lstat(fullPath)
-  if (info.isSymbolicLink()) return { binary: true }
+  if (info.isSymbolicLink()) return {}
   if (!info.isFile()) return { binary: true }
-  if (info.size > MAX_UNTRACKED_BYTES) return { binary: true }
+  if (info.size > MAX_UNTRACKED_BYTES) return {}
   const file = await openRegularFile(fullPath)
   if (!file) return { binary: true }
   try {
@@ -258,7 +337,24 @@ async function baselineIsUsable(cwd: string, base: string): Promise<boolean> {
  * mutates a repository, so it is safe to run for the read-only card.
  */
 export async function collectRepositoryChanges(target: RepositoryTarget, _options: CollectChangesOptions = {}): Promise<RepositoryChangeSet> {
-  const cwd = target.isolated ? target.path : target.sourcePath
+  const untracked = new Set<string>()
+  const result = await listRepositoryChanges(target, untracked)
+  await attachPreviews(result, untracked, MAX_RUN_DIFF_BYTES)
+  return result
+}
+
+async function attachPreviews(set: RepositoryChangeSet, untracked: Set<string>, budget: number): Promise<number> {
+  for (const file of set.files) {
+    const preview: DiffPreview = budget > 0 ? await captureFileDiffPreview(set.head ? set.sourcePath : set.path, set.base, file, untracked.has(file.path), set.head) : { reason: 'limit' }
+    file.diffPreview = preview.text && Buffer.byteLength(preview.text) > budget ? boundedPreview(preview.text, budget) : preview
+    budget -= Buffer.byteLength(file.diffPreview.text ?? '')
+  }
+  return budget
+}
+
+async function listRepositoryChanges(target: RepositoryTarget, untrackedSet: Set<string>): Promise<RepositoryChangeSet> {
+  const head = target.checkpointed ? target.deliveryHead : undefined
+  const cwd = target.isolated && !head ? target.path : target.sourcePath
   let base = target.isolated ? (target.deliveryBase ?? target.baseHead) : 'HEAD'
   const baseWarnings: string[] = []
   if (target.isolated && !target.deliveryBase && target.deliveryHead && target.deliveryHead !== target.baseHead) {
@@ -266,7 +362,7 @@ export async function collectRepositoryChanges(target: RepositoryTarget, _option
     // the run baseline would show someone else's history as this delivery.
     baseWarnings.push('The worktree HEAD moved without a recorded delivery baseline; only uncommitted changes are listed.')
     base = 'HEAD'
-  } else if (target.isolated && base && !(await baselineIsUsable(cwd, base))) {
+  } else if (!head && target.isolated && base && (!safeBaseline.test(base) || !(await baselineIsUsable(cwd, base)))) {
     // A baseline that is not an ancestor of the worktree HEAD (stale record after
     // an interrupted rebase) would list the source commits as reversed changes.
     baseWarnings.push(`The recorded baseline ${base.slice(0, 12)} is not an ancestor of the worktree HEAD; only uncommitted changes are listed.`)
@@ -275,10 +371,13 @@ export async function collectRepositoryChanges(target: RepositoryTarget, _option
   const baseValue = base ?? 'HEAD'
   try {
     if (target.isolated && !base) throw new Error('The isolated worktree has no recorded delivery baseline.')
+    if (head && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw new Error('Invalid delivery SHA.')
+    if (!safeBaseline.test(baseValue)) throw new Error('Invalid delivery baseline.')
+    const range = head ? [baseValue, head] : [baseValue]
     const [{ stdout: nameStatusOut }, { stdout: numstatOut }, { stdout: untrackedOut }] = await Promise.all([
-      git(cwd, ['diff', '--name-status', '-z', '-M', baseValue, '--']),
-      git(cwd, ['diff', '--numstat', '-z', '-M', baseValue, '--']),
-      git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
+      git(cwd, [...safeDiff, '--name-status', '-z', '-M', ...range, '--']),
+      git(cwd, [...safeDiff, '--numstat', '-z', '-M', ...range, '--']),
+      head ? { stdout: '' } : git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
     ])
     const nameStatus = parseNameStatusZ(nameStatusOut).filter(entry =>
       !isHeliosInternalFile(cwd, entry.path) && (!entry.fromPath || !isHeliosInternalFile(cwd, entry.fromPath)),
@@ -287,13 +386,25 @@ export async function collectRepositoryChanges(target: RepositoryTarget, _option
     const untrackedPaths = untrackedOut.split('\0')
       .filter(path => path && !isHeliosInternalFile(cwd, path))
       .slice(0, MAX_UNTRACKED_FILES)
-    const untracked = await mapLimit(untrackedPaths, 8, async path => ({ path, ...(await countUntrackedLines(join(cwd, path))) }))
+    const root = await realpath(cwd)
+    const untracked = await mapLimit(untrackedPaths, 8, async path => {
+      untrackedSet.add(path)
+      if (!safeRelativePath(path) || isSensitivePath(path)) return { path }
+      try {
+        const full = join(root, path)
+        if (await realpath(dirname(full)) !== dirname(full)) return { path }
+        return { path, ...(await countUntrackedLines(full)) }
+      } catch {
+        return { path }
+      }
+    })
     const built = buildChangeFiles(nameStatus, numstat, untracked)
     const warnings = [...baseWarnings, ...built.warnings]
     if (untrackedPaths.length >= MAX_UNTRACKED_FILES) warnings.push(`Untracked file discovery stopped at ${MAX_UNTRACKED_FILES} files.`)
     return {
       sourcePath: target.sourcePath,
-      path: cwd,
+      path: target.isolated ? target.path : cwd,
+      ...(head ? { head } : {}),
       isolated: target.isolated,
       base: baseValue,
       files: built.files,
@@ -307,7 +418,8 @@ export async function collectRepositoryChanges(target: RepositoryTarget, _option
   } catch (error) {
     return {
       sourcePath: target.sourcePath,
-      path: cwd,
+      path: target.isolated ? target.path : cwd,
+      ...(head ? { head } : {}),
       isolated: target.isolated,
       base: baseValue,
       files: [],
@@ -324,28 +436,27 @@ export async function collectRepositoryChanges(target: RepositoryTarget, _option
 
 /** Collect the change list of every repository target of a run. */
 export async function collectRunChanges(targets: RepositoryTarget[], options: CollectChangesOptions = {}): Promise<ChangeList> {
-  const allCollected = await mapLimit(targets, 4, target => collectRepositoryChanges(target, options))
-  const collected = allCollected.slice(0, 20)
+  const selected = targets.slice(0, 20)
+  const listings = await mapLimit(selected, 4, async target => {
+    const untracked = new Set<string>()
+    return { set: await listRepositoryChanges(target, untracked), untracked }
+  })
   let remaining = MAX_FILES_TOTAL
-  let truncated = allCollected.length > collected.length
+  let truncated = targets.length > selected.length
+  let budget = MAX_RUN_DIFF_BYTES
   const sets: RepositoryChangeSet[] = []
-  for (const set of collected) {
-    if (remaining <= 0) {
-      truncated = true
-      sets.push({ ...set, files: [], truncated: true })
-      continue
-    }
+  for (const { set, untracked } of listings) {
     if (set.files.length > remaining) {
       truncated = true
-      sets.push({ ...set, files: set.files.slice(0, remaining), truncated: true })
-      remaining = 0
-      continue
+      set.truncated = true
+      set.files = set.files.slice(0, remaining)
     }
     remaining -= set.files.length
+    budget = await attachPreviews(set, untracked, budget)
     sets.push(set)
   }
   const warnings: string[] = []
-  if (allCollected.length > collected.length) warnings.push(`Only the first ${collected.length} of ${allCollected.length} repositories are listed.`)
+  if (targets.length > selected.length) warnings.push(`Only the first ${selected.length} of ${targets.length} repositories are listed.`)
   if (truncated) warnings.push(`The change list was truncated at ${MAX_FILES_TOTAL} files.`)
   for (const set of sets) {
     if (set.error) warnings.push(`${set.sourcePath}: ${set.error}`)

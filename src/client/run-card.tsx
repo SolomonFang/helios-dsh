@@ -309,6 +309,7 @@ const RepositoryTargets = memo(function RepositoryTargets({ run, t }: { run: Run
               <strong>{target.sourcePath}</strong>
               <span>{target.isolated ? t('card.repository.isolated') : t('card.repository.original')}</span>
             </div>
+            {target.checkpointed && target.deliveryBranch && target.deliveryHead ? <div className="helios-path">{t('card.repository.branchCommit', { branch: target.deliveryBranch, commit: target.deliveryHead.slice(0, 12) })}</div> : null}
             {target.isolated ? <div className="helios-path">{t('card.repository.executionDir', { path: target.path })}</div> : null}
             {target.baseRevision ? <div className="helios-repository-meta">{t('card.repository.baseRevision', { revision: target.baseRevision.slice(0, 12) })}</div> : null}
             {target.warning ? <div className="helios-repository-warning">{target.warning}</div> : null}
@@ -742,11 +743,13 @@ export interface RunCommandExecutor {
 
 export interface RunCardProps extends ChatNodeViewProps<'helios-run'> {
   execute: RunCommandExecutor
+  loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
 }
 
 export interface HeliosRunCardContentProps {
   run: RunSnapshot
   execute: RunCommandExecutor
+  loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   t: HeliosTranslate
 }
 
@@ -755,11 +758,15 @@ export interface HeliosRunCardContentProps {
  * `node.data`; the dialog in the run center reuses {@link HeliosRunCardContent}
  * with an explicitly fetched snapshot instead of fabricating node props.
  */
-export function HeliosRunCard({ node, execute, t }: RunCardProps & { t: HeliosTranslate }) {
-  return createElement(HeliosRunCardContent, { run: node.data, execute, t })
+export function HeliosRunCard({ node, execute, loadFileDiff, t }: RunCardProps & { t: HeliosTranslate }) {
+  return createElement(HeliosRunCardContent, { run: node.data, execute, loadFileDiff, t })
 }
 
-export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentProps) {
+export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRunCardContentProps) {
+  const getHistoricalDiff = useCallback((sourcePath: string, path: string) => {
+    if (!loadFileDiff) throw new Error(t('center.error.remoteUnavailable'))
+    return loadFileDiff(run.sessionId, run.id, sourcePath, path)
+  }, [loadFileDiff, run.sessionId, run.id, t])
   const [feedback, setFeedback] = useState('')
   const [taskExpanded, setTaskExpanded] = useState(false)
   const [summaryExpanded, setSummaryExpanded] = useState(false)
@@ -910,7 +917,7 @@ export function HeliosRunCardContent({ run, execute, t }: HeliosRunCardContentPr
       <PreflightSection run={run} t={t} />
       <RepositoryTargets run={run} t={t} />
 
-      <DeliveryIntegration run={run} busy={busy} onSend={command => void send(command)} t={t} />
+      <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={busy} onSend={command => void send(command)} t={t} />
 
       <div className="helios-meta">
         <span className="helios-meta-item" style={{ color: theme.secondary }}>

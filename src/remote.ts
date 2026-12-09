@@ -35,6 +35,7 @@ const runCenterItem = () => z.object({
 const runItems = () => z.array(runCenterItem())
 const run = () => runSnapshotSchema
 const count = () => z.number()
+const fileDiffQuery = () => z.object({ runId: z.string().uuid(), sourcePath: z.string().max(4096), path: z.string().max(1000) })
 
 export const TYPERT_REMOTE = createTypertRemoteInfo({
   package: 'helios-dsh',
@@ -83,6 +84,24 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#RunSnapshot', create: run },
+    },
+    'helios/fileDiff': {
+      service: 'helios',
+      invocation: { kind: 'direct' },
+      scope: { context: 'agent', wire: 'agentId' },
+      parameters: [
+        {
+          name: 'agent', wire: 'agentId', source: 'lookup', lookup: 'agent',
+          codec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+          strictCodec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+        },
+        {
+          name: 'query', source: 'json',
+          codec: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffQuery', create: fileDiffQuery },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffQuery', create: fileDiffQuery },
+        },
+      ],
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffText', create: () => z.string() },
     },
     'helios/attentionCount': {
       service: 'helios',

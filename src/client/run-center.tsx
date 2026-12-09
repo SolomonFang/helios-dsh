@@ -1,3 +1,4 @@
+import { AfterSidebarOpen } from './sidebar-diff.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { DragEvent } from 'react'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
@@ -24,6 +25,7 @@ export interface RunCenterDriver {
   query: (sessionId: string, query: RunCenterQuery) => Promise<{ runs: CenterItem[]; attentionCount: number }>
   attentionCount: (sessionId: string) => Promise<number>
   inspect: (sessionId: string, runId: string) => Promise<RunSnapshot>
+  loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
   openSession?: (sessionId: string) => void
 }
 
@@ -656,7 +658,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
           <div ref={detailRef} className="helios-run-center-detail" role="dialog" aria-modal="true" aria-label={t('center.detail.label')} tabIndex={-1} onClick={event => event.stopPropagation()}>
             <button type="button" className="helios-run-center-detail-close" aria-label={t('center.detail.close')} onClick={closeDetail}><Icon name="x" size={16} /></button>
             {detailError ? <div role="alert" className="helios-notice" style={{ clear: 'both', margin: '12px 16px 0', color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
-            <HeliosRunCardContent run={detail} execute={detailExecute} t={t} />
+            <AfterSidebarOpen.Provider value={closeDetail}><HeliosRunCardContent run={detail} execute={detailExecute} loadFileDiff={driver.loadFileDiff} t={t} /></AfterSidebarOpen.Provider>
           </div>
         </div>
       ) : null}
