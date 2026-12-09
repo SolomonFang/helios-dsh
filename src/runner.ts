@@ -1211,7 +1211,7 @@ export class HeliosService extends TypertRemoteService {
       }
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
-      const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions)
+      const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions, this.language())
       validateEvidence(run, stageId, profile.preset, aggregated.output)
       if (await returnToDevelopment()) return false
       if (isDevelopment(stageId, profile.preset) && aggregated.output.outcome === 'completed') {

@@ -36,6 +36,7 @@
 
 - **Host language**: `language` (`auto`/`zh`/`en`) selects the language of Host-generated agent prompts, preflight warnings and the `/helios summary` output. `auto` follows the stored DSH locale preference and falls back to Chinese; English built-in agent instructions are included. Stage artifacts follow the language of the original task.
 - **Runtime cost**: resolved YAML config is cached by file signature and invalidated on change; every run save parses the snapshot once and reuses the serialized JSON; card replay records are written at most once per second except for terminal and human-action states; the run center now issues one list and one count per poll instead of two lists and three counts.
+- **Typert contract**: the Host `typert-loader` validator now checks the shipped `TYPERT` manifest and its four Remote descriptors in CI, so a DSH descriptor change fails a test instead of silently breaking the run center. Aggregated multi-repository artifacts also follow the Host language.
 - **Helios delivery chain mode**: a new `helios` Agent preset appears in the task mode picker. Its main agent is read-only, dispatches delivery tasks through `helios_start`, and reports progress instead of implementing directly.
 - **Auto-dispatch is off by default**: enabling it in Settings restores automatic recognition for sessions that do not select the Helios mode.
 - Settings copy and README document that explicit stage settings take precedence over delivery modes.
@@ -44,7 +45,7 @@
 
 ### Tests
 
-- 271 tests across 36 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 273 tests across 37 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

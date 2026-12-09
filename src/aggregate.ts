@@ -1,4 +1,5 @@
 import type { RepositoryExecution, StageOutput } from './domain.js'
+import type { HeliosLanguage } from './language.js'
 
 /** Clip a string to `max` characters, keeping a truncation marker. */
 export function clipText(value: string, max = 24000): string {
@@ -23,7 +24,7 @@ export interface AggregatedStageOutput {
  * then `met`; `not_applicable` never blocks completion. Evidence from every
  * repository is merged and tagged with its source.
  */
-export function aggregateRepositoryOutputs(executions: RepositoryExecution[]): AggregatedStageOutput {
+export function aggregateRepositoryOutputs(executions: RepositoryExecution[], language: HeliosLanguage = 'zh'): AggregatedStageOutput {
   const outputs = executions.flatMap(item => item.output ? [item.output] : [])
   const outcomes = new Set(outputs.map(output => output.outcome))
   const overridingOutcome = ['needs_clarification', 'failed', 'changes_requested'].find(value => outcomes.has(value))
@@ -53,8 +54,9 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[]): A
       previous.evidence = previous.evidence.slice(0, 20)
     }
   }
-  const fullSummary = executions.map(item => `【${item.sourcePath}】${item.output?.summary ?? '无摘要'}`).join('\n')
-  const fullArtifact = executions.map(item => `## 仓库：${item.sourcePath}\n\n${item.output?.artifact ?? '无产物'}`).join('\n\n---\n\n')
+  const zh = language === 'zh'
+  const fullSummary = executions.map(item => `${zh ? '【' : '['}${item.sourcePath}${zh ? '】' : ']'} ${item.output?.summary ?? (zh ? '无摘要' : 'no summary')}`).join('\n')
+  const fullArtifact = executions.map(item => `${zh ? '## 仓库：' : '## Repository: '}${item.sourcePath}\n\n${item.output?.artifact ?? (zh ? '无产物' : 'no artifact')}`).join('\n\n---\n\n')
   const allFindings = executions.flatMap(item => item.output?.findings.map(finding => ({ ...finding, repository: item.sourcePath })) ?? [])
   const allChecks = executions.flatMap(item => item.output?.checks.map(check => ({ ...check, repository: item.sourcePath })) ?? [])
   const repositoryPaths = [...new Set(outputs.flatMap(output => output.repositoryPaths))]
