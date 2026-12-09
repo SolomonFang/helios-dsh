@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { themedControlStyles } from '../src/client/theme.js'
+import { baseStyles } from '../src/client/styles/base.js'
+import { deliveryStyles } from '../src/client/styles/delivery.js'
+import { runCardStyles } from '../src/client/styles/run-card.js'
+import { runCenterDetailStyles } from '../src/client/styles/run-center-detail.js'
+import { runCenterListStyles } from '../src/client/styles/run-center-list.js'
+import { settingsStyles } from '../src/client/styles/settings.js'
 
 describe('themed control styles', () => {
+  it('keeps each surface style in its own module', () => {
+    expect(baseStyles).toContain('.helios-themed {')
+    expect(settingsStyles).toContain('.helios-settings-hero {')
+    expect(runCardStyles).toContain('.helios-run-card {')
+    expect(runCenterListStyles).toContain('.helios-run-center-header {')
+    expect(runCenterDetailStyles.length).toBeGreaterThan(10_000)
+    expect(deliveryStyles).toContain('.helios-changes {')
+    expect(deliveryStyles).toContain('.helios-integration-notice {')
+  })
+
   it('clips decorative run-card overflow without creating a scroll container', () => {
     expect(themedControlStyles).toMatch(/\.helios-run-card\s*\{[^}]*overflow: clip;/)
   })
