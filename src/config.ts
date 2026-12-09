@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { load } from 'js-yaml'
@@ -185,6 +185,39 @@ function initialConfig(language: HeliosLanguage): ResolvedConfig {
   return { repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'] }
 }
 
+const resolvedCache = new Map<string, ResolvedConfig>()
+const resolvedCacheLimit = 8
+
+function fileSignature(path: string): string {
+  try {
+    const stat = statSync(path)
+    return `${path}:${stat.mtimeMs}:${stat.size}`
+  } catch {
+    return `${path}:missing`
+  }
+}
+
+/** Parse the YAML layers only when one of them changed on disk. */
+function cachedConfig(paths: string[], language: HeliosLanguage): ResolvedConfig | undefined {
+  const key = `${language}\0${paths.map(fileSignature).join('\0')}`
+  const cached = resolvedCache.get(key)
+  if (!cached) return undefined
+  // Refresh LRU order so frequently used configurations survive eviction.
+  resolvedCache.delete(key)
+  resolvedCache.set(key, cached)
+  return structuredClone(cached)
+}
+
+function rememberConfig(paths: string[], language: HeliosLanguage, config: ResolvedConfig): void {
+  const key = `${language}\0${paths.map(fileSignature).join('\0')}`
+  resolvedCache.set(key, structuredClone(config))
+  while (resolvedCache.size > resolvedCacheLimit) {
+    const oldest = resolvedCache.keys().next().value
+    if (oldest === undefined) break
+    resolvedCache.delete(oldest)
+  }
+}
+
 export function loadResolvedConfig(cwd: string, explicitPath?: string, language: HeliosLanguage = 'zh'): ResolvedConfig {
   const paths = explicitPath
     ? [isAbsolute(explicitPath) ? explicitPath : resolve(cwd, explicitPath)]
@@ -192,6 +225,8 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
         join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.yml'),
         join(cwd, '.helios.yml'),
       ]
+  const cached = cachedConfig(paths, language)
+  if (cached) return cached
   let config = initialConfig(language)
   for (const path of paths) {
     if (!existsSync(path)) continue
@@ -201,6 +236,7 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
       throw new Error(`Invalid Helios config ${path}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  rememberConfig(paths, language, config)
   return config
 }
 

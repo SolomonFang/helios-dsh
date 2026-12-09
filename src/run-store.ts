@@ -179,6 +179,7 @@ export class RunStore {
   private readonly sessions = new Map<string, Map<string, RunSnapshot>>()
   private readonly ownerId = `${process.pid}-${randomUUID().slice(0, 8)}`
   private readonly warnedBadRows = new Set<string>()
+  private readonly lastRecord = new Map<string, { at: number; status: string; stage: string }>()
   private database: DatabaseSync | undefined
   private recovered = false
   private disposed = false
@@ -267,6 +268,7 @@ export class RunStore {
     this.heartbeat = undefined
     this.database?.close()
     this.database = undefined
+    this.lastRecord.clear()
     retiredOwners.add(this.ownerId)
     while (retiredOwners.size > maxRetiredOwners) {
       const oldest = retiredOwners.values().next().value
@@ -370,7 +372,7 @@ export class RunStore {
     this.recovered = true
   }
 
-  private upsert(run: RunSnapshot, owner: string | null, profile: string | null = this.profile): void {
+  private upsert(run: RunSnapshot, owner: string | null, profile: string | null = this.profile, serialized = JSON.stringify(run)): void {
     const database = this.ensureOpen()
     const currentOutput = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
     database.exec('BEGIN IMMEDIATE')
@@ -409,7 +411,7 @@ export class RunStore {
         run.deliveryState ?? null,
         run.createdAt,
         run.updatedAt,
-        JSON.stringify(run),
+        serialized,
         run.error ?? null,
         currentOutput?.summary ?? null,
         attentionKindOf(run) ?? null,
@@ -605,11 +607,23 @@ export class RunStore {
     // continue driving Git after the plugin was unloaded.
     if (this.disposed) return
     run.updatedAt = new Date().toISOString()
-    const snapshot = runSnapshotSchema.parse(JSON.parse(JSON.stringify(run)))
-    this.upsert(snapshot, this.ownerId)
+    // The run is a plain JSON snapshot; parsing it directly avoids a second
+    // deep clone, and the serialized form is reused by the SQLite upsert.
+    const snapshot = runSnapshotSchema.parse(run)
+    this.upsert(snapshot, this.ownerId, this.profile, JSON.stringify(snapshot))
     this.sessions.get(String(agent.session.id))?.set(run.id, run)
     this.touch(String(agent.session.id))
     if (checkpoint === 'journal') return
+    // SQLite is the source of truth; the session record only feeds card replay.
+    // Intermediate progress saves are limited to one per second, while terminal
+    // and human-action states always publish immediately.
+    const previous = this.lastRecord.get(run.id)
+    const significant = !previous
+      || previous.status !== run.status
+      || previous.stage !== run.currentStage
+      || ['waiting_approval', 'paused', 'completed', 'failed', 'cancelled'].includes(run.status)
+      || Date.now() - previous.at >= 1000
+    if (!significant) return
     if (!appendRecord) {
       // Without the Host's own dsh-session copy the record cannot be written
       // (the bundled copy fails on the Session's private brand). SQLite still
@@ -630,5 +644,6 @@ export class RunStore {
         console.warn('helios: could not append the session run record:', error)
       }
     }
+    this.lastRecord.set(run.id, { at: Date.now(), status: run.status, stage: run.currentStage })
   }
 }

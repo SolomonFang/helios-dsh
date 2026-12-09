@@ -111,13 +111,12 @@ export function apply(ctx: Context): void {
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
     loadFileDiff,
-    query: async (sessionId, query) => {
+    query: async (sessionId, query, includeCount = true) => {
       if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
       const remote = heliosRemote
-      const [runs, attentionCount] = await Promise.all([
-        remote.listAllRunItems(sessionId as SessionId, query),
-        remote.attentionCount(sessionId as SessionId),
-      ])
+      const runs = await remote.listAllRunItems(sessionId as SessionId, query)
+      if (!includeCount) return { runs: unwrap(runs) }
+      const attentionCount = await remote.attentionCount(sessionId as SessionId)
       return { runs: unwrap(runs), attentionCount: unwrap(attentionCount) }
     },
     attentionCount: async (sessionId) => {

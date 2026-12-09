@@ -22,7 +22,7 @@ export interface RunCenterQuery {
 
 export interface RunCenterDriver {
   execute: (sessionId: string, command: string) => Promise<string>
-  query: (sessionId: string, query: RunCenterQuery) => Promise<{ runs: CenterItem[]; attentionCount: number }>
+  query: (sessionId: string, query: RunCenterQuery, includeCount?: boolean) => Promise<{ runs: CenterItem[]; attentionCount?: number }>
   attentionCount: (sessionId: string) => Promise<number>
   inspect: (sessionId: string, runId: string) => Promise<RunSnapshot>
   loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
@@ -196,12 +196,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   }, [attention, mode, repository, sessionId, status, workspace])
 
   const loadCatalog = useCallback(async (current: number) => {
-    const payload = await driver.query(sessionId, {})
+    const payload = await driver.query(sessionId, {}, false)
     if (current !== generation.current) return undefined
     setCatalog(payload.runs)
-    store.setCount(payload.attentionCount)
-    return payload.runs
-  }, [driver, sessionId, store])
+    return payload
+  }, [driver, sessionId])
 
   const refresh = useCallback(async (): Promise<boolean | undefined> => {
     const current = ++generation.current
@@ -213,20 +212,24 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (status) query.status = status
     const openId = detailId
     const openSeq = inspectSeq.current
+    const hasFilters = Boolean(attention || workspace || repository || mode || status)
     const [catalogResult, listResult, detailResult] = await Promise.allSettled([
       loadCatalog(current),
-      driver.query(sessionId, query),
+      hasFilters ? driver.query(sessionId, query, false) : Promise.resolve(undefined),
       openId ? driver.inspect(sessionId, openId) : Promise.resolve(undefined),
     ])
     if (current !== generation.current) return undefined
     setLoading(false)
-    if (listResult.status === 'fulfilled') {
-      setRuns(listResult.value.runs)
+    const listPayload = hasFilters
+      ? (listResult.status === 'fulfilled' ? listResult.value : undefined)
+      : (catalogResult.status === 'fulfilled' ? catalogResult.value : undefined)
+    if (listPayload) {
+      setRuns(listPayload.runs)
       setError(catalogResult.status === 'rejected' ? describeError(t, catalogResult.reason) : '')
     } else {
-      setError(describeError(t, listResult.reason))
+      setError(describeError(t, listResult.status === 'rejected' ? listResult.reason : catalogResult.status === 'rejected' ? catalogResult.reason : new Error('run center refresh failed')))
     }
-    const catalogRuns = catalogResult.status === 'fulfilled' ? catalogResult.value : undefined
+    const catalogRuns = catalogResult.status === 'fulfilled' ? catalogResult.value?.runs : undefined
     const detailStillCurrent = openSeq === inspectSeq.current && detailIdRef.current === openId
     if (detailResult.status === 'fulfilled') {
       if (detailResult.value && detailStillCurrent) {

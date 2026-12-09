@@ -33,6 +33,14 @@ describe('loadResolvedConfig', () => {
     expect(config.repositoryRoots).toEqual([])
   })
 
+  it('invalidates the parsed-config cache when a file changes', () => {
+    const path = join(project, '.helios.yml')
+    writeFileSync(path, 'agents:\n  requirements:\n    instructions: first\n')
+    expect(loadResolvedConfig(project).agents.requirements?.instructions).toBe('first')
+    writeFileSync(path, 'agents:\n  requirements:\n    instructions: second-value\n')
+    expect(loadResolvedConfig(project).agents.requirements?.instructions).toBe('second-value')
+  })
+
   it('merges the global and project files with project values winning', () => {
     writeFileSync(join(home, 'helios.yml'), 'repositoryRoots: [~/code]\nagents:\n  requirements:\n    instructions: global\n')
     writeFileSync(join(project, '.helios.yml'), 'repositoryRoots: [/srv/repos]\nagents:\n  requirements:\n    instructions: project\n')
