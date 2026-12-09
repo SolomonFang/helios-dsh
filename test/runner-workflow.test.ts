@@ -366,6 +366,25 @@ workflows:
     expect(done.stages.classify?.history.map(execution => execution.output?.outcome)).toEqual(['blocked', 'ready'])
   })
 
+  it('sends the complete acceptance baseline even when the requirements artifact is truncated', async () => {
+    const criteria = [
+      { id: 'AC-001', text: 'first criterion', status: 'pending' as const },
+      { id: 'AC-002', text: 'second criterion', status: 'pending' as const },
+    ]
+    const responses = successfulResponses()
+    responses.requirements = [{
+      ...completed(),
+      artifact: `# requirements\n${'x'.repeat(30000)}`,
+      acceptanceCriteria: criteria,
+    }]
+    responses.design = [{ outcome: 'completed', summary: 'design', artifact: '# design', acceptanceCriteria: criteria }]
+    setup(responses, true)
+    const started = await service!.start(agent, 'long requirements')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    const design = activationOptions.filter(options => String(options.label).startsWith('design:')).at(-1)
+    expect(JSON.stringify(design?.prompt)).toContain('- AC-002: second criterion')
+  })
+
   it('pins separately approved commits for both repositories', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
