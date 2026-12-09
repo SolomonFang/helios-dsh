@@ -55,6 +55,7 @@ describe('HeliosService workflow contracts', () => {
   let previousHome: string | undefined
   let service: HeliosService | undefined
   let agent: Agent
+  let required = false
   let isolated = false
   let calls: AgentId[]
   let activationOptions: Array<Record<string, unknown>>
@@ -65,6 +66,7 @@ describe('HeliosService workflow contracts', () => {
     mkdirSync(workspace, { recursive: true })
     previousHome = process.env.DSH_HOME
     process.env.DSH_HOME = join(root, 'home')
+    required = false
     isolated = false
     calls = []
     activationOptions = []
@@ -111,6 +113,7 @@ describe('HeliosService workflow contracts', () => {
     ctx.provide('subagents', subagents as unknown as Context['subagents'])
     service = new HeliosService(ctx, {
       isolationEnabled: () => isolated,
+      isolationRequired: () => required,
       maxConcurrentRuns: () => 1,
       enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' ? testingEnabled : undefined),
     })
@@ -155,6 +158,84 @@ describe('HeliosService workflow contracts', () => {
     git(cwd, 'commit', '--allow-empty', '-qm', 'base')
     isolated = true
   }
+
+  it.each(['retry', 'allow-original'])('gates original workspace writes until an isolation decision (%s)', async decision => {
+    required = true
+    if (decision === 'retry') {
+      initRepository()
+      writeFileSync(join(workspace, 'existing'), 'user change')
+    } else isolated = true // No Git baseline.
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'gated development')
+    const blocked = await waitFor(started.id, run => run.status === 'paused')
+    const blockedPaths = blocked.isolationBlockedPaths?.slice()
+    expect(blockedPaths).toHaveLength(1)
+    expect(blocked.repositoryTargets).toEqual([])
+    expect(calls).toEqual(['requirements'])
+    await expect(service!.resume(agent, 'ok', started.id)).rejects.toThrow(/--allow-original/)
+    await service!.resume(agent, undefined, started.id)
+    const refreshed = await waitFor(started.id, run => run.status === 'paused')
+    expect(calls).toEqual(['requirements'])
+    required = false // The run keeps the frozen policy.
+    if (decision === 'retry') {
+      git(workspace, 'add', 'existing')
+      git(workspace, 'commit', '-qm', 'save existing work')
+    }
+    await service!.resume(agent, decision === 'retry' ? undefined : `--allow-original ${refreshed.isolationBlockId}`, started.id)
+    const ready = await waitFor(started.id, run => run.status === 'waiting_approval')
+    expect(ready.repositoryTargets[0]?.isolated).toBe(decision === 'retry')
+    expect(ready.isolationBlockedPaths).toBeUndefined()
+    expect(ready.originalWorkspaceConsent).toEqual(decision === 'retry' ? undefined : blockedPaths)
+    expect(calls).toEqual(['requirements', 'design'])
+  })
+
+  it('limits original-workspace consent to paths displayed when the run paused', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    initRepository()
+    initRepository(sibling)
+    required = true
+    writeFileSync(join(workspace, 'existing'), 'user change')
+    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling] }] })
+    const run = await service!.start(agent, 'scope consent')
+    const first = await waitFor(run.id, r => r.status === 'paused')
+    const listed = first.isolationBlockedPaths?.slice()
+    writeFileSync(join(sibling, 'new-change'), 'later change')
+    const consent = `--allow-original ${first.isolationBlockId}`
+    await expect(service!.resume(agent, '--allow-original', run.id)).rejects.toThrow(/incomplete/)
+    await service!.resume(agent, consent, run.id)
+    const second = await waitFor(run.id, r => r.status === 'paused')
+    await expect(service!.resume(agent, consent, run.id)).rejects.toThrow(/Stale/)
+    expect(second.originalWorkspaceConsent).toEqual(listed)
+    expect(second.isolationBlockedPaths).toHaveLength(1)
+    expect(second.isolationBlockedPaths![0]).toMatch(/sibling$/)
+    expect(calls).toEqual(['requirements'])
+  })
+
+  it.each([true, false])('validates repository selection from a write-capable requirements stage (retain primary=%s)', async retainPrimary => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\nagents:\n  requirements:\n    preset: helios-development\n')
+    initRepository()
+    initRepository(sibling)
+    required = true
+    const responses = successfulResponses()
+    responses.requirements = [{ ...completed(), repositoryPaths: retainPrimary ? [sibling, workspace] : [sibling] }]
+    responses.design!.push(completed())
+    setup(responses)
+    const started = await service!.start(agent, 'custom requirements selection')
+    const ready = await waitFor(started.id, r => ['failed', 'waiting_approval'].includes(r.status))
+    expect(activationOptions[0]!.cwd).not.toBe(workspace)
+    if (!retainPrimary) {
+      expect(ready.error).toMatch(/exclude its prepared workspace/)
+      expect(calls).toEqual(['requirements'])
+      return
+    }
+    expect(ready.repositoryTargets.map(target => target.sourcePath.split('/').at(-1))).toEqual(['sibling', 'workspace'])
+    expect(ready.repositoryTargets.every(target => target.isolated)).toBe(true)
+    expect(calls).toEqual(['requirements', 'design', 'design'])
+  })
 
   it.each([true, false])('checkpoints renamed development by preset only after evidence validation (valid=%s)', async valid => {
     writeFileSync(join(workspace, '.helios.yml'), `workflows:

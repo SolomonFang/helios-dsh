@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attentionKindOf, buildDeliverySummary, commandWithRunId } from '../src/format.js'
+import { attentionKindOf, buildDeliverySummary, commandWithRunId, publicRun, renderRun } from '../src/format.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 describe('commandWithRunId', () => {
@@ -7,6 +7,8 @@ describe('commandWithRunId', () => {
     expect(commandWithRunId('/helios approve looks good', 'run-1')).toBe('/helios approve --run run-1 looks good')
     expect(commandWithRunId('/helios cancel', 'run-1')).toBe('/helios cancel --run run-1')
     expect(commandWithRunId('/helios delete', 'run-1')).toBe('/helios delete --run run-1')
+    expect(commandWithRunId('/helios resume', 'run-1')).toBe('/helios resume --run run-1')
+    expect(commandWithRunId('/helios resume --allow-original block-1', 'run-1')).toBe('/helios resume --run run-1 --allow-original block-1')
   })
 
   it('leaves commands that already carry a run id alone', () => {
@@ -24,6 +26,35 @@ describe('commandWithRunId', () => {
     expect(commandWithRunId('/helios fix', 'run-1')).toBe('/helios fix --run run-1')
     expect(commandWithRunId('/helios abort', 'run-1')).toBe('/helios abort --run run-1')
     expect(commandWithRunId('/helios changes', 'run-1')).toBe('/helios changes --run run-1')
+  })
+})
+
+describe('verification reporting', () => {
+  it('uses effective overrides and does not mistake design approval for final approval', () => {
+    const run = makeRun({ mode: 'strict', status: 'completed' })
+    run.workflow.stages.testing!.enabled = false
+    run.workflow.stages.design!.approval = true
+    run.approvalHistory.push({ stage: 'design', attempt: 1, action: 'approved', outcome: 'completed', target: 'development', repositoryRevisions: {}, decidedAt: run.updatedAt })
+    expect(renderRun(run)).toContain('Verification plan: testing stage skipped, final human approval skipped')
+    expect(buildDeliverySummary(run)).toContain('最终人工验收：已跳过')
+    expect(buildDeliverySummary(run)).toContain('测试阶段：已跳过')
+  })
+
+  it('recognizes a custom test preset, conditional routes, and a final gate followed by a disabled stage', () => {
+    const run = makeRun({ workflowId: 'custom' })
+    const stages = run.workflow.stages
+    stages.qa = { ...stages.testing!, agent: 'qa', on: { passed: 'cleanup', failed: 'development' } }
+    run.agents.qa = run.agents.testing!
+    stages.cleanup = { ...stages.development!, enabled: false, skipTo: '@complete' }
+    stages.review!.on.approved = 'qa'
+    stages.requirements!.on.completed = '@complete'
+    stages.requirements!.on.needs_clarification = 'development'
+    delete stages.testing
+    expect(publicRun(run).verificationPlan).toEqual({ testing: 'conditional', finalApproval: 'conditional' })
+    run.approvalHistory.push({ stage: 'qa', attempt: 1, action: 'approved', outcome: 'passed', target: 'cleanup', repositoryRevisions: {}, decidedAt: run.updatedAt })
+    run.status = 'completed'
+    expect(publicRun(run).verificationResult?.finalApproval).toBe('performed')
+    expect(publicRun(run).verificationResult?.testing).toBe('skipped')
   })
 })
 

@@ -17,6 +17,7 @@ export interface Config {
   autoDispatch: Volatile<boolean | null>
   defaultMode: Volatile<DeliveryMode>
   worktreeIsolation: Volatile<boolean>
+  requireWorktreeIsolation: Volatile<boolean>
   maxConcurrentRuns: Volatile<number>
   requirementsPrompt: Volatile<string>
   designPrompt: Volatile<string>
@@ -39,6 +40,7 @@ export const Config = z.object({
   autoDispatch: z.boolean().default(false).volatile(),
   defaultMode: z.string().default('standard').volatile(),
   worktreeIsolation: z.boolean().default(true).volatile(),
+  requireWorktreeIsolation: z.boolean().default(false).volatile(),
   maxConcurrentRuns: z.number().default(2).volatile(),
   requirementsPrompt: z.string().default('').volatile(),
   designPrompt: z.string().default('').volatile(),
@@ -65,6 +67,7 @@ export function apply(ctx: Context, config: Config): void {
     enabledFor: (id) => AGENT_IDS.includes(id as BuiltinAgentId) ? config[`${id as BuiltinAgentId}Enabled`].get() : undefined,
     defaultMode: () => config.defaultMode.get(),
     isolationEnabled: () => config.worktreeIsolation.get(),
+    isolationRequired: () => config.requireWorktreeIsolation.get(),
     maxConcurrentRuns: () => config.maxConcurrentRuns.get(),
     conflictFixPrompt: () => config.conflictFixPrompt.get(),
   })

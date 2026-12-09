@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Session, SessionId, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
@@ -77,18 +78,16 @@ describe('RunStore deletion', () => {
   it('hides deleted runs everywhere and keeps older replay records from restoring them', async () => {
     const path = tempDatabase()
     const run = makeRun({ status: 'completed', currentStage: 'testing' })
-    const original = structuredClone(run)
-    const agent = {
-      session: {
-        id: run.sessionId,
-        snapshotEvents: () => [{ type: 'plugin:helios/run', data: original }],
-      },
-    } as unknown as Agent
+    const session = Session.create(SessionId(run.sessionId))
+    const agent = { session } as Agent
+    let olderEvents: ReturnType<typeof session.snapshotEvents> = []
     const store = new RunStore(path)
     try {
       await store.ensureLoaded(agent)
       store.save(agent, run)
       expect(store.listAllItems()).toHaveLength(1)
+      olderEvents = session.snapshotEvents()
+      expect(olderEvents.some(event => pluginRecordOf(event)?.type === 'plugin:helios/run')).toBe(true)
       run.deletedAt = new Date().toISOString()
       store.save(agent, run)
       expect(store.get(run.sessionId, run.id)).toBeUndefined()
@@ -102,7 +101,7 @@ describe('RunStore deletion', () => {
 
     const restored = new RunStore(path)
     try {
-      await restored.ensureLoaded(agent)
+      await restored.ensureLoaded({ session: Session.create(session.id, olderEvents, session.header) } as Agent)
       expect(restored.list(run.sessionId)).toEqual([])
       expect(restored.listAllItems()).toEqual([])
       expect(restored.getGlobal(run.id)).toBeUndefined()
@@ -269,7 +268,7 @@ describe('RunStore owner generation', () => {
   it('treats an owner retired by a closed store as dead even in the same process', () => {
     const path = tempDatabase()
     const store = new RunStore(path)
-    const agent = { session: { id: 'owner-session', snapshotEvents: () => [] } } as unknown as Agent
+    const agent = { session: Session.create(SessionId('owner-session')) } as Agent
     const run = makeRun({ sessionId: 'owner-session' })
     try {
       store.save(agent, run)
@@ -288,7 +287,7 @@ describe('RunStore owner generation', () => {
   it('pauses queued runs when the store closes so a reload can resume them', () => {
     const path = tempDatabase()
     const store = new RunStore(path)
-    const agent = { session: { id: 'queued-session', snapshotEvents: () => [] } } as unknown as Agent
+    const agent = { session: Session.create(SessionId('queued-session')) } as Agent
     const run = makeRun({ sessionId: 'queued-session', status: 'queued' })
     store.save(agent, run)
     store.close()

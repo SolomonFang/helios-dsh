@@ -50,6 +50,8 @@ describe('buildLocalizedSummary', () => {
   it('renders every label through the dictionary and keeps run data verbatim', () => {
     const summary = buildLocalizedSummary(completedRun(), t)
     expect(summary).toContain('# summary.title')
+    expect(summary).toContain('verification.testing: verification.performed')
+    expect(summary).toContain('verification.finalApproval: verification.performed')
     expect(summary).toContain('summary.outcome')
     expect(summary).toContain('card.outcome.passed')
     expect(summary).toContain('card.check.passed')

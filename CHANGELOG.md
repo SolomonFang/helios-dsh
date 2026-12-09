@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Worktree isolation can now require a pause before proceeding in a dirty or unversioned source directory. Resume retries isolation, and explicit consent permits in-place work on the listed paths.
+- Preflight and delivery summaries distinguish planned testing and final human acceptance from recorded executions and decisions.
+- The DSH compatibility check requires an HTTP 200 and exercises run-card replay using the installed Host Session implementation.
+
 - **Fork replay isolation**: session records inherited from a fork no longer overwrite or pause the parent run; only records whose `sessionId` matches the current session are imported, and deleted runs are not resurrected.
 - **Failure recovery**: `discard`/`delete` now recover an interrupted merge/apply before deleting worktrees or patch files; `/helios apply` shares the full merge recovery semantics. Incomplete rollback keeps its recovery material.
 - **Custom `@pause` workflows**: `resume` resets the paused stage instead of reusing its completed output and pausing forever.

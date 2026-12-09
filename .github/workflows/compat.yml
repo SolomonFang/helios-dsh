@@ -43,23 +43,30 @@ jobs:
       - name: Boot the plugin under the latest DSH
         run: |
           npm install -g @deepseek-ai/dsh@latest
+          HELIOS_TEST_HOST_ENTRY="$(command -v dsh)" pnpm exec vitest run test/host-replay.test.ts
           dsh --profile compat --from-default-profile web --dump-config >/dev/null
           mkdir -p /tmp/helios-pack
           npm pack --ignore-scripts --pack-destination /tmp/helios-pack
           tarball="$(ls /tmp/helios-pack/helios-dsh-*.tgz | head -1)"
           dsh plugin --profile compat add "$tarball"
           dsh --profile compat --dump-config | grep -q "helios"
-          dsh --profile compat --no-open --port 3999 > /tmp/dsh-compat.log 2>&1 &
+          dsh --profile compat --no-open --host 127.0.0.1 --port 3999 > /tmp/dsh-compat.log 2>&1 &
           server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           ready=""
           for _ in $(seq 1 40); do
-            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3999/ || true)"
-            if [ -n "$code" ] && [ "$code" != "000" ]; then ready="yes"; break; fi
+            kill -0 "$server_pid" 2>/dev/null || break
+            # Follow this ephemeral CI server's browser handoff. An unauthenticated
+            # GET to / correctly returns 401 on current DSH releases.
+            launch_url="$(awk '$1 == "dsh" && $2 == "web:" && $3 ~ /^http:\/\/127\.0\.0\.1:3999\// {print $3; exit}' /tmp/dsh-compat.log)"
+            if [ -n "$launch_url" ]; then
+              code="$(curl --max-time 3 --max-redirs 2 -sL -b '' -o /dev/null -w '%{http_code}' "$launch_url" || true)"
+              if [ "$code" = "200" ]; then ready="yes"; break; fi
+            fi
             sleep 1
           done
-          cat /tmp/dsh-compat.log
-          kill "$server_pid" 2>/dev/null || true
-          test -n "$ready"
+          awk '!/dsh web: /' /tmp/dsh-compat.log
+          test -n "$ready" || { echo "::error::DSH did not serve HTTP 200 (last status ${code:-unavailable})"; exit 1; }
           if grep -qiE 'ERR_MODULE_NOT_FOUND|Cannot find package|UNSUPPORTED_CAPABILITY|agentPreset' /tmp/dsh-compat.log; then
             echo "::error::the plugin failed to load under the latest DSH"
             exit 1

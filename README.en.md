@@ -9,6 +9,7 @@ Helios-style multi-agent software delivery for DeepSeek Harness (DSH). Choose th
 - **Helios delivery chain** mode (Agent preset) for new tasks; optional auto-dispatch can be enabled in settings.
 - Explicit `/helios run` for automation and manual control.
 - Three delivery modes (`fast`, `standard`, `strict`) for the built-in workflow; explicit Profile stage settings win over mode defaults.
+- Preflight shows whether the frozen workflow includes testing and final human approval. The delivery summary reports what actually ran.
 - Human approval gates, acceptance criteria, code/review/test evidence, and rework loops.
 - Isolated delivery branches with a local commit after successful development. Inspect the diff between the baseline and delivery commit, then apply it by fast-forwarding the source branch. Older runs retain patch-based integration.
 - Cross-session run center, localized run card, and settings page under **Settings → Helios delivery chain**.
@@ -36,6 +37,8 @@ dsh plugin --profile web add "$PWD"
 Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values override global values; `repositoryRoots` are additive.
 
 The five built-in agents use the `helios-requirements`, `helios-design`, `helios-development`, `helios-review`, and `helios-testing` presets. The development preset has file-write and shell tools; requirements, design, and review are read-only.
+
+With Worktree isolation enabled, you can require isolation in Settings. If a target is dirty or lacks a Git baseline, Helios pauses. Clean the repository and run `/helios resume --run <id>` to retry, or explicitly allow in-place work on the listed paths with `/helios resume --run <id> --allow-original <confirmation-id>` from the pause notice. Each confirmation ID is valid only for that pause.
 
 ## Security boundary
 

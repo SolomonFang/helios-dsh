@@ -31,6 +31,7 @@ export interface HeliosRuntimeOptions {
   enabledFor?: (stageId: string) => boolean | undefined
   defaultMode?: () => DeliveryMode
   isolationEnabled?: () => boolean
+  isolationRequired?: () => boolean
   maxConcurrentRuns?: () => number
   conflictFixPrompt?: () => string
 }
@@ -329,6 +330,7 @@ export class HeliosService extends TypertRemoteService {
         preflightWarnings.push(`backend=fork 的子 Agent（${forkAgents.join('、')}）不应用 agentPreset；preset 工具与提示词不会生效。`)
       }
       preflightWarnings.push('仓库扫描进行中；完成后可在运行状态中查看候选仓库。')
+      const isolationEnabled = this.options.isolationEnabled?.() ?? true
       const run: RunSnapshot = {
         version: 1,
         id: randomUUID(),
@@ -339,7 +341,8 @@ export class HeliosService extends TypertRemoteService {
         status: 'running',
         currentStage: workflow.entry,
         repositoryTargets: [],
-        isolationEnabled: this.options.isolationEnabled?.() ?? true,
+        isolationEnabled,
+        isolationRequired: isolationEnabled && (this.options.isolationRequired?.() ?? false),
         preflight: {
           workspace,
           stages: Object.entries(workflow.stages).map(([id, stage]) => ({ id, agent: stage.agent, enabled: stage.enabled })),
@@ -500,8 +503,12 @@ export class HeliosService extends TypertRemoteService {
     return { sourcePath, path: sourcePath, isolated: false, ...(run.baseRevision ? { baseRevision: run.baseRevision } : {}) }
   }
 
-  private async prepareTargets(agent: Agent, run: RunSnapshot, selectedPaths?: string[]): Promise<void> {
-    if (run.repositoryTargets.length) return
+  private async prepareTargets(agent: Agent, run: RunSnapshot, selectedPaths?: string[]): Promise<boolean> {
+    const prepared = new Map(run.repositoryTargets.map(target => [target.sourcePath, target]))
+    if (run.isolationRequired && run.repositoryTargets.some(target => !target.isolated && !run.originalWorkspaceConsent?.includes(target.sourcePath))) {
+      throw new Error('Required isolation has an original workspace without recorded consent.')
+    }
+    if (prepared.size && !(run.isolationRequired && selectedPaths?.length)) return true
     const primary = this.primaryTarget(agent, run)
     const primaryPath = await normalizeRepositoryPath(primary.sourcePath, run.preflight?.workspace ?? cwdOf(agent))
     const available = [...new Set([...(run.repositoryDiscovery?.repositories.map(repository => repository.path) ?? []), primaryPath])]
@@ -516,20 +523,54 @@ export class HeliosService extends TypertRemoteService {
       if (!match) throw new Error(`Requirements selected an undiscovered or unauthorized repository: ${path}`)
       if (!paths.includes(match)) paths.push(match)
     }
+    // A custom requirements agent may have written in its initial checkout. Never
+    // silently drop that worktree or run later stages against a discarded selection.
+    if ([...prepared.keys()].some(path => !paths.includes(path))) {
+      throw new Error('The requirements agent selected repositories that exclude its prepared workspace. Use the read-only requirements preset to select a different workspace and start a new run.')
+    }
+    const baselines = new Map<string, ReturnType<typeof captureWorkspaceBaseline>>()
+    if (run.isolationRequired) {
+      const blocked: string[] = []
+      for (const path of paths) {
+        if (prepared.has(path)) continue
+        const check = captureWorkspaceBaseline(path)
+        baselines.set(path, check)
+        const baseline = await check
+        if ((!baseline?.revision || baseline.dirty) && !run.originalWorkspaceConsent?.includes(path)) blocked.push(path)
+      }
+      if (blocked.length) {
+        run.isolationBlockId = randomUUID()
+        run.isolationBlockedPaths = blocked
+        run.status = 'paused'
+        run.error = `Worktree isolation requires a clean Git baseline. Blocked directories:\n${blocked.join('\n')}\nCommit or clean pending changes. For a directory without Git HEAD, initialize Git if needed and create its first commit. Then retry isolation with /helios resume --run ${run.id}\nTo allow this run to write to the listed original directories, enter:\n/helios resume --run ${run.id} --allow-original ${run.isolationBlockId}`
+        this.store.save(agent, run)
+        return false
+      }
+      delete run.isolationBlockId
+      delete run.isolationBlockedPaths
+    }
     const targets: RepositoryTarget[] = []
     try {
-      for (const [index, sourcePath] of paths.entries()) {
-        targets.push(await createRepositoryTarget(sourcePath, run.id, index, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true))
+      for (const sourcePath of paths) {
+        const existing = prepared.get(sourcePath)
+        if (existing) continue
+        const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true, baselines.get(sourcePath))
+        if (run.isolationRequired && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {
+          throw new Error(`Original workspace lacks isolation consent: ${sourcePath}`)
+        }
+        targets.push(target)
       }
     } catch (error) {
       await removeRepositoryTargets(targets).catch(() => {})
       throw error
     }
-    run.repositoryTargets = targets
+    for (const target of targets) prepared.set(target.sourcePath, target)
+    run.repositoryTargets = paths.map(path => prepared.get(path)!)
     if (targets.some(target => target.isolated)) run.deliveryState = 'pending'
     const warnings = targets.flatMap(target => target.warning ? [target.warning] : [])
     if (run.preflight && warnings.length) run.preflight.warnings = [...new Set([...run.preflight.warnings, ...warnings])]
     this.store.save(agent, run)
+    return true
   }
 
   private conflictFixProfile(agent: Agent): AgentDefinition | undefined {
@@ -747,7 +788,16 @@ export class HeliosService extends TypertRemoteService {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       if (run.status !== 'paused') throw new Error(`Cannot resume a ${run.status} run.`)
-      const normalizedFeedback = normalizeFeedback(feedback)
+      let normalizedFeedback = normalizeFeedback(feedback)
+      if (normalizedFeedback?.split(/\s+/, 1)[0] === '--allow-original') {
+        if (!run.isolationBlockedPaths?.length || !run.isolationBlockId || normalizedFeedback !== `--allow-original ${run.isolationBlockId}`) {
+          throw new Error('Stale or incomplete isolation consent. Review the current pause and use its --allow-original command.')
+        }
+        run.originalWorkspaceConsent = [...new Set([...(run.originalWorkspaceConsent ?? []), ...run.isolationBlockedPaths])]
+        normalizedFeedback = undefined
+      } else if (run.isolationBlockedPaths?.length && normalizedFeedback) {
+        throw new Error('Resume without feedback to retry isolation, or use the displayed --allow-original command to authorize the listed directories.')
+      }
       const stage = run.stages[run.currentStage]
       const definition = run.workflow.stages[run.currentStage]
       const latest = stage?.history.findLast(execution => execution.output)?.output
@@ -1044,6 +1094,8 @@ export class HeliosService extends TypertRemoteService {
         output = stage.history.at(-1)?.output
       }
       if (!output) throw new Error(`Stage ${stageId} completed without output.`)
+      if (run.isolationRequired && stageId === 'requirements' && output.outcome === 'completed'
+        && !await this.prepareTargets(agent, run, output.repositoryPaths)) return
       delete run.feedback
       if (definition.approval && (!definition.approvalOn || definition.approvalOn.includes(output.outcome))) {
         stage.status = 'waiting_approval'
@@ -1066,11 +1118,12 @@ export class HeliosService extends TypertRemoteService {
     const stage = run.stages[stageId]
     const profile = definition ? run.agents[definition.agent] : undefined
     if (!definition || !stage || !profile) throw new Error(`Missing stage or agent definition: ${stageId}`)
-    if (stageId !== 'requirements') await this.prepareTargets(agent, run)
+    const discoveryStage = stageId === 'requirements' && (!run.isolationRequired || (profile.preset === 'helios-requirements' && profile.backend !== 'fork'))
+    if (!discoveryStage && !await this.prepareTargets(agent, run)) return false
     const perRepository = ['design', 'development', 'review', 'testing'].includes(stageId)
       || ['helios-design', 'helios-development', 'helios-review', 'helios-testing'].includes(profile.preset)
     const parallelReadOnly = stageId === 'design' || stageId === 'review' || ['helios-design', 'helios-review'].includes(profile.preset)
-    const availableTargets = stageId === 'requirements' ? [this.primaryTarget(agent, run)] : run.repositoryTargets
+    const availableTargets = discoveryStage ? [this.primaryTarget(agent, run)] : run.repositoryTargets
     const targets = perRepository ? availableTargets : availableTargets.slice(0, 1)
     if (!targets.length) throw new Error('No repository target is available for this stage.')
     stage.visits += 1
@@ -1112,7 +1165,7 @@ export class HeliosService extends TypertRemoteService {
       } else {
         for (const [index, target] of targets.entries()) {
           const repositoryExecution = await this.executeRepository(entry, run, execution, stageId, profile, target, index)
-          if (stageId === 'requirements' && repositoryExecution.output?.outcome === 'completed') {
+          if (!run.isolationRequired && stageId === 'requirements' && repositoryExecution.output?.outcome === 'completed') {
             await this.prepareTargets(agent, run, repositoryExecution.output.repositoryPaths)
           }
         }

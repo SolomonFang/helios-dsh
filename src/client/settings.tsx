@@ -10,6 +10,7 @@ export interface HeliosSettingsValue {
   autoDispatch: boolean
   defaultMode: DeliveryMode
   worktreeIsolation: boolean
+  requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
   repositoryRoots: string
   requirementsPrompt: string
@@ -307,6 +308,17 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
               <span>{savingFields.has('worktreeIsolation') ? t('settings.saving') : value.worktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
             </label>
           </div>
+          {value.worktreeIsolation && <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+            <div style={{ flex: 1, minWidth: 240 }}>
+              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.worktree.requireTitle')}</h4>
+              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.worktree.requireDescription')}</div>
+            </div>
+            <label className="helios-switch">
+              <input type="checkbox" role="switch" aria-label={t('settings.worktree.requireTitle')} checked={Boolean(value.requireWorktreeIsolation)} disabled={!snapshot.writable || savingFields.has('requireWorktreeIsolation')} onChange={event => void saveField('requireWorktreeIsolation', event.currentTarget.checked)} />
+              <span className="helios-switch-track" />
+              <span>{savingFields.has('requireWorktreeIsolation') ? t('settings.saving') : value.requireWorktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
+            </label>
+          </div>}
           <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
             <div style={{ flex: 1, minWidth: 240 }}>
               <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.concurrency.title')}</h4>

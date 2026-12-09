@@ -1,5 +1,7 @@
 import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot, StageFinding, StageOutput, ValidationCheck } from './domain.js'
 
+import { verificationPlan, verificationResult } from './verification.js'
+
 export function formatAcceptanceCriterion(criterion: AcceptanceCriterion): string {
   const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
   return `${criterion.id} [${criterion.status}] ${criterion.text}${evidence ? `\n证据：${evidence}` : ''}`
@@ -80,6 +82,8 @@ export function publicRun(run: RunSnapshot) {
     })),
     ...(run.deliveryState ? { deliveryState: run.deliveryState } : {}),
     ...(run.preflight ? { preflight: run.preflight } : {}),
+    verificationPlan: verificationPlan(run),
+    ...(run.status === 'completed' ? { verificationResult: verificationResult(run) } : {}),
     approvalCount: run.approvalHistory?.length ?? 0,
     ...(execution?.output?.summary ? { summary: execution.output.summary } : {}),
     ...(run.error ? { error: run.error } : {}),
@@ -88,6 +92,7 @@ export function publicRun(run: RunSnapshot) {
 }
 
 export function buildDeliverySummary(run: RunSnapshot): string {
+  const actual = verificationResult(run)
   const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
   const minutes = Math.floor(durationSeconds / 60)
   const duration = minutes ? `${minutes} 分 ${durationSeconds % 60} 秒` : `${durationSeconds} 秒`
@@ -102,6 +107,8 @@ export function buildDeliverySummary(run: RunSnapshot): string {
     `- 工作流：${run.workflowId}`,
     `- 交付模式：${run.mode}`,
     `- 完成时间：${run.updatedAt}`,
+    `- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`,
+    `- 最终人工验收：${actual.finalApproval === 'performed' ? '已执行' : '已跳过'}`,
     `- 总耗时：${duration}`,
     `- 最后记录代码版本：${revision ?? '无记录'}`,
     `- 人工决策：${run.approvalHistory?.length ?? 0} 次`,
@@ -165,6 +172,8 @@ export function renderRun(run: RunSnapshot): string {
     `Workflow: ${value.workflow}`,
     `Mode: ${value.mode}`,
     `Status: ${value.status}`,
+    `Verification plan: testing stage ${value.verificationPlan.testing}, final human approval ${value.verificationPlan.finalApproval}`,
+    ...(value.verificationResult ? [`Verification result: testing stage ${value.verificationResult.testing}, final human approval ${value.verificationResult.finalApproval}`] : []),
     `Stage: ${value.currentStage} (${value.visits}/${value.maxVisits})`,
   ]
   if (run.repositoryDiscovery) lines.push(`Repositories: ${run.repositoryDiscovery.repositories.length} discovered`)
@@ -178,7 +187,11 @@ export function renderRun(run: RunSnapshot): string {
     if (run.integration.message) lines.push(`Integration detail: ${run.integration.message}`)
   }
   if (run.status === 'waiting_approval') lines.push('Next: /helios approve or /helios reject <feedback>')
-  if (run.status === 'paused') lines.push('Next: /helios resume [feedback], /helios status or /helios cancel')
+  if (run.status === 'paused' && run.isolationBlockedPaths?.length) {
+    const resume = `/helios resume --run ${run.id}`
+    lines.push(`To recheck isolation, run ${resume}`)
+    if (run.isolationBlockId) lines.push(`To allow writes in the listed original directories for this run, use ${resume} --allow-original ${run.isolationBlockId}`)
+  } else if (run.status === 'paused') lines.push('Next: /helios resume [feedback], /helios status or /helios cancel')
   if (run.status === 'failed') lines.push('Next: /helios retry [feedback] or start a new run')
   if (run.integration?.status === 'conflict') lines.push('Next: /helios fix to resolve the conflict with AI, or /helios abort to cancel the edit.')
   else if (run.integration?.status === 'failed') lines.push('Next: /helios abort to roll back, then retry the operation.')

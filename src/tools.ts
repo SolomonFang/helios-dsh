@@ -38,7 +38,7 @@ export function registerTools(ctx: Context, service: HeliosService): void {
     parameters: {
       task: { type: 'string', required: true, description: 'Complete user task and relevant context' },
       workflow: { type: 'string', description: 'Workflow id; defaults to default' },
-      mode: { type: 'string', enum: ['fast', 'standard', 'strict'], description: 'Default workflow delivery mode: fast skips design and review; standard follows current configuration; strict enables all built-in stages and adds a review approval gate.' },
+      mode: { type: 'string', enum: ['fast', 'standard', 'strict'], description: 'For the default workflow. Fast skips design and review by default. Standard follows the current configuration. Strict defaults to all five stages with approval after design, review and testing. Explicit stage settings take precedence in every mode.' },
     },
     output: objectOutput,
     async execute(args, exec) {

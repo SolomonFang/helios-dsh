@@ -33,8 +33,8 @@ async function untrackedFiles(cwd: string): Promise<string[]> {
   return stdout.split('\0').filter(safeRelativePath)
 }
 
-export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean): Promise<RepositoryTarget> {
-  const baseline = await captureWorkspaceBaseline(sourcePath)
+export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath)): Promise<RepositoryTarget> {
+  const baseline = await baselineCheck
   if (!baseline?.revision) {
     return { sourcePath, path: sourcePath, isolated: false, warning: '无法获得 Git 基线，已回退到原工作区，且不能执行版本一致性检查。' }
   }
