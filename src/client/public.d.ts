@@ -2,9 +2,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ReactElement } from 'react'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 
 /** Translate function injected by the DSH locale-aware slot renderer. */
-type Translate = (key: string, params?: Record<string, unknown>) => string
+export type Translate = (key: string, params?: Record<string, unknown>) => string
 
 export declare const inject: string[]
 
@@ -12,9 +13,9 @@ export declare const inject: string[]
 export declare function apply(ctx: Context): void
 
 /** Conversation card rendered for `plugin:helios/run` records. */
-export declare function HeliosRunCard(props: ChatNodeViewProps & {
+export declare function HeliosRunCard(props: ChatNodeViewProps<'helios-run'> & {
   execute: (sessionId: string, command: string) => Promise<void>
-  loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
+  loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   t: Translate
 }): ReactElement | null
 
@@ -22,7 +23,7 @@ export declare function HeliosRunCard(props: ChatNodeViewProps & {
 export declare function HeliosRunCardContent(props: {
   run: unknown
   execute: (sessionId: string, command: string) => Promise<void>
-  loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
+  loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   t: Translate
 }): ReactElement | null
 
@@ -50,7 +51,29 @@ export declare function RunCenterView(props: {
   t: Translate
 }): ReactElement | null
 
+/** Values rendered by the Helios settings section; matches the Host Config form. */
+export interface HeliosSettingsValue {
+  autoDispatch: boolean
+  language: 'auto' | 'zh' | 'en'
+  defaultMode: 'fast' | 'standard' | 'strict'
+  worktreeIsolation: boolean
+  requireWorktreeIsolation: boolean
+  maxConcurrentRuns: number
+  repositoryRoots: string
+  requirementsPrompt: string
+  designPrompt: string
+  developmentPrompt: string
+  reviewPrompt: string
+  testingPrompt: string
+  conflictFixPrompt: string
+  requirementsEnabled: boolean | null | undefined
+  designEnabled: boolean | null | undefined
+  developmentEnabled: boolean | null | undefined
+  reviewEnabled: boolean | null | undefined
+  testingEnabled: boolean | null | undefined
+}
+
 export declare function HeliosSettings(props: {
-  form: unknown
+  form: ConfigForm<HeliosSettingsValue>
   t: Translate
 }): ReactElement | null
