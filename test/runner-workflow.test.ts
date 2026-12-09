@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunSnapshot } from '../src/domain.js'
-import { HeliosService } from '../src/runner.js'
+import { HeliosService, stageArtifactPath } from '../src/runner.js'
 import * as repository from '../src/repository.js'
 import { makeRun } from './helpers.js'
 
@@ -382,7 +382,16 @@ workflows:
     const started = await service!.start(agent, 'long requirements')
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     const design = activationOptions.filter(options => String(options.label).startsWith('design:')).at(-1)
-    expect(JSON.stringify(design?.prompt)).toContain('- AC-002: second criterion')
+    const prompt = JSON.stringify(design?.prompt)
+    expect(prompt).toContain('- AC-002: second criterion')
+    expect(prompt).toContain('helios-artifacts')
+    expect(prompt).toContain('requirements-1.md')
+    expect(prompt.length).toBeLessThan(20000)
+    const artifact = stageArtifactPath(started.id, 'requirements', 1)
+    expect(existsSync(artifact)).toBe(true)
+    const content = readFileSync(artifact, 'utf8')
+    expect(content.length).toBeGreaterThan(30000)
+    expect(content).toContain('x'.repeat(30000))
   })
 
   it('pins separately approved commits for both repositories', async () => {

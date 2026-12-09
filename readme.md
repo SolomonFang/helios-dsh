@@ -468,6 +468,7 @@ Host 生成的 Agent 提示词、预检警告和 `/helios summary` 交付摘要�
 
 ## 持久化与恢复
 
+- 每个阶段执行的完整 artifact 另存为 `$DSH_HOME/helios-artifacts/<runId>/<stageId>-<attempt>.md`（文件权限 600，目录 700），不进入仓库 diff。下游阶段 prompt 只带有限摘要、完整验收标准和该文件路径；需要细节时子 Agent 自行读取，避免因截断而丢失契约数据。删除运行会同时删除该运行的 artifact 目录，丢弃交付则保留以便追溯。
 - 运行状态采用双写：SQLite 保存跨会话索引和完整快照，DSH 官方 `appendPluginRecord` 继续写入 `plugin:helios/run`，用于原会话卡片回放与兼容。会话记录是紧凑的卡片投影（裁剪历史尝试、产物、检查输出和审批意见），完整快照始终以 SQLite 为准；单阶段历史执行超过 50 条时会丢弃最旧记录并记录警告。
 - SQLite 使用 Node 内置 `node:sqlite`，默认位于 `$DSH_HOME/helios.sqlite`，启用 WAL、外键和 5 秒 busy timeout；`runs` 保存索引字段与 JSON 快照，`run_repositories` 保存逐仓筛选索引。数据库和 Worktree 路径会从 Git 版本指纹中排除，避免保存状态触发重复验收。
 - 旧 Session 事件在对应会话首次加载时自动并入 SQLite，不要求一次性扫描或迁移所有历史文件；未打开过的旧会话不会提前出现在全局列表。
