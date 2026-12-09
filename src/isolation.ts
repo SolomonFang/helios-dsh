@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, createReadStream, existsSync } from 'node:fs'
+import { constants, createReadStream, existsSync, mkdirSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
 import { parseNameStatusZ, runGit, runGitResult } from './git.js'
@@ -18,6 +18,21 @@ async function gitResult(cwd: string, args: string[], maxBuffer = 16 * 1024 * 10
 
 function combinedOutput(...parts: Array<string | undefined>): string {
   return parts.filter(part => part && part.trim()).join('\n').trim()
+}
+
+/** A real empty directory works on every platform; `/dev/null` is not portable. */
+let noHooksPath: string | undefined
+function hooksPathConfig(): string {
+  if (!noHooksPath) {
+    const directory = join(tmpdir(), 'helios-no-hooks')
+    try {
+      mkdirSync(directory, { recursive: true })
+    } catch {
+      // A nonexistent hooks directory also disables hooks; keep the path stable.
+    }
+    noHooksPath = directory.replaceAll('\\', '/')
+  }
+  return `core.hooksPath=${noHooksPath}`
 }
 
 function worktreeRoot(runId: string): string {
@@ -56,7 +71,7 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
   const deliveryBranch = `helios/${randomUUID()}`
   const sourceBranch = (await gitResult(sourcePath, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
   try {
-    await git(sourcePath, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-b', deliveryBranch, path, baseHead])
+    await git(sourcePath, ['-c', hooksPathConfig(), 'worktree', 'add', '-b', deliveryBranch, path, baseHead])
     return { sourcePath, path, isolated: true, checkpointed: true, baseRevision: baseline.revision, baseHead,
       deliveryBase: baseHead, deliveryHead: baseHead, deliveryBranch, ...(sourceBranch ? { sourceBranch } : {}) }
   } catch (error) {
@@ -100,7 +115,7 @@ export async function checkpointDelivery(target: RepositoryTarget, message: stri
   }
   delete target.pendingDeliveryHead
   const previous = await assertDeliveryIdentity(target)
-  const localGit = (args: string[]) => git(target.path, ['-c', 'core.hooksPath=/dev/null', ...args])
+  const localGit = (args: string[]) => git(target.path, ['-c', hooksPathConfig(), ...args])
   const rejectSensitive = (paths: string[]) => {
     if (paths.some(isSensitivePath)) throw new Error('交付含有敏感文件，请移除敏感更改后再重试。')
   }
@@ -210,9 +225,9 @@ export interface RebaseOptions {
 export async function rebaseRepositoryTarget(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
   if (target.checkpointed) throw new Error('变基会改变已批准的提交。请基于当前源 HEAD 新建运行并重新批准。')
   const branch = options.branch
-  const created = await gitResult(target.path, ['-c', 'core.hooksPath=/dev/null', 'switch', '-c', branch])
+  const created = await gitResult(target.path, ['-c', hooksPathConfig(), 'switch', '-c', branch])
   if (!created.ok) {
-    const switched = await gitResult(target.path, ['-c', 'core.hooksPath=/dev/null', 'switch', branch])
+    const switched = await gitResult(target.path, ['-c', hooksPathConfig(), 'switch', branch])
     if (!switched.ok) {
       return {
         status: 'failed',
@@ -294,7 +309,7 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
     ? (await parentCommit(target.path, deliveryHead)) ?? undefined
     : undefined
   const rebase = await gitResult(target.path, [
-    '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
+    '-c', hooksPathConfig(), '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
     'rebase', options.targetHead,
   ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(rebase.stdout, rebase.stderr)
@@ -786,7 +801,7 @@ export async function rollbackDelivery(target: RepositoryTarget, base: string, h
   // A two-tree dry run (without ignore exclusions) detects untracked/ignored
   // paths that would collide with files being restored from the original commit.
   await git(target.sourcePath, ['read-tree', '-n', '-u', '-m', head, base])
-  await git(target.sourcePath, ['-c', 'core.hooksPath=/dev/null', 'reset', '--keep', base])
+  await git(target.sourcePath, ['-c', hooksPathConfig(), 'reset', '--keep', base])
 }
 
 /**
@@ -868,7 +883,7 @@ export async function applyPreparedTarget(plan: ApplyPlan, journal?: (phase: 'st
     journal?.('started')
     await checkSource(target, target.deliveryBase!)
     plan.fastForwardStarted = true
-    await git(target.sourcePath, ['-c', 'core.hooksPath=/dev/null', 'merge', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target.deliveryHead!])
+    await git(target.sourcePath, ['-c', hooksPathConfig(), 'merge', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target.deliveryHead!])
     plan.patchApplied = true
     journal?.('applied')
     return

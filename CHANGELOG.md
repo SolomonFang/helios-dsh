@@ -40,6 +40,7 @@
 - **Style modules**: the 2.2k-line `theme.ts` CSS template is split into per-surface modules (base, settings, run card, run-center list/detail, delivery) with a contract test per surface; the injected stylesheet is unchanged.
 - **Public client types**: the `./client` facade now uses the real `ChatNodeViewProps<'helios-run'>` shape and a typed `ConfigForm<HeliosSettingsValue>`; a compile-time test fails typecheck when the facade and implementation drift.
 - **Dead CSS**: removed the unused legacy run-center list/item rules (8 classes) now that the styles live in modules, and added a test that fails when a `.helios-*` class is styled but never rendered.
+- **Windows**: Git hook suppression now uses a portable empty directory instead of `/dev/null`; POSIX-only tests (permissions and symlink creation) are skipped on win32, and the Windows CI job runs the platform-independent test subset.
 - **Helios delivery chain mode**: a new `helios` Agent preset appears in the task mode picker. Its main agent is read-only, dispatches delivery tasks through `helios_start`, and reports progress instead of implementing directly.
 - **Auto-dispatch is off by default**: enabling it in Settings restores automatic recognition for sessions that do not select the Helios mode.
 - Settings copy and README document that explicit stage settings take precedence over delivery modes.

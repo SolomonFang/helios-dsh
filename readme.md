@@ -223,6 +223,8 @@ pnpm build
 
 兼容性由 CI 持续验证：[.github/workflows/compat.yml](https://github.com/SolomonFang/helios-dsh/blob/main/.github/workflows/compat.yml) 每天把 `@deepseek-ai/dsh*` 升到 npm `latest`，重新 typecheck / build / test，并在最新版 DSH 里实际启动一次插件。
 
+Windows 需要 Git for Windows。CI 的 Windows job 会跑 typecheck、build 和跨平台单测子集；涉及真实 Worktree、冲突修复和符号链接的集成测试目前仍在 Linux/macOS 上验证，Windows 下属于 best-effort。
+
 两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react-dom`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
 
 ## 发布到 npm

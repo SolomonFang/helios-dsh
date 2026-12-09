@@ -155,7 +155,7 @@ describe('collectRepositoryChanges', () => {
     expect(set.files.map(file => file.path)).toEqual(['app.txt'])
   })
 
-  it('redacts both ends of sensitive renames, binary files, and symbolic links', async () => {
+  it.skipIf(process.platform === 'win32')('redacts both ends of sensitive renames, binary files, and symbolic links', async () => {
     writeFileSync(join(repo, '.env'), 'PRIVATE-VALUE\n')
     symlinkSync('outside-target', join(repo, 'old-link'))
     commitRepo('baseline')

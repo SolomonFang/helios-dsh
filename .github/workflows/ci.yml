@@ -33,3 +33,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm build
+      - name: Platform-independent tests
+        run: pnpm exec vitest run test/format.test.ts test/config.test.ts test/domain.test.ts test/i18n.test.ts test/aggregate.test.ts test/commands.test.ts test/tools.test.ts test/run-store.test.ts test/locales.test.ts test/copy.test.ts test/theme.test.ts test/css-usage.test.ts test/public-types.test.ts test/typert-contract.test.ts test/client-bundle.test.ts test/client-load.test.ts test/settings-logic.test.ts test/run-card-logic.test.ts test/run-center-logic.test.ts test/summary.test.ts test/sidebar-diff.test.ts test/diff-preview.test.ts

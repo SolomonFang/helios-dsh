@@ -40,7 +40,7 @@ describe('normalizeRepositoryPath', () => {
     expect(await normalizeRepositoryPath('repo/', root)).toBe(repo)
   })
 
-  it('canonicalizes symlinks', async () => {
+  it.skipIf(process.platform === 'win32')('canonicalizes symlinks', async () => {
     const repo = initRepo(join(root, 'repo'))
     const link = join(root, 'link')
     symlinkSync(repo, link)

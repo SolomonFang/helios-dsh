@@ -174,7 +174,7 @@ describe('conflict verification', () => {
     expect((await verifyConflictResolution(repo, { conflicts: ['image.bin'], fingerprints })).ok).toBe(true)
   })
 
-  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('treats an unreadable conflict file as unresolved', async () => {
+  it.skipIf(process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0))('treats an unreadable conflict file as unresolved', async () => {
     const locked = join(repo, 'locked.txt')
     writeFileSync(locked, 'ours\n')
     chmodSync(locked, 0o000)
