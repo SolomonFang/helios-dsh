@@ -458,6 +458,17 @@ export class HeliosService extends TypertRemoteService {
     return run
   }
 
+  /** Whether `cwd` belongs to a run in the caller's root session. */
+  hasRunTarget(agent: Agent, cwd: string): boolean {
+    try {
+      const parent = this.ctx.subagents.rootOf(agent)
+      return this.store.list(String(parent.session.id)).some(run =>
+        run.repositoryTargets.some(target => target.path === cwd || target.sourcePath === cwd))
+    } catch {
+      return false
+    }
+  }
+
   reviewRange(agent: Agent): { base: string; head: string } | undefined {
     const parent = this.ctx.subagents.rootOf(agent)
     const cwd = cwdOf(agent)

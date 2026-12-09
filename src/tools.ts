@@ -2,9 +2,36 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { homedir } from 'node:os'
+import { join, sep } from 'node:path'
 import { publicRun } from './format.js'
 import { isRootAgent, type HeliosService } from './runner.js'
 import { captureWorkspaceDiff } from './revision.js'
+
+export interface ToolOptions {
+  /** Whether the profile allows the model to dispatch runs without the Helios mode. */
+  autoDispatch?: () => boolean
+}
+
+function presetOf(agent: Agent): string | undefined {
+  return agent.session.header.agentPreset
+}
+
+/** `helios` starts a run; only that mode or the explicit auto-dispatch setting may. */
+export function isHeliosStartAllowed(agent: Agent, autoDispatch: boolean): boolean {
+  return autoDispatch || presetOf(agent) === 'helios'
+}
+
+function isHeliosStageAgent(agent: Agent): boolean {
+  const preset = presetOf(agent)
+  return preset === 'helios' || (preset?.startsWith('helios-') ?? false)
+}
+
+function isHeliosWorktree(cwd: string | undefined): boolean {
+  if (!cwd) return false
+  const root = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios-worktrees')
+  return cwd === root || cwd.startsWith(`${root}${sep}`)
+}
 
 const objectOutput = {
   schema: { type: 'json' },
@@ -20,7 +47,7 @@ function requireAgent(exec: { agent?: Agent }): Agent {
   return exec.agent
 }
 
-export function registerTools(ctx: Context, service: HeliosService): void {
+export function registerTools(ctx: Context, service: HeliosService, options: ToolOptions = {}): void {
   ctx.tools.register(defineTool({
     name: 'helios_git_diff',
     description: 'Read Git HEAD, status and a bounded textual diff without modifying the repository or following untracked symbolic links. Check complete and warnings; an incomplete diff must not be treated as a complete review.',
@@ -30,7 +57,13 @@ export function registerTools(ctx: Context, service: HeliosService): void {
       const agent = requireAgent(exec)
       return json(await captureWorkspaceDiff(agent.session.header.cwd ?? process.cwd(), await service.reviewRange(agent)))
     },
-  }))
+  }), {
+    when: ({ agent }) => {
+      const cwd = agent.session.header.cwd
+      return isRootAgent(ctx, agent) || isHeliosStageAgent(agent) || isHeliosWorktree(cwd)
+        || (cwd ? service.hasRunTarget(agent, cwd) : false)
+    },
+  })
 
   ctx.tools.register(defineTool({
     name: 'helios_start',
@@ -44,7 +77,7 @@ export function registerTools(ctx: Context, service: HeliosService): void {
     async execute(args, exec) {
       return publicRun(await service.start(requireAgent(exec), args.task, args.workflow, args.mode))
     },
-  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+  }), { when: ({ agent }) => isRootAgent(ctx, agent) && isHeliosStartAllowed(agent, options.autoDispatch?.() ?? true) })
 
   ctx.tools.register(defineTool({
     name: 'helios_status',

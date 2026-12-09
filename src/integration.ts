@@ -110,13 +110,14 @@ function resumePointFor(state: IntegrationState, sourcePath: string): Integratio
 }
 
 /** Schema cap for `resumePoints`; a longer list would make `store.save` reject the run. */
-const MAX_RESUME_POINTS = 20
+const MAX_RESUME_POINTS = 50
 
 function addResumePoint(state: IntegrationState, point: IntegrationResumePoint): void {
   const points = resumePointsOf(state)
   const existing = points.findIndex(item => item.sourcePath === point.sourcePath)
   if (existing >= 0) points[existing] = point
   else if (points.length < MAX_RESUME_POINTS) points.push(point)
+  else throw new Error(`Too many repositories for delivery recovery (limit ${MAX_RESUME_POINTS}).`)
 }
 
 /** Recorded working-tree status, clipped to the schema limit for `sourceStatus`. */
@@ -467,7 +468,7 @@ export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies):
       if (point?.action === 'merge' && (point.patchState === 'started' || point.patchState === 'applied')) {
         attempted = true
         try {
-          await rollbackDelivery(target, point.base ?? '', point.head ?? '', point.branch ?? '')
+          await rollbackDelivery(target, point.base ?? '', point.head ?? '', point.branch)
           point.patchState = 'reversed'
           deps.persist('journal')
         } catch (error) { errors.push(String(error)) }

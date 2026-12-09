@@ -69,6 +69,10 @@ jobs:
         run: |
           npm version "${{ inputs.bump }}" -m "release v%s"
           version="$(node -p "require('./package.json').version")"
+          if npm view "helios-dsh@$version" version >/dev/null 2>&1; then
+            echo "::error::helios-dsh@$version is already on npm; refusing to tag a different commit. Bump from the published version and retry."
+            exit 1
+          fi
           echo "Releasing v$version"
           # GITHUB_TOKEN pushes do not re-trigger workflows, so no duplicate run.
           git push origin HEAD:main --follow-tags

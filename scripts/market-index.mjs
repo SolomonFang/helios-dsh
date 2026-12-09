@@ -5,6 +5,7 @@
  * Usage: node scripts/market-index.mjs [output]
  * Default output: market/index.json (icons are written beside it).
  */
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -14,6 +15,19 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const en = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8')).meta
 const zh = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8')).meta
 const icon = readFileSync(join(root, 'icon.svg'))
+
+/** Stable publish-time proxy: the commit that introduced this package version. */
+function versionTimestamp() {
+  try {
+    const seconds = Number(execFileSync('git', ['log', '-1', '--format=%ct', '--', 'package.json'], {
+      cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim())
+    if (Number.isFinite(seconds) && seconds > 0) return seconds
+  } catch {
+    // Not a Git checkout: fall back to generation time.
+  }
+  return Math.floor(Date.now() / 1000)
+}
 
 const iconName = `${pkg.name.replace(/^@/, '').replace('/', '-')}.svg`
 const iconDir = join(dirname(output), 'icons')
@@ -40,7 +54,7 @@ const index = {
         {
           version: pkg.version,
           // Unix seconds; discover sorts by this value.
-          publishTimestamp: Math.floor(Date.now() / 1000),
+          publishTimestamp: versionTimestamp(),
           source: { type: 'npm' },
           engines: { dsh: pkg.engines.dsh },
         },

@@ -104,6 +104,20 @@ describe('worktree isolation', () => {
     expect(git(target.path, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
   })
 
+  it('allows committing an environment template', async () => {
+    const target = await createRepositoryTarget(repo, 'template', 0, true)
+    writeFileSync(join(target.path, '.env.example'), 'TOKEN=\n')
+    await expect(checkpointDelivery(target, 'template')).resolves.toBeTruthy()
+  })
+
+  it('refuses to apply a legacy delivery that contains a sensitive file', async () => {
+    const target = await createRepositoryTarget(repo, 'legacy-secret', 0, true)
+    target.checkpointed = false
+    writeFileSync(join(target.path, '.env'), 'TOKEN=test\n')
+    await expect(applyRepositoryTargets([target])).rejects.toThrow(/敏感文件/)
+    expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v1\n')
+  })
+
   it('blocks apply when the source repository moved after the run started', async () => {
     const target = await createRepositoryTarget(repo, 'run-3', 0, true)
     writeFileSync(join(target.path, 'app.txt'), 'from-worktree\n')

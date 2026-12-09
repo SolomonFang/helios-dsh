@@ -954,6 +954,15 @@ describe('checkpointed delivery', () => {
     expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
   })
 
+  it('applies a delivery whose source repository is on a detached HEAD', async () => {
+    git(repo, ['checkout', '--detach'])
+    const target = await ready(repo)
+    expect(target.sourceBranch).toBeUndefined()
+    await applyRepositoryTargets([target])
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
+    expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('delivered\n')
+  })
+
   it('rolls back the first fast-forward if the next repository gains user edits', async () => {
     const repoB = join(root, 'repo-b')
     initRepo(repoB)

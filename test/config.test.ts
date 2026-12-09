@@ -180,7 +180,7 @@ describe('resolveConflictFixAgent', () => {
 describe('plugin defaults', () => {
   it('keeps auto dispatch off by default', async () => {
     const { Config } = await import('../src/index.js')
-    const config = Config({})
+    const config = Config({} as Parameters<typeof Config>[0])
     expect(config.autoDispatch.get()).toBe(false)
   })
 })

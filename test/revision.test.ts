@@ -51,10 +51,37 @@ describe('isSensitivePath', () => {
     expect(isSensitivePath('vault.p12')).toBe(true)
   })
 
-  it('keeps ordinary source files reviewable', () => {
+  it('keeps ordinary source files, templates, and nested code directories reviewable', () => {
     expect(isSensitivePath('src/credentials.ts')).toBe(false)
+    expect(isSensitivePath('src/credentials/provider.ts')).toBe(false)
+    expect(isSensitivePath('src/secrets/manager.ts')).toBe(false)
+    expect(isSensitivePath('config/credentials.ts')).toBe(false)
     expect(isSensitivePath('src/env.ts')).toBe(false)
     expect(isSensitivePath('docs/secret-handling.md')).toBe(false)
+    expect(isSensitivePath('.env.example')).toBe(false)
+    expect(isSensitivePath('config/.env.template')).toBe(false)
     expect(isSensitivePath('package.json')).toBe(false)
   })
+})
+
+it('does not leak sensitive content through a rename', async () => {
+  const temp = mkdtempDisposableSync(join(tmpdir(), 'helios-rename-'))
+  try {
+    const cwd = temp.path
+    const git = (...args: string[]) => execFileSync('git', args, { cwd })
+    git('init', '-q')
+    writeFileSync(join(cwd, '.env'), 'SECRET=abc\n')
+    git('add', '-f', '.env')
+    git('-c', 'user.name=Helios', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline')
+    git('mv', '.env', 'plain.txt')
+    git('-c', 'user.name=Helios', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'rename')
+    const base = git('rev-parse', 'HEAD~1').toString().trim()
+    const head = git('rev-parse', 'HEAD').toString().trim()
+    const result = await captureWorkspaceDiff(cwd, { base, head })
+    expect(result.diff).not.toContain('SECRET')
+    expect(result.complete).toBe(false)
+    expect(result.warnings.join(' ')).toContain('sensitive file(s)')
+  } finally {
+    temp.remove()
+  }
 })

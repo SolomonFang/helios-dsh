@@ -85,3 +85,40 @@ export async function runGitResult(cwd: string, args: string[], options: GitRunO
     }
   }
 }
+
+export interface NameStatusEntry {
+  /** Raw git status letter (`A`, `M`, `D`, `R`, …). */
+  status: string
+  path: string
+  fromPath?: string
+}
+
+/**
+ * Parse `git diff --name-status -z -M` output.
+ *
+ * Records are NUL separated: `STATUS\0path\0` for regular changes and
+ * `R<score>\0fromPath\0path\0` for renames/copies.
+ */
+export function parseNameStatusZ(stdout: string): NameStatusEntry[] {
+  const parts = stdout.split('\0')
+  const entries: NameStatusEntry[] = []
+  for (let index = 0; index < parts.length;) {
+    const status = parts[index]
+    if (!status) {
+      index += 1
+      continue
+    }
+    const code = status[0] ?? ''
+    if (code === 'R' || code === 'C') {
+      const fromPath = parts[index + 1] ?? ''
+      const path = parts[index + 2] ?? ''
+      index += 3
+      if (path) entries.push(fromPath ? { status: code, path, fromPath } : { status: code, path })
+      continue
+    }
+    const path = parts[index + 1] ?? ''
+    index += 2
+    if (path) entries.push({ status: code, path })
+  }
+  return entries
+}

@@ -3,8 +3,11 @@ import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join, win32 } from 'node:path'
 import { MAX_FILE_DIFF_BYTES } from './domain.js'
 import type { ChangeFile, ChangeList, ChangeType, RepositoryChangeSet, RepositoryTarget } from './domain.js'
-import { runGit } from './git.js'
+import { parseNameStatusZ, runGit, type NameStatusEntry } from './git.js'
 import { isHeliosInternalFile, isSensitivePath, openRegularFile, readPrefix } from './revision.js'
+
+export { parseNameStatusZ } from './git.js'
+export type { NameStatusEntry } from './git.js'
 
 /** Upper bound for a single repository listing; keeps session records and SQLite rows small. */
 export const MAX_FILES_PER_REPOSITORY = 200
@@ -30,13 +33,6 @@ async function mapLimit<T, R>(items: T[], limit: number, operation: (item: T) =>
   return results
 }
 
-export interface NameStatusEntry {
-  /** Raw git status letter (`A`, `M`, `D`, `R`, …). */
-  status: string
-  path: string
-  fromPath?: string
-}
-
 export interface NumstatEntry {
   path: string
   fromPath?: string
@@ -49,36 +45,6 @@ export interface UntrackedEntry {
   path: string
   additions?: number
   binary?: boolean
-}
-
-/**
- * Parse `git diff --name-status -z -M` output.
- *
- * Records are NUL separated: `STATUS\0path\0` for regular changes and
- * `R<score>\0fromPath\0path\0` for renames/copies.
- */
-export function parseNameStatusZ(stdout: string): NameStatusEntry[] {
-  const parts = stdout.split('\0')
-  const entries: NameStatusEntry[] = []
-  for (let index = 0; index < parts.length;) {
-    const status = parts[index]
-    if (!status) {
-      index += 1
-      continue
-    }
-    const code = status[0] ?? ''
-    if (code === 'R' || code === 'C') {
-      const fromPath = parts[index + 1] ?? ''
-      const path = parts[index + 2] ?? ''
-      index += 3
-      if (path) entries.push(fromPath ? { status: code, path, fromPath } : { status: code, path })
-      continue
-    }
-    const path = parts[index + 1] ?? ''
-    index += 2
-    if (path) entries.push({ status: code, path })
-  }
-  return entries
 }
 
 /**

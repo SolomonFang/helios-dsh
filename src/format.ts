@@ -18,10 +18,14 @@ export function formatValidationCheck(check: ValidationCheck): string {
 }
 
 export function commandWithRunId(command: string, runId: string): string {
-  if (command.includes('--run ')) return command
   const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
   if (!match) return command
-  return `/helios ${match[1]} --run ${runId}${match[2] ? ` ${match[2]}` : ''}`
+  const [, action, rest = ''] = match
+  // Only a leading --run is a pin: the command parser reads that first
+  // argument. A feedback body that merely mentions "--run" must not disable
+  // pinning, or a multi-run session would act on its latest run instead.
+  if (/^--run\s+\S+(?:\s|$)/.test(rest)) return command
+  return `/helios ${action} --run ${runId}${rest ? ` ${rest}` : ''}`
 }
 
 export function attentionKindOf(run: RunSnapshot): 'approval' | 'apply' | 'retry' | 'clarification' | 'paused' | undefined {

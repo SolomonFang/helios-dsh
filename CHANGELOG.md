@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- **Control commands pin the card's run**: a feedback body that mentions `--run` no longer drops the run id, so a multi-run session cannot approve or reject the wrong run.
+- **Sensitive-file filtering**: `helios_git_diff` omits both ends of a sensitive rename/copy, and legacy deliveries containing sensitive files are refused at apply time. `.env.example`/`.env.template` and nested source directories such as `src/credentials/` are no longer treated as secrets.
+- **Integration limits**: up to 50 repositories can merge, detached-HEAD sources fast-forward, and repository discovery reports when the 5-level depth cap truncates the result.
+- **Tool exposure**: `helios_start` is only visible in the Helios delivery-chain mode or when auto-dispatch is enabled; `helios_git_diff` is limited to the root agent, Helios agents, and Helios worktrees.
+- **Config validation**: `defaultMode` and `maxConcurrentRuns` are validated at activation instead of failing later in `start`.
+- **Market index**: `publishTimestamp` uses the version commit instead of the generation time, so regenerating the index no longer rewrites history.
+
 - Worktree isolation can now require a pause before proceeding in a dirty or unversioned source directory. Resume retries isolation, and explicit consent permits in-place work on the listed paths.
 - Preflight and delivery summaries distinguish planned testing and final human acceptance from recorded executions and decisions.
 - The DSH compatibility check requires an HTTP 200 and exercises run-card replay using the installed Host Session implementation.
@@ -34,7 +41,7 @@
 
 ### Tests
 
-- 203 tests across 28 files, including real Git worktree/rebase/apply/conflict tests and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, and card replay.
+- 264 tests across 35 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

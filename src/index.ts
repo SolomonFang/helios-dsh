@@ -38,10 +38,10 @@ export const Config = z.object({
   configPath: z.string().default(''),
   repositoryRoots: z.string().default('').volatile(),
   autoDispatch: z.boolean().default(false).volatile(),
-  defaultMode: z.string().default('standard').volatile(),
+  defaultMode: z.union(['fast', 'standard', 'strict'] as const).default('standard').volatile(),
   worktreeIsolation: z.boolean().default(true).volatile(),
   requireWorktreeIsolation: z.boolean().default(false).volatile(),
-  maxConcurrentRuns: z.number().default(2).volatile(),
+  maxConcurrentRuns: z.number().min(1).default(2).volatile(),
   requirementsPrompt: z.string().default('').volatile(),
   designPrompt: z.string().default('').volatile(),
   developmentPrompt: z.string().default('').volatile(),
@@ -72,7 +72,7 @@ export function apply(ctx: Context, config: Config): void {
     conflictFixPrompt: () => config.conflictFixPrompt.get(),
   })
   registerCommands(ctx, service)
-  registerTools(ctx, service)
+  registerTools(ctx, service, { autoDispatch: () => Boolean(config.autoDispatch.get()) })
   ctx.systemPrompt.section({
     name: 'helios:auto-dispatch',
     order: 650,

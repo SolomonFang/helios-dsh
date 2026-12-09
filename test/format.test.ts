@@ -15,6 +15,15 @@ describe('commandWithRunId', () => {
     expect(commandWithRunId('/helios approve --run run-2 ok', 'run-1')).toBe('/helios approve --run run-2 ok')
   })
 
+  it('still pins the current run when feedback only mentions --run', () => {
+    expect(commandWithRunId('/helios reject the --run flag is wrong', 'run-1'))
+      .toBe('/helios reject --run run-1 the --run flag is wrong')
+    expect(commandWithRunId('/helios approve --run', 'run-1'))
+      .toBe('/helios approve --run run-1 --run')
+    expect(commandWithRunId('/helios resume --allow-original block-1', 'run-1'))
+      .toBe('/helios resume --run run-1 --allow-original block-1')
+  })
+
   it('leaves non-control commands alone', () => {
     expect(commandWithRunId('/helios status', 'run-1')).toBe('/helios status')
     expect(commandWithRunId('/helios run fix the bug', 'run-1')).toBe('/helios run fix the bug')

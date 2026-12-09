@@ -149,6 +149,33 @@ describe('HeliosService workflow contracts', () => {
   })
 
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  it('records rejection feedback and reruns the rejected stage', async () => {
+    const responses = successfulResponses()
+    responses.design = [completed(), completed()]
+    setup(responses, true)
+    const started = await service!.start(agent, 'reject the design')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.reject(agent, 'tighten the design', design.id)
+    const rework = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design' && run.stages.design?.visits === 2)
+    expect(rework.approvalHistory).toHaveLength(1)
+    expect(rework.approvalHistory[0]).toMatchObject({
+      action: 'rejected',
+      stage: 'design',
+      attempt: 1,
+      target: 'design',
+      feedback: 'tighten the design',
+    })
+  })
+
+  it('cancels a waiting run and refuses later approval', async () => {
+    setup(successfulResponses(), true)
+    const started = await service!.start(agent, 'cancel the design')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    const cancelled = await service!.cancel(agent, design.id)
+    expect(cancelled.status).toBe('cancelled')
+    await expect(service!.approve(agent, design.id)).rejects.toThrow(/Cannot approve a cancelled run/)
+  })
+
 
   function initRepository(cwd = workspace) {
     git(cwd, 'init', '-q')
@@ -311,6 +338,31 @@ workflows:
     expect(done.stages.classify!.history[1]!.output?.outcome).toBe('ready')
     expect(calls).toEqual(['requirements', 'design', 'design', 'design', 'design'])
     for (const activation of activationOptions.slice(-2)) expect(JSON.stringify(activation.prompt)).toContain(feedback)
+  })
+
+  it('retries a failed stage after adding one attempt', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+  assess:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: classify}
+      classify:
+        agent: design
+        outcomes: [ready, blocked]
+        on: {ready: '@complete', blocked: '@fail'}
+`)
+    const ready = { ...completed(), outcome: 'ready', summary: 'ready', artifact: 'verified' }
+    const blocked = { ...completed(), outcome: 'blocked', summary: 'blocked', artifact: 'unresolved issue' }
+    setup({ requirements: [completed()], design: [blocked, ready] })
+    const run = await service!.start(agent, 'classify once', 'assess')
+    const failed = await waitFor(run.id, r => r.status === 'failed')
+    expect(failed.error).toContain('Workflow failed at stage classify')
+    await service!.retry(agent, 'apply the missing evidence', run.id)
+    const done = await waitFor(run.id, r => r.status === 'completed')
+    expect(done.stages.classify?.history.map(execution => execution.output?.outcome)).toEqual(['blocked', 'ready'])
   })
 
   it('pins separately approved commits for both repositories', async () => {

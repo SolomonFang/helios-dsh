@@ -22,7 +22,7 @@
 
 - 非平凡的软件交付任务：调用 `helios_start` 启动 Helios，由后续阶段执行需求、设计、开发、评审和测试。
 - 普通问答、代码解释、单条命令或你明确要求直接处理：主 Agent 直接回答，不启动 Helios。
-- 自动派工默认关闭。若在 **设置 → Helios开发链** 中开启，主 Agent 无需选择模式也会自动识别并派工；关闭时仍可使用模式或 `/helios run` 手动启动。
+- 自动派工默认关闭。若在 **设置 → Helios开发链** 中开启，主 Agent 无需选择模式也会自动识别并派工；关闭时 `helios_start` 工具只在 Helios 模式下暴露，仍可通过模式或 `/helios run` 手动启动。
 - 主 Agent 会按任务范围和风险选择快速、标准或严格模式；用户显式指定的模式优先，无法判断时使用设置中的默认模式。
 
 任务识别由主 Agent 完成；一旦启动，后续阶段迁移、返工、暂停和审批都由插件代码控制，不依赖模型自觉遵守流程提示词。
@@ -132,7 +132,7 @@ repositoryRoots:
 - 模型侧只有启动、状态、配置和产物查询工具，没有审批或重试工具。
 - 批准、驳回、暂停、恢复、取消、应用和丢弃只能通过人类 UI 或 Slash Command 执行。
 - 需求、设计和评审 Preset 不提供文件写入工具或 Shell。
-- 评审通过只读的 `helios_git_diff` 检查实际差异，包括未跟踪的新文件内容；`.env`、凭据、私钥、密钥库等敏感文件会自动跳过并计入 `warnings`，`complete` 和 `warnings` 会标明截断或遗漏，且不会跟随未跟踪符号链接读取工作区外内容。
+- 评审通过只读的 `helios_git_diff` 检查实际差异，包括未跟踪的新文件内容；`.env`、凭据、私钥、密钥库等敏感文件会自动跳过并计入 `warnings`，重命名/复制会同时排除两端，`complete` 和 `warnings` 会标明截断或遗漏，且不会跟随未跟踪符号链接读取工作区外内容。该过滤按路径名做尽力而为的防护，不做内容扫描；`.env.example` 等模板文件仍会正常参与评审。
 - 开发 Preset 提供文件写入和 Shell。
 - 测试 Preset 提供 Shell 和只读文件工具；Shell 命令仍受 DSH 沙箱与审批策略约束。
 - 需求阶段在运行入口分析候选仓库；后续阶段显式使用逐仓 `cwd`。干净 Git 仓库默认使用独立 Worktree，脏仓库和非 Git 目录按上述规则回退。
@@ -184,7 +184,7 @@ dsh plugin --profile web add "$PWD"
 
 ```bash
 pnpm pack
-dsh plugin --profile web add ./helios-dsh-0.1.3.tgz
+dsh plugin --profile web add ./helios-dsh-<version>.tgz
 ```
 
 Host 侧运行时依赖已打进 `dist/index.mjs`，三种安装方式都不需要额外解析 `@deepseek-ai/*`。维护者注意：如果把这些 import 改回外置 peer 依赖，打包安装会在加载时报 `ERR_MODULE_NOT_FOUND`；`test/host-bundle.test.ts` 会阻止这种回归。
@@ -223,7 +223,7 @@ pnpm build
 
 兼容性由 CI 持续验证：[.github/workflows/compat.yml](https://github.com/SolomonFang/helios-dsh/blob/main/.github/workflows/compat.yml) 每天把 `@deepseek-ai/dsh*` 升到 npm `latest`，重新 typecheck / build / test，并在最新版 DSH 里实际启动一次插件。
 
-两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
+两个产物契约测试会阻止安装回归：`test/client-bundle.test.ts` 要求 `dist/client.js` 只 require 浏览器基座模块（`react`、`react-dom`、`react/jsx-runtime`、`zod`）；`test/host-bundle.test.ts` 要求 Host 产物不 import 任何 `@deepseek-ai/*`，只保留 `zod`、`js-yaml` 和 Node 内置模块。
 
 ## 发布到 npm
 
@@ -233,8 +233,8 @@ pnpm build
 2. 打开 **Actions → release → Run workflow**，选择 `patch` / `minor` / `major`，运行。
 3. 该次运行会依次执行：
 
-   - `pnpm check`（typecheck + build + test）
-   - `npm version <bump>`：更新 `package.json`、提交并创建 `vX.Y.Z` tag
+   - `pnpm check`（typecheck + build + test + market:check + pack:check）
+   - `npm version <bump>`：更新 `package.json`、提交并创建 `vX.Y.Z` tag；如果该版本已存在于 npm，流程会直接失败，避免把另一个提交标成同一个版本
    - 推送 commit 与 tag 到 `main`
    - `npm publish --access public --provenance`
    - 创建 GitHub Release（自动生成 release notes）
@@ -244,7 +244,7 @@ pnpm build
 注意：
 
 - workflow 使用 `GITHUB_TOKEN` 推送，因此不会二次触发 tag 发布；如果 `main` 有分支保护，需要在规则里允许 GitHub Actions 推送。
-- 已发布的版本会自动跳过 npm 发布，重复运行是幂等的。
+- `publish_only` 重试时，已发布的版本会跳过 npm 发布；正常发布路径在 bump 后若发现版本已存在会失败，不会覆盖或错标已有版本。
 - npm 页面上的 readme 是发布时的快照；修改 readme 需要在下一个版本发布后才会同步。
 - CI 固定使用 `registry.npmjs.org`；本地 `npm publish` 若沿用了国内镜像（`registry.npmmirror.com` 只读），需要显式加 `--registry=https://registry.npmjs.org`。
 - 以后可以切换到 npm **Trusted Publishing**（OIDC）并删除 `NPM_TOKEN`；首次发布仍需 token。
@@ -414,7 +414,7 @@ workflows:
 
 ## 跨会话运行中心
 
-在会话视图中打开 **运行中心**，可以查看当前 DSH Profile 下所有会话的 Helios 运行：
+在会话视图中打开 **运行中心**，可以查看当前 `$DSH_HOME` 下所有会话的 Helios 运行（不同 Profile 共用同一 SQLite 数据库）：
 
 - 按状态、工作区、仓库和交付模式筛选；“待我处理”集中展示审批、需求补充、异常重试和待应用交付。
 - 审批需先打开完整运行详情，避免脱离产物和验收证据直接通过；重试、应用和丢弃可在列表操作，其中应用与丢弃需要确认。详情复用会话内卡片，保留逐仓进度、证据、人工决策和最终摘要。

@@ -382,7 +382,7 @@ export const integrationStateSchema = z.object({
   attempt: z.number().int().nonnegative().default(0),
   // One recovery point per repository: a multi-repository merge must be able to
   // reverse every patch it applied, not only the last repository it prepared.
-  resumePoints: z.array(integrationResumePointSchema).max(20).optional(),
+  resumePoints: z.array(integrationResumePointSchema).max(50).optional(),
   // Content fingerprint of every textual conflict file captured before the fix
   // agent runs, so an unchanged file can never be recorded as resolved.
   conflictFingerprints: z.record(z.string().max(1000), z.string().max(64)).optional(),

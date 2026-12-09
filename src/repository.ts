@@ -72,6 +72,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
   let complete = true
   let visited = 0
   let stopped = false
+  let depthLimited = false
 
   for (const configuredRoot of [cwd, ...configuredRoots]) {
     const expanded = expandRoot(configuredRoot.trim(), cwd)
@@ -112,13 +113,18 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
       }
     }
 
-    if (item.depth >= maxDepth) continue
     let entries
     try {
       entries = await readdir(item.path, { withFileTypes: true })
     } catch {
       complete = false
       warnings.push(`无法读取目录：${item.path}`)
+      continue
+    }
+    if (item.depth >= maxDepth) {
+      // Only report a real truncation: a depth-5 directory with no child
+      // directory is fully scanned.
+      if (entries.some(entry => entry.isDirectory() && !entry.isSymbolicLink() && !skippedDirectories.has(entry.name) && !entry.name.startsWith('.'))) depthLimited = true
       continue
     }
     for (const entry of entries) {
@@ -134,6 +140,11 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
       queued.add(path)
       queue.push({ path, depth: item.depth + 1 })
     }
+  }
+
+  if (depthLimited) {
+    complete = false
+    warnings.push(`扫描深度达到 ${maxDepth} 层，更深目录未扫描；结果可能不完整，请缩小授权目录范围。`)
   }
 
   return {

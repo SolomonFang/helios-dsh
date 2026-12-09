@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, readFile, readlink, rm, symlink, unlink, writeF
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
-import { runGit, runGitResult } from './git.js'
+import { parseNameStatusZ, runGit, runGitResult } from './git.js'
 import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile, isSensitivePath } from './revision.js'
 
 async function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, timeoutMs?: number) {
@@ -210,9 +210,9 @@ export interface RebaseOptions {
 export async function rebaseRepositoryTarget(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
   if (target.checkpointed) throw new Error('变基会改变已批准的提交。请基于当前源 HEAD 新建运行并重新批准。')
   const branch = options.branch
-  const created = await gitResult(target.path, ['switch', '-c', branch])
+  const created = await gitResult(target.path, ['-c', 'core.hooksPath=/dev/null', 'switch', '-c', branch])
   if (!created.ok) {
-    const switched = await gitResult(target.path, ['switch', branch])
+    const switched = await gitResult(target.path, ['-c', 'core.hooksPath=/dev/null', 'switch', branch])
     if (!switched.ok) {
       return {
         status: 'failed',
@@ -222,6 +222,28 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
         output: combinedOutput(created.stderr, switched.stderr, created.stdout, switched.stdout),
         message: `Unable to create or switch to the delivery branch ${branch} in ${target.path}.`,
       }
+    }
+  }
+  const status = await gitResult(target.path, ['status', '--porcelain=v1', '--no-renames', '-uall', '-z'])
+  if (!status.ok) {
+    return {
+      status: 'failed',
+      branch,
+      committed: false,
+      conflicts: [],
+      output: combinedOutput(status.stderr, status.stdout),
+      message: `Unable to inspect the delivery changes in ${target.path}.`,
+    }
+  }
+  const sensitive = status.stdout.split('\0').map(entry => entry.slice(3)).filter(Boolean).filter(isSensitivePath)
+  if (sensitive.length) {
+    return {
+      status: 'failed',
+      branch,
+      committed: false,
+      conflicts: [],
+      output: '',
+      message: `交付含有敏感文件，请移除敏感更改后再重试：${sensitive.join(', ')}`,
     }
   }
   const staged = await gitResult(target.path, ['add', '-A'])
@@ -272,7 +294,7 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
     ? (await parentCommit(target.path, deliveryHead)) ?? undefined
     : undefined
   const rebase = await gitResult(target.path, [
-    '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
     'rebase', options.targetHead,
   ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(rebase.stdout, rebase.stderr)
@@ -743,7 +765,13 @@ export async function recoverCopiedFiles(target: RepositoryTarget, intents: Copy
 
 async function checkSource(target: RepositoryTarget, expected: string): Promise<void> {
   const cwd = target.sourcePath
-  if (!target.sourceBranch?.startsWith('refs/heads/') || await currentBranch(cwd) !== target.sourceBranch
+  const branch = await currentBranch(cwd)
+  // A detached HEAD is a valid source: the run records no branch and the fast
+  // forward moves HEAD itself. Any other branch mismatch still blocks.
+  const branchMatches = target.sourceBranch
+    ? branch === target.sourceBranch && target.sourceBranch.startsWith('refs/heads/')
+    : branch === ''
+  if (!branchMatches
     || await captureGitHead(cwd) !== expected || (await captureSourceStatus(cwd)).length
     || await rebaseInProgress(cwd) || await mergeInProgress(cwd)) {
     throw new Error(`Source repository changed; restore the clean original branch or start a new run: ${cwd}`)
@@ -751,9 +779,9 @@ async function checkSource(target: RepositoryTarget, expected: string): Promise<
 }
 
 /** Reverse only our exact fast-forward, keeping later user changes for manual recovery. */
-export async function rollbackDelivery(target: RepositoryTarget, base: string, head: string, branch: string): Promise<void> {
+export async function rollbackDelivery(target: RepositoryTarget, base: string, head: string, branch: string | undefined): Promise<void> {
   if (base !== target.deliveryBase || head !== target.deliveryHead || branch !== target.sourceBranch) throw new Error('Invalid fast-forward recovery record')
-  if (await currentBranch(target.sourcePath) === branch && await captureGitHead(target.sourcePath) === base) return
+  if (await currentBranch(target.sourcePath) === (branch ?? '') && await captureGitHead(target.sourcePath) === base) return
   await checkSource(target, head)
   // A two-tree dry run (without ignore exclusions) detects untracked/ignored
   // paths that would collide with files being restored from the original commit.
@@ -802,6 +830,16 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
   }
   const base = patchBase(target)
   const untracked = await untrackedFiles(target.path)
+  // Legacy deliveries were created before the checkpoint gate existed. Refuse
+  // to apply one that contains a sensitive file instead of trusting the old
+  // warning that claimed it had been omitted from review.
+  const tracked = await gitResult(target.path, ['diff', '--name-status', '-M', '-C', '--find-copies-harder', '--no-ext-diff', '-z', base, '--'])
+  if (!tracked.ok) throw new Error(`Unable to inspect the delivery changes in ${target.path}: ${tracked.stderr}`)
+  const deliverable = [...parseNameStatusZ(tracked.stdout).flatMap(entry => [entry.fromPath, entry.path]), ...untracked]
+    .filter((path): path is string => typeof path === 'string' && path.length > 0 && isSensitivePath(path))
+  if (deliverable.length) {
+    throw new Error(`交付含有敏感文件，已阻止应用；请移除敏感更改后重新运行或丢弃该交付：${[...new Set(deliverable)].join(', ')}`)
+  }
   // Linked worktree metadata is private and is pruned together with the worktree.
   // A stop before the plan is journaled cannot block the next prepare operation.
   const directory = await gitDirectory(target.path)
@@ -879,7 +917,7 @@ export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[], 
     if (plan.fastForwardStarted) {
       const { deliveryBase, deliveryHead, sourceBranch } = plan.target
       try {
-        await rollbackDelivery(plan.target, deliveryBase!, deliveryHead!, sourceBranch!)
+        await rollbackDelivery(plan.target, deliveryBase!, deliveryHead!, sourceBranch)
         reversed?.()
       } catch (error) { errors.push(String(error)) }
     }

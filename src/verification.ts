@@ -32,7 +32,7 @@ export function verificationPlan(run: RunSnapshot) {
       return
     }
     const stage = run.workflow.stages[id]
-    const key = `${id}:${tested}`
+    const key = `${id}:${tested}:${approved}`
     if (!stage || seen.has(key)) return
     seen.add(key)
     const includesTesting = tested || isTestingStage(run, id)

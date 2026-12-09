@@ -3,7 +3,7 @@ import { lstat, open, readlink } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
-import { gitOutputBytes, runGit } from './git.js'
+import { gitOutputBytes, parseNameStatusZ, runGit } from './git.js'
 
 const noFollow = constants.O_NOFOLLOW ?? 0
 
@@ -92,16 +92,25 @@ export interface WorkspaceDiff {
 }
 
 // Use the same names for Git's tracked-file exclusions and untracked files.
-const sensitiveNames = ['.env', '.env.*', '.npmrc', '.netrc', '.pypirc', '.git-credentials',
+const sensitiveNames = ['.env', '.env.*', '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.envrc',
   ...['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].flatMap(name => [name, `${name}.*`]),
-  ...['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'kdbx', 'secret', 'secrets'].map(ext => `*.${ext}`),
-  'secrets', 'credentials']
-const sensitiveGlobs = [...sensitiveNames.map(name => `**/${name}`), '**/credentials/**', '**/secrets/**']
+  ...['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'kdbx', 'secret', 'secrets', 'crt', 'gpg', 'asc'].map(ext => `*.${ext}`),
+  'secrets', 'credentials', 'secrets.json', 'secrets.yaml', 'secrets.yml', 'credentials.json', 'credentials.yaml', 'credentials.yml']
 const sensitiveBasename = new RegExp(`^(?:${sensitiveNames.map(name => name.replaceAll('.', '\\.').replaceAll('*', '.*')).join('|')})$`, 'is')
+// Templates are meant to be committed and contain no secret values.
+const envTemplate = /^\.env\.(?:example|sample|template|dist)$/i
 
 export function isSensitivePath(path: string): boolean {
   const parts = path.replaceAll('\\', '/').toLowerCase().split('/')
-  return parts.includes('secrets') || parts.includes('credentials') || sensitiveBasename.test(parts.at(-1) ?? '')
+  const basename = parts.at(-1) ?? ''
+  if (envTemplate.test(basename)) return false
+  // Directory rules stay at the repository root (or the conventional config
+  // directory) so source code such as `src/credentials/provider.ts` remains
+  // reviewable instead of blocking the whole delivery.
+  const sensitiveDirectory = parts[0] === 'secrets' || parts[0] === 'credentials'
+    || (parts[0] === 'config' && (parts[1] === 'secrets' || parts[1] === 'credentials'))
+    || parts.some(part => part === '.secrets' || part === '.credentials')
+  return sensitiveDirectory || sensitiveBasename.test(basename)
 }
 
 export async function captureWorkspaceBaseline(cwd: string): Promise<WorkspaceBaseline | undefined> {
@@ -159,18 +168,29 @@ export async function captureWorkspaceDiff(cwd: string, range?: { base: string; 
   const revisions = range ? [range.base, range.head] : ['HEAD']
   if (range && !revisions.every(value => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value))) throw new Error('Invalid delivery revision.')
   const options = { maxBuffer: 8 * 1024 * 1024 }
-  const [{ stdout: head }, { stdout: status }, { stdout: diff }, { stdout: untracked }, { stdout: sensitiveTracked }] = await Promise.all([
+  const [{ stdout: head }, { stdout: status }, { stdout: untracked }, { stdout: nameStatus }] = await Promise.all([
     runGit(cwd, ['rev-parse', 'HEAD'], options),
     runGit(cwd, ['status', '--short', '--untracked-files=all'], options),
-    runGit(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', ...revisions, '--', ...sensitiveGlobs.map(glob => `:(top,exclude,icase,glob)${glob}`)], options),
     range ? { stdout: '' } : runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], options),
-    runGit(cwd, ['diff', '--no-renames', '--name-only', '-z', ...revisions, '--', ...sensitiveGlobs.map(glob => `:(top,icase,glob)${glob}`)], options),
+    // Detect renames and copies first: a pathspec that only excludes the
+    // sensitive name would render `git mv .env plain.txt` as an added file and
+    // print the secret. Both ends of such a pair must be excluded together.
+    runGit(cwd, ['diff', '--name-status', '-M', '-C', '--find-copies-harder', '-z', '--no-ext-diff', ...revisions, '--'], options),
   ])
+  const sensitivePaths: string[] = []
+  for (const entry of parseNameStatusZ(nameStatus)) {
+    const paths = [entry.fromPath, entry.path].filter((path): path is string => Boolean(path))
+    // Excluding only the sensitive half of a rename would make Git render the
+    // other half as a plain new file and print the moved secret.
+    if (paths.some(isSensitivePath)) sensitivePaths.push(...paths)
+  }
+  const excluded = sensitivePaths.map(path => `:(top,exclude,literal)${path}`)
+  const { stdout: diff } = await runGit(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', ...revisions, '--', ...excluded], options)
   const files = untracked.split('\0').filter(path => path && !isHeliosInternalFile(cwd, path))
   const warnings: string[] = []
   let additions = ''
   let omitted = 0
-  let sensitive = sensitiveTracked.split('\0').filter(Boolean).length
+  let sensitive = new Set(sensitivePaths.filter(isSensitivePath)).size
   for (const [index, path] of files.entries()) {
     if (index >= 200 || additions.length >= 50000) {
       omitted = files.length - index

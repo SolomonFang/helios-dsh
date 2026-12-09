@@ -17,11 +17,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm build
-      - run: pnpm test
-      - run: pnpm market:check
-      - run: pnpm pack:check
+      - run: pnpm check
 
   windows:
     runs-on: windows-latest
