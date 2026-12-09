@@ -1,15 +1,18 @@
 import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot, StageFinding, StageOutput, ValidationCheck } from './domain.js'
 
+import { pick, type HeliosLanguage } from './language.js'
 import { verificationPlan, verificationResult } from './verification.js'
 
-export function formatAcceptanceCriterion(criterion: AcceptanceCriterion): string {
+export function formatAcceptanceCriterion(criterion: AcceptanceCriterion, language: HeliosLanguage = 'zh'): string {
   const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
-  return `${criterion.id} [${criterion.status}] ${criterion.text}${evidence ? `\n证据：${evidence}` : ''}`
+  return `${criterion.id} [${criterion.status}] ${criterion.text}${evidence ? `\n${pick(language, '证据', 'Evidence')}：${evidence}` : ''}`
 }
 
-export function formatFinding(finding: StageFinding | string): string {
+export function formatFinding(finding: StageFinding | string, language: HeliosLanguage = 'zh'): string {
   const normalized: StageFinding = typeof finding === 'string' ? { severity: 'info', message: finding } : finding
-  const location = normalized.file ? `（${normalized.file}${normalized.line ? `:${normalized.line}` : ''}）` : ''
+  const location = normalized.file
+    ? pick(language, `（${normalized.file}${normalized.line ? `:${normalized.line}` : ''}）`, ` (${normalized.file}${normalized.line ? `:${normalized.line}` : ''})`)
+    : ''
   return `${normalized.repository ? `${normalized.repository} ` : ''}[${normalized.severity.toUpperCase()}] ${normalized.message}${location}`
 }
 
@@ -95,76 +98,82 @@ export function publicRun(run: RunSnapshot) {
   }
 }
 
-export function buildDeliverySummary(run: RunSnapshot): string {
+export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage = 'zh'): string {
+  const L = (zh: string, en: string) => pick(language, zh, en)
   const actual = verificationResult(run)
   const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
   const minutes = Math.floor(durationSeconds / 60)
-  const duration = minutes ? `${minutes} 分 ${durationSeconds % 60} 秒` : `${durationSeconds} 秒`
+  const duration = minutes
+    ? L(`${minutes} 分 ${durationSeconds % 60} 秒`, `${minutes}m ${durationSeconds % 60}s`)
+    : L(`${durationSeconds} 秒`, `${durationSeconds}s`)
   const revision = Object.values(run.stages)
     .flatMap(stage => stage.history)
     .filter(execution => execution.revision)
     .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]?.revision
   const lines = [
-    '# Helios 最终交付摘要',
+    L('# Helios 最终交付摘要', '# Helios final delivery summary'),
     '',
-    `- 任务：${run.task}`,
-    `- 工作流：${run.workflowId}`,
-    `- 交付模式：${run.mode}`,
-    `- 完成时间：${run.updatedAt}`,
-    `- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`,
-    `- 最终人工验收：${actual.finalApproval === 'performed' ? '已执行' : '已跳过'}`,
-    `- 总耗时：${duration}`,
-    `- 最后记录代码版本：${revision ?? '无记录'}`,
-    `- 人工决策：${run.approvalHistory?.length ?? 0} 次`,
-    `- 隔离交付状态：${run.deliveryState ?? '非隔离运行'}`,
-    `- 目标仓库：${(run.repositoryTargets ?? []).map(target => `${target.sourcePath}${target.isolated ? '（Worktree）' : '（原工作区）'}`).join('、') || '主工作区'}`,
+    L(`- 任务：${run.task}`, `- Task: ${run.task}`),
+    L(`- 工作流：${run.workflowId}`, `- Workflow: ${run.workflowId}`),
+    L(`- 交付模式：${run.mode}`, `- Delivery mode: ${run.mode}`),
+    L(`- 完成时间：${run.updatedAt}`, `- Completed at: ${run.updatedAt}`),
+    L(`- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`, `- Testing stage: ${actual.testing === 'performed' ? 'executed' : 'skipped'}`),
+    L(`- 最终人工验收：${actual.finalApproval === 'performed' ? '已执行' : '已跳过'}`, `- Final human acceptance: ${actual.finalApproval === 'performed' ? 'executed' : 'skipped'}`),
+    L(`- 总耗时：${duration}`, `- Duration: ${duration}`),
+    L(`- 最后记录代码版本：${revision ?? '无记录'}`, `- Last recorded code revision: ${revision ?? 'none'}`),
+    L(`- 人工决策：${run.approvalHistory?.length ?? 0} 次`, `- Human decisions: ${run.approvalHistory?.length ?? 0}`),
+    L(`- 隔离交付状态：${run.deliveryState ?? '非隔离运行'}`, `- Isolated delivery status: ${run.deliveryState ?? 'not isolated'}`),
+    L(
+      `- 目标仓库：${(run.repositoryTargets ?? []).map(target => `${target.sourcePath}${target.isolated ? '（Worktree）' : '（原工作区）'}`).join('、') || '主工作区'}`,
+      `- Target repositories: ${(run.repositoryTargets ?? []).map(target => `${target.sourcePath}${target.isolated ? ' (worktree)' : ' (original workspace)'}`).join(', ') || 'main workspace'}`,
+    ),
     '',
-    '## 阶段结果',
+    L('## 阶段结果', '## Stage results'),
   ]
   for (const [stageId, definition] of Object.entries(run.workflow.stages)) {
     const state = run.stages[stageId]
     const execution = state?.history.findLast(item => item.output)
     lines.push('', `### ${stageId}`)
     if (!definition.enabled) {
-      lines.push('- 状态：已跳过')
+      lines.push(L('- 状态：已跳过', '- Status: skipped'))
       continue
     }
-    lines.push(`- 执行次数：${state?.visits ?? 0}`)
+    lines.push(L(`- 执行次数：${state?.visits ?? 0}`, `- Attempts: ${state?.visits ?? 0}`))
     if (!execution?.output) {
-      lines.push('- 状态：无产物')
+      lines.push(L('- 状态：无产物', '- Status: no artifact'))
       continue
     }
-    lines.push(`- 结果：${execution.output.outcome}`, `- 摘要：${execution.output.summary}`)
-    if (execution.revision) lines.push(`- 代码版本：${execution.revision}`)
+    lines.push(L(`- 结果：${execution.output.outcome}`, `- Outcome: ${execution.output.outcome}`), L(`- 摘要：${execution.output.summary}`, `- Summary: ${execution.output.summary}`))
+    if (execution.revision) lines.push(L(`- 代码版本：${execution.revision}`, `- Code revision: ${execution.revision}`))
     for (const repository of execution.repositoryExecutions ?? []) {
-      if (repository.revision) lines.push(`- 仓库版本：${repository.sourcePath} ${repository.revision}`)
+      if (repository.revision) lines.push(L(`- 仓库版本：${repository.sourcePath} ${repository.revision}`, `- Repository revision: ${repository.sourcePath} ${repository.revision}`))
     }
     if (execution.output.findings?.length) {
-      lines.push('- 发现：', ...execution.output.findings.map(finding => `  - ${formatFinding(finding)}`))
+      lines.push(L('- 发现：', '- Findings:'), ...execution.output.findings.map(finding => `  - ${formatFinding(finding, language)}`))
     }
     if (execution.output.checks?.length) {
-      lines.push('- 验证证据：', ...execution.output.checks.map(check => `  - ${formatValidationCheck(check)}`))
+      lines.push(L('- 验证证据：', '- Validation evidence:'), ...execution.output.checks.map(check => `  - ${formatValidationCheck(check)}`))
     }
     if (execution.output.acceptanceCriteria?.length) {
-      lines.push('- 验收标准：', ...execution.output.acceptanceCriteria.map(criterion => `  - ${formatAcceptanceCriterion(criterion)}`))
+      lines.push(L('- 验收标准：', '- Acceptance criteria:'), ...execution.output.acceptanceCriteria.map(criterion => `  - ${formatAcceptanceCriterion(criterion, language)}`))
     }
   }
   if (run.approvalHistory?.length) {
-    lines.push('', '## 人工决策')
+    lines.push('', L('## 人工决策', '## Human decisions'))
     for (const decision of run.approvalHistory) {
       lines.push(
         '',
-        `### ${decision.stage} · ${decision.action === 'approved' ? '批准' : '驳回'}`,
-        `- 时间：${decision.decidedAt}`,
-        `- 执行次数：第 ${decision.attempt} 次`,
-        `- 结果与去向：${decision.outcome} → ${decision.target}`,
-        ...(decision.revision ? [`- 代码版本：${decision.revision}`] : []),
-        ...(decision.feedback ? [`- 意见：${decision.feedback}`] : []),
+        `### ${decision.stage} · ${decision.action === 'approved' ? L('批准', 'approved') : L('驳回', 'rejected')}`,
+        L(`- 时间：${decision.decidedAt}`, `- Time: ${decision.decidedAt}`),
+        L(`- 执行次数：第 ${decision.attempt} 次`, `- Attempt: ${decision.attempt}`),
+        L(`- 结果与去向：${decision.outcome} → ${decision.target}`, `- Outcome and target: ${decision.outcome} → ${decision.target}`),
+        ...(decision.revision ? [L(`- 代码版本：${decision.revision}`, `- Code revision: ${decision.revision}`)] : []),
+        ...(decision.feedback ? [L(`- 意见：${decision.feedback}`, `- Feedback: ${decision.feedback}`)] : []),
       )
     }
   }
   if (run.preflight?.warnings.length) {
-    lines.push('', '## 启动时风险提醒', ...run.preflight.warnings.map(warning => `- ${warning}`))
+    lines.push('', L('## 启动时风险提醒', '## Startup warnings'), ...run.preflight.warnings.map(warning => `- ${warning}`))
   }
   return lines.join('\n')
 }

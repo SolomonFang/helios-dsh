@@ -4,6 +4,8 @@ import { registerCommands } from './commands.js'
 import { HeliosService } from './runner.js'
 import { registerTools } from './tools.js'
 import type { DeliveryMode } from './domain.js'
+import { detectLanguage } from './i18n.js'
+import type { LanguageSetting } from './language.js'
 
 export const name = 'helios'
 export const inject = ['commands', 'tools', 'subagents', 'sessionPersistence', 'systemPrompt']
@@ -15,6 +17,7 @@ export interface Config {
   configPath: string
   repositoryRoots: Volatile<string>
   autoDispatch: Volatile<boolean | null>
+  language: Volatile<LanguageSetting>
   defaultMode: Volatile<DeliveryMode>
   worktreeIsolation: Volatile<boolean>
   requireWorktreeIsolation: Volatile<boolean>
@@ -38,6 +41,7 @@ export const Config = z.object({
   configPath: z.string().default(''),
   repositoryRoots: z.string().default('').volatile(),
   autoDispatch: z.boolean().default(false).volatile(),
+  language: z.union(['auto', 'zh', 'en'] as const).default('auto').volatile(),
   defaultMode: z.union(['fast', 'standard', 'strict'] as const).default('standard').volatile(),
   worktreeIsolation: z.boolean().default(true).volatile(),
   requireWorktreeIsolation: z.boolean().default(false).volatile(),
@@ -61,6 +65,7 @@ Do not start Helios for ordinary Q&A, repository explanation, a small direct edi
 
 export function apply(ctx: Context, config: Config): void {
   const service = new HeliosService(ctx, {
+    language: () => detectLanguage(config.language.get()),
     ...(config.configPath ? { configPath: config.configPath } : {}),
     repositoryRoots: () => config.repositoryRoots.get().split(/\r?\n/).map(path => path.trim()).filter(Boolean),
     promptFor: (id) => AGENT_IDS.includes(id as BuiltinAgentId) ? config[`${id as BuiltinAgentId}Prompt`].get() : '',

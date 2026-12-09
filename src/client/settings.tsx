@@ -12,6 +12,7 @@ export interface HeliosSettingsValue {
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
+  language: 'auto' | 'zh' | 'en'
   repositoryRoots: string
   requirementsPrompt: string
   designPrompt: string
@@ -326,6 +327,15 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             </div>
             <select aria-label={t('settings.concurrency.selectLabel')} value={value.maxConcurrentRuns ?? 2} disabled={!snapshot.writable || savingFields.has('maxConcurrentRuns')} onChange={event => void saveField('maxConcurrentRuns', Number(event.currentTarget.value))} style={{ minHeight: 38, minWidth: 112, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}>
               {[1, 2, 3, 4, 6, 8].map(count => <option key={count} value={count}>{t('settings.concurrency.option', { count })}</option>)}
+            </select>
+          </div>
+          <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+            <div style={{ flex: 1, minWidth: 240 }}>
+              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.language.title')}</h4>
+              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.language.description')}</div>
+            </div>
+            <select aria-label={t('settings.language.selectLabel')} value={value.language ?? 'auto'} disabled={!snapshot.writable || savingFields.has('language')} onChange={event => void saveField('language', event.currentTarget.value)} style={{ minHeight: 38, minWidth: 132, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}>
+              {(['auto', 'zh', 'en'] as const).map(id => <option key={id} value={id}>{t(`settings.language.option.${id}`)}</option>)}
             </select>
           </div>
           <div className="helios-workflow-list">

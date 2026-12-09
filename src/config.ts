@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { load } from 'js-yaml'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
+import type { HeliosLanguage } from './language.js'
 import {
   agentDefinitionSchema,
   userConfigSchema,
@@ -48,6 +49,38 @@ const defaultAgents: Record<string, AgentDefinition> = {
     instructions: '只解决当前隔离 Worktree 中的 Git 冲突，不修改原始仓库，也不执行改变历史或状态的 git 命令。直接编辑冲突文件并删除冲突标记，完成后说明每个文件的解决方式。',
   }),
 }
+
+const englishAgents: Record<string, { description: string; instructions: string }> = {
+  requirements: {
+    description: 'Requirements analysis: scope, constraints, acceptance criteria, risks and open questions',
+    instructions: 'Analyze only; do not modify files. Infer the relevant candidate repositories from the task and read the necessary code instead of asking the user to list them. When the requirement is clear, produce an executable specification, list the absolute paths of the involved repositories and the selection rationale in the artifact, and return the same paths in repositoryPaths. Return needs_clarification when the affected repositories or another material ambiguity cannot be resolved. Emit at least one acceptance criterion with a stable ID such as AC-001 and initial status=pending; later stages must preserve these IDs and texts verbatim.',
+  },
+  design: {
+    description: 'Technical design: implementation plan, impact and verification strategy grounded in the repository',
+    instructions: 'Read-only exploration and design; do not modify files. Reuse existing structures first and specify the files, interfaces, data flow, compatibility concerns and test plan. Preserve every acceptance criterion ID and text verbatim, and explain the implementation location and verification for each criterion; mark criteria that do not apply to this repository as not_applicable, never pending.',
+  },
+  development: {
+    description: 'Development: implement the design and add the necessary tests',
+    instructions: 'Implement the approved design, follow the project conventions and add tests. Do not commit, push, rebase or switch branches. Summarize the changes and executed checks. Preserve every acceptance criterion ID and text verbatim, update each status, and add kind=code evidence whose reference is the actual file path or interface; mark criteria that do not apply to this repository as not_applicable.',
+  },
+  review: {
+    description: 'Code review: correctness, regression risk and test coverage of the current changes',
+    instructions: 'Read-only review; do not modify files. Check the actual diff against the requirements and design. When helios_git_diff returns complete=false, disclose the uncovered scope; never describe an incomplete diff as a complete review. Return approved when there are no blocking issues, otherwise changes_requested. Findings must include severity and message and should include file and line; approved must not contain critical or high findings. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable; when approved, every applicable criterion must be met with both code and review evidence.',
+  },
+  testing: {
+    description: 'Testing: identify and run the relevant project checks and report real results',
+    instructions: 'Identify the project standard test commands and run the relevant checks. Do not modify product code or tests to hide failures. Record the real name, status, command and key output of every check in checks; return passed only when all checks pass, otherwise failed. passed requires at least one passed check, no failed check, and every applicable acceptance criterion met with both code and test evidence whose reference is the real command or test file. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable.',
+  },
+  'conflict-fix': {
+    description: 'Conflict repair: resolve rebase conflicts inside the isolated worktree',
+    instructions: 'Resolve only the Git conflicts in the current isolated worktree. Do not modify the original repository and do not run Git commands that change history or state. Edit the conflicted files directly, remove the conflict markers, and explain how each file was resolved.',
+  },
+}
+
+const defaultAgentsEn: Record<string, AgentDefinition> = Object.fromEntries(Object.entries(defaultAgents).map(([id, agent]) => [
+  id,
+  agentDefinitionSchema.parse({ ...agent, ...(englishAgents[id] ?? {}) }),
+]))
 
 /** Built-in conflict-fix definition; differences from it are user overrides. */
 export const BUILTIN_CONFLICT_FIX: AgentDefinition = defaultAgents['conflict-fix'] as AgentDefinition
@@ -148,18 +181,18 @@ function readConfig(path: string): UserConfig & { sources: string[] } {
   return { ...parsed, sources: [path] }
 }
 
-function initialConfig(): ResolvedConfig {
-  return { repositoryRoots: [], agents: defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'] }
+function initialConfig(language: HeliosLanguage): ResolvedConfig {
+  return { repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'] }
 }
 
-export function loadResolvedConfig(cwd: string, explicitPath?: string): ResolvedConfig {
+export function loadResolvedConfig(cwd: string, explicitPath?: string, language: HeliosLanguage = 'zh'): ResolvedConfig {
   const paths = explicitPath
     ? [isAbsolute(explicitPath) ? explicitPath : resolve(cwd, explicitPath)]
     : [
         join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.yml'),
         join(cwd, '.helios.yml'),
       ]
-  let config = initialConfig()
+  let config = initialConfig(language)
   for (const path of paths) {
     if (!existsSync(path)) continue
     try {

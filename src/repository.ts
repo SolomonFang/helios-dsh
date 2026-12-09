@@ -2,6 +2,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
 import { runGit } from './git.js'
+import { pick, type HeliosLanguage } from './language.js'
 
 const maxDepth = 5
 const maxRepositories = 200
@@ -64,7 +65,7 @@ async function hasGitMarker(path: string): Promise<boolean> {
   }
 }
 
-export async function discoverRepositories(cwd: string, configuredRoots: string[]): Promise<RepositoryDiscovery> {
+export async function discoverRepositories(cwd: string, configuredRoots: string[], language: HeliosLanguage = 'zh'): Promise<RepositoryDiscovery> {
   const primary = await repositoryRoot(cwd)
   const roots: string[] = []
   const warnings: string[] = []
@@ -82,7 +83,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
       if (!roots.includes(canonical)) roots.push(canonical)
     } catch {
       complete = false
-      warnings.push(`无法访问授权目录：${expanded}`)
+      warnings.push(pick(language, `无法访问授权目录：${expanded}`, `Cannot access authorized directory: ${expanded}`))
     }
   }
 
@@ -96,7 +97,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
     visited += 1
     if (visited > maxDirectories) {
       complete = false
-      warnings.push(`扫描目录超过 ${maxDirectories} 个，结果可能不完整；请缩小授权目录范围。`)
+      warnings.push(pick(language, `扫描目录超过 ${maxDirectories} 个，结果可能不完整；请缩小授权目录范围。`, `Scanned more than ${maxDirectories} directories; results may be incomplete. Narrow the authorized roots.`))
       break
     }
 
@@ -105,7 +106,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
       if (!repositories.has(root)) {
         if (repositories.size >= maxRepositories) {
           complete = false
-          warnings.push(`发现仓库超过 ${maxRepositories} 个，结果可能不完整；请缩小授权目录范围。`)
+          warnings.push(pick(language, `发现仓库超过 ${maxRepositories} 个，结果可能不完整；请缩小授权目录范围。`, `Found more than ${maxRepositories} repositories; results may be incomplete. Narrow the authorized roots.`))
           stopped = true
           break
         }
@@ -118,7 +119,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
       entries = await readdir(item.path, { withFileTypes: true })
     } catch {
       complete = false
-      warnings.push(`无法读取目录：${item.path}`)
+      warnings.push(pick(language, `无法读取目录：${item.path}`, `Cannot read directory: ${item.path}`))
       continue
     }
     if (item.depth >= maxDepth) {
@@ -133,7 +134,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
       if (queued.has(path)) continue
       if (queued.size >= maxDirectories) {
         complete = false
-        warnings.push(`扫描目录超过 ${maxDirectories} 个，结果可能不完整；请缩小授权目录范围。`)
+        warnings.push(pick(language, `扫描目录超过 ${maxDirectories} 个，结果可能不完整；请缩小授权目录范围。`, `Scanned more than ${maxDirectories} directories; results may be incomplete. Narrow the authorized roots.`))
         stopped = true
         break
       }
@@ -144,7 +145,7 @@ export async function discoverRepositories(cwd: string, configuredRoots: string[
 
   if (depthLimited) {
     complete = false
-    warnings.push(`扫描深度达到 ${maxDepth} 层，更深目录未扫描；结果可能不完整，请缩小授权目录范围。`)
+    warnings.push(pick(language, `扫描深度达到 ${maxDepth} 层，更深目录未扫描；结果可能不完整，请缩小授权目录范围。`, `Repository discovery stopped at the ${maxDepth}-level depth cap; deeper directories were not scanned. Narrow the authorized roots.`))
   }
 
   return {

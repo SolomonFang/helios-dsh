@@ -203,7 +203,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
           case 'summary': {
             const run = await service.get(agent, rest[0])
             if (run.status !== 'completed') return { kind: 'error', text: `Run ${run.id} is ${run.status}; the delivery summary is available after completion.` }
-            return { kind: 'success', text: buildDeliverySummary(run) }
+            return { kind: 'success', text: buildDeliverySummary(run, service.language()) }
           }
           default:
             return { kind: 'error', text: `Unknown action: ${action}\n\n${HELP}` }
