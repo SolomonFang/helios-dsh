@@ -46,18 +46,6 @@ export const runCenterDetailStyles = `
   .helios-run-center-filters button {
     grid-column: 1 / -1;
   }
-  .helios-run-center-item {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .helios-run-center-item-title span {
-    flex-shrink: 1;
-  }
-  .helios-run-center-item-actions {
-    justify-content: flex-start;
-    max-width: 100%;
-  }
-  .helios-run-center-item-actions button,
   .helios-run-center-filters button,
   .helios-run-center-filters select,
   .helios-run-center-header {
