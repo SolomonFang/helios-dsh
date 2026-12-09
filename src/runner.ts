@@ -848,10 +848,14 @@ export class HeliosService extends TypertRemoteService {
       if (needsClarification && !normalizedFeedback) {
         throw new Error('Please answer the clarification questions before resuming.')
       }
-      if (run.error && definition && stage && stage.status !== 'waiting_approval') {
+      const failure = run.isolationBlockedPaths?.length ? undefined : run.error
+      if (failure && definition && stage && stage.status !== 'waiting_approval') {
         definition.maxVisits = Math.min(100, Math.max(definition.maxVisits, stage.visits + 1))
       }
       if (normalizedFeedback) run.feedback = normalizedFeedback
+      // A fresh child starts without the failed attempt's conversation. Give it
+      // the failure reason as explicit feedback so a retry does not begin blind.
+      else if (failure && stage?.status !== 'waiting_approval') run.feedback = failure
       delete run.error
       if (stage?.status === 'waiting_approval') {
         run.status = 'waiting_approval'
@@ -875,6 +879,7 @@ export class HeliosService extends TypertRemoteService {
       if (stage.visits >= 100) throw new Error('Stage attempt limit (100) reached; start a new run instead.')
       const normalizedFeedback = normalizeFeedback(feedback)
       if (normalizedFeedback) run.feedback = normalizedFeedback
+      else if (run.error) run.feedback = run.error
       delete run.error
       definition.maxVisits = Math.max(definition.maxVisits, stage.visits + 1)
       stage.status = 'pending'

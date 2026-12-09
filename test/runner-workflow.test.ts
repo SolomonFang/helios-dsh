@@ -360,8 +360,9 @@ workflows:
     const run = await service!.start(agent, 'classify once', 'assess')
     const failed = await waitFor(run.id, r => r.status === 'failed')
     expect(failed.error).toContain('Workflow failed at stage classify')
-    await service!.retry(agent, 'apply the missing evidence', run.id)
+    await service!.retry(agent, undefined, run.id)
     const done = await waitFor(run.id, r => r.status === 'completed')
+    expect(JSON.stringify(activationOptions.at(-1)?.prompt)).toContain('Workflow failed at stage classify')
     expect(done.stages.classify?.history.map(execution => execution.output?.outcome)).toEqual(['blocked', 'ready'])
   })
 

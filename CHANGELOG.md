@@ -6,6 +6,7 @@
 
 - **Control commands pin the card's run**: a feedback body that mentions `--run` no longer drops the run id, so a multi-run session cannot approve or reject the wrong run.
 - **Mode switch dispatch**: `helios_start` visibility now follows the latest `agent-preset/selected` event instead of the session-creation header. A session created in standard mode and then switched to Helios keeps the dispatch tool, so the read-only dispatcher no longer answers with code it cannot write.
+- **Retry context**: a stage retry or resume without user notes now passes the failed attempt's error into the fresh child prompt as feedback, so the new attempt starts with the actual failure instead of only upstream artifacts.
 - **Sensitive-file filtering**: `helios_git_diff` omits both ends of a sensitive rename/copy, and legacy deliveries containing sensitive files are refused at apply time. `.env.example`/`.env.template` and nested source directories such as `src/credentials/` are no longer treated as secrets.
 - **Integration limits**: up to 50 repositories can merge, detached-HEAD sources fast-forward, and repository discovery reports when the 5-level depth cap truncates the result.
 - **Tool exposure**: `helios_start` is only visible in the Helios delivery-chain mode or when auto-dispatch is enabled; `helios_git_diff` is limited to the root agent, Helios agents, and Helios worktrees.
