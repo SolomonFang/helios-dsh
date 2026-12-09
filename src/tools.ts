@@ -13,17 +13,33 @@ export interface ToolOptions {
   autoDispatch?: () => boolean
 }
 
-function presetOf(agent: Agent): string | undefined {
-  return agent.session.header.agentPreset
+interface PresetReader {
+  presetForSession(session: unknown): string | null
+}
+
+/**
+ * Resolve the session's current preset.
+ *
+ * The durable header records the preset at creation; switching the mode later
+ * appends `agent-preset/selected`, so the header alone can be stale. The
+ * registry exposes the latest selection synchronously.
+ */
+export function currentPreset(ctx: Context, agent: Agent): string | undefined {
+  const reader = ctx.get('agentPresets') as PresetReader | undefined
+  try {
+    return reader?.presetForSession(agent.session) ?? agent.session.header.agentPreset
+  } catch {
+    return agent.session.header.agentPreset
+  }
 }
 
 /** `helios` starts a run; only that mode or the explicit auto-dispatch setting may. */
-export function isHeliosStartAllowed(agent: Agent, autoDispatch: boolean): boolean {
-  return autoDispatch || presetOf(agent) === 'helios'
+export function isHeliosStartAllowed(ctx: Context, agent: Agent, autoDispatch: boolean): boolean {
+  return autoDispatch || currentPreset(ctx, agent) === 'helios'
 }
 
-function isHeliosStageAgent(agent: Agent): boolean {
-  const preset = presetOf(agent)
+function isHeliosStageAgent(ctx: Context, agent: Agent): boolean {
+  const preset = currentPreset(ctx, agent)
   return preset === 'helios' || (preset?.startsWith('helios-') ?? false)
 }
 
@@ -60,14 +76,14 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
   }), {
     when: ({ agent }) => {
       const cwd = agent.session.header.cwd
-      return isRootAgent(ctx, agent) || isHeliosStageAgent(agent) || isHeliosWorktree(cwd)
+      return isRootAgent(ctx, agent) || isHeliosStageAgent(ctx, agent) || isHeliosWorktree(cwd)
         || (cwd ? service.hasRunTarget(agent, cwd) : false)
     },
   })
 
   ctx.tools.register(defineTool({
     name: 'helios_start',
-    description: 'Start a configurable multi-agent software delivery workflow. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
+    description: 'Start a configurable multi-agent software delivery workflow. Use this instead of writing code directly when the task changes the repository. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
     parameters: {
       task: { type: 'string', required: true, description: 'Complete user task and relevant context' },
       workflow: { type: 'string', description: 'Workflow id; defaults to default' },
@@ -77,7 +93,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
     async execute(args, exec) {
       return publicRun(await service.start(requireAgent(exec), args.task, args.workflow, args.mode))
     },
-  }), { when: ({ agent }) => isRootAgent(ctx, agent) && isHeliosStartAllowed(agent, options.autoDispatch?.() ?? true) })
+  }), { when: ({ agent }) => isRootAgent(ctx, agent) && isHeliosStartAllowed(ctx, agent, options.autoDispatch?.() ?? true) })
 
   ctx.tools.register(defineTool({
     name: 'helios_status',
