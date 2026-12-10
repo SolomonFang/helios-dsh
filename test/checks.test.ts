@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'vitest'
+import { crossCheckCoverage } from '../src/checks.js'
+import { coverageSchema } from '../src/domain.js'
+import { globToRegExp, matchesAny } from '../src/glob.js'
+
+describe('glob matching', () => {
+  it('matches basenames and nested paths', () => {
+    expect(globToRegExp('**/*.tsx').test('a.tsx')).toBe(true)
+    expect(globToRegExp('**/*.tsx').test('src/pages/a.tsx')).toBe(true)
+    expect(globToRegExp('**/*.tsx').test('src/a.ts')).toBe(false)
+    expect(globToRegExp('**/locales/**').test('locales/zh.json')).toBe(true)
+    expect(globToRegExp('**/locales/**').test('src/locales/zh.json')).toBe(true)
+    expect(globToRegExp('**/locales/**').test('src/i18n/zh.json')).toBe(false)
+  })
+
+  it('supports single-character wildcards and escaping', () => {
+    expect(globToRegExp('a?.ts').test('ab.ts')).toBe(true)
+    expect(globToRegExp('a?.ts').test('abc.ts')).toBe(false)
+    expect(globToRegExp('a+b.ts').test('a+b.ts')).toBe(true)
+    expect(matchesAny('src/app.yml', ['**/*.yml'])).toBe(true)
+  })
+})
+
+describe('coverage cross-check', () => {
+  const coverage = coverageSchema.parse({
+    cells: [
+      { end: 'frontend', decision: 'change', reason: '页面改造' },
+      { end: 'service', decision: 'change', reason: '接口改造' },
+      { end: 'config', decision: 'no-change', reason: '复用现有配置' },
+      { end: 'custom', decision: 'change', reason: '未知端' },
+    ],
+  })
+
+  it('accepts matching files and reports contradictions', () => {
+    const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', 'src/app.yml'], {}, 'zh')
+    expect(findings).toHaveLength(2)
+    expect(findings.some(finding => finding.message.includes('service'))).toBe(true)
+    expect(findings.some(finding => finding.message.includes('config'))).toBe(true)
+  })
+
+  it('stays quiet when every claim matches the diff', () => {
+    const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', 'src/service/Order.java'], {}, 'zh')
+    expect(findings.some(finding => finding.message.includes('frontend'))).toBe(false)
+    expect(findings.some(finding => finding.message.includes('service'))).toBe(false)
+  })
+
+  it('skips unknown ends and accepts pattern overrides', () => {
+    const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', 'src/service/Order.java'], { config: ['src/app.yml'] }, 'zh')
+    expect(findings.some(finding => finding.message.includes('custom'))).toBe(false)
+    expect(findings.some(finding => finding.message.includes('config'))).toBe(false)
+  })
+})

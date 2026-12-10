@@ -9,9 +9,19 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, clipText } from './aggregate.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, stageOutputSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type RepositoryExecution, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
+import { deliveryModeSchema, stageOutputSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
 import { formatAcceptanceCriterion, formatFinding, formatValidationCheck, latestOutput, type RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
+import { expandBranchCandidates, parseRequirementIdentity } from './identity.js'
+import { isAncestor, resolveBaselineBranch } from './identity-git.js'
+import { checkRequirementCard } from './card-check.js'
+import { collectSpec, fetchDoc } from './spec.js'
+import { buildClarifications } from './clarify.js'
+import { evaluateCoverage, endLabel, REQUIRED_ENDS } from './coverage.js'
+import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
+import { buildLanePlan } from './lanes.js'
+import { crossCheckCoverage } from './checks.js'
+import { contractSummary, evaluateContract } from './contract.js'
 import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
 import { assertDeliveryCheckpoint, checkpointDelivery, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
@@ -158,6 +168,9 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
   const requirementsStage = stageId === 'requirements' || preset === 'helios-requirements'
   if (requirementsStage && output.outcome === 'completed' && !output.acceptanceCriteria.length) {
     throw new Error('Requirements cannot complete without at least one acceptance criterion.')
+  }
+  if (requirementsStage && output.outcome === 'completed' && (run.spec?.decisionTables ?? 0) > 0 && !output.contract) {
+    throw new Error(`The requirement package contains ${run.spec?.decisionTables} decision table(s); the requirements stage must return contract.dimensions and contract.rows so undefined combinations can be checked.`)
   }
   const baseline = acceptanceBaseline(run, stageId)
   if (baseline) {
@@ -344,6 +357,23 @@ export class HeliosService extends TypertRemoteService {
         throw new Error(`An active run already exists for this task: ${duplicate.id} (${duplicate.status}). Resume or cancel it before starting a duplicate.`)
       }
       const config = this.config(agent)
+      const workspace = cwdOf(agent)
+      const resolvedIdentity = await this.resolveIdentity(workspace, task.trim(), config.identity)
+      const identity = resolvedIdentity.identity
+      const specIntake = config.spec.enabled
+        ? await collectSpec({
+            task: task.trim(),
+            ...(resolvedIdentity.cardText ? { extraText: resolvedIdentity.cardText } : {}),
+            settings: config.spec,
+            language: this.language(),
+          })
+        : undefined
+      if (specIntake?.error && config.spec.onUnreadable === 'block') {
+        throw new Error(pick(this.language(),
+          `需求包读取失败：${specIntake.error}。请确认 PRD 链接可访问且 lark-cli 已登录，或设置 spec.onUnreadable=warn。`,
+          `Could not read the requirement package: ${specIntake.error}. Confirm the PRD link is reachable and lark-cli is signed in, or set spec.onUnreadable=warn.`,
+        ))
+      }
       const configuredWorkflow = config.workflows[workflowId]
       if (!configuredWorkflow) throw new Error(`Unknown workflow: ${workflowId}`)
       const workflow = workflowId === 'default' ? workflowForMode(configuredWorkflow, selectedMode, this.options.enabledFor) : configuredWorkflow
@@ -354,12 +384,15 @@ export class HeliosService extends TypertRemoteService {
         return [id, definition]
       }))
       const now = new Date().toISOString()
-      const workspace = cwdOf(agent)
       // Repository discovery and the Git baseline can walk tens of thousands of
       // directories. Create the run first and finish preflight in the background
       // so the tool call (and the card) is not blocked; the workflow loop awaits
       // the same promise before the requirements prompt needs the candidate list.
       const preflightWarnings: string[] = []
+      if (identity?.warnings.length) preflightWarnings.push(...identity.warnings)
+      for (const finding of specIntake?.bundle.findings ?? []) {
+        if (finding.severity !== 'info') preflightWarnings.push(finding.message)
+      }
       const forkAgents = usedAgentIds.filter(id => agents[id]?.backend === 'fork')
       if (forkAgents.length) {
         preflightWarnings.push(`backend=fork 的子 Agent（${forkAgents.join('、')}）不应用 agentPreset；preset 工具与提示词不会生效。`)
@@ -373,6 +406,8 @@ export class HeliosService extends TypertRemoteService {
         workflowId,
         mode: selectedMode,
         task: task.trim(),
+        ...(identity ? { identity } : {}),
+        ...(specIntake ? { spec: specIntake.bundle } : {}),
         status: 'running',
         currentStage: workflow.entry,
         repositoryTargets: [],
@@ -388,6 +423,7 @@ export class HeliosService extends TypertRemoteService {
           checkedAt: now,
         },
         approvalHistory: [],
+        clarifications: [],
         workflow: structuredClone(workflow),
         agents,
         stages: Object.fromEntries(Object.keys(workflow.stages).map((id) => [id, { visits: 0, status: 'pending', history: [] }])),
@@ -400,6 +436,117 @@ export class HeliosService extends TypertRemoteService {
       this.drive(agent, run)
       return run
     })
+  }
+
+  /**
+   * Read the requirement identity and map the iteration id to a Git baseline.
+   *
+   * A configured `require` turns a missing identity into a hard block before the
+   * run exists. Baseline problems follow `identity.baseline`: warn (default) or
+   * block. Git failures never block, because an unavailable repository is an
+   * infrastructure problem, not a wrong requirement.
+   */
+  private async resolveIdentity(workspace: string, task: string, settings: IdentityConfig): Promise<{ identity?: RunIdentity; cardText?: string }> {
+    const language = this.language()
+    let cardText: string | undefined
+    const parsed = parseRequirementIdentity(task, settings.titlePattern)
+    if (!parsed) {
+      if (settings.require) {
+        throw new Error(pick(language,
+          '无法从任务文本解析需求号与迭代号。请在标题中使用「er-123456【270115】【平台】标题」格式，或提供「需求号：」「迭代号：」两行；也可在配置中设置 identity.require=false。',
+          'Could not read the requirement id and iteration id from the task. Use a title such as "er-123456【270115】【platform】title", or add "Requirement:" and "Iteration:" lines; set identity.require=false to opt out.',
+        ))
+      }
+      return {}
+    }
+    const identity: RunIdentity = {
+      requirementId: parsed.requirementId,
+      iterationId: parsed.iterationId,
+      ...(parsed.platform ? { platform: parsed.platform } : {}),
+      title: parsed.title,
+      baselineCandidates: expandBranchCandidates(parsed, settings.branchPatterns),
+      warnings: [],
+    }
+    if (settings.cardCheck.enabled) {
+      const card = await checkRequirementCard(parsed, settings.cardCheck)
+      if (!card.ok) {
+        throw new Error(pick(language,
+          `需求卡校验失败：${card.error ?? 'unknown error'}。请确认 ${parsed.requirementId} 可访问，或检查 identity.cardCheck.command 配置。`,
+          `Requirement card check failed: ${card.error ?? 'unknown error'}. Confirm ${parsed.requirementId} is reachable, or check identity.cardCheck.command.`,
+        ))
+      }
+      cardText = card.body
+      identity.card = {
+        issueNumber: card.issueNumber ?? parsed.requirementId,
+        title: card.title ?? '',
+        project: card.project ?? settings.cardCheck.project,
+        ...(card.status ? { status: card.status } : {}),
+        ...(card.priority ? { priority: card.priority } : {}),
+        checkedAt: new Date().toISOString(),
+      }
+      if (card.mismatch) {
+        const message = pick(language,
+          `需求卡与任务不一致（${card.mismatchReason ?? 'title'}）：卡面「${card.title}」/ 任务「${parsed.title}」（迭代 ${parsed.iterationId}）。`,
+          `The requirement card does not match the task (${card.mismatchReason ?? 'title'}): card "${card.title}" vs task "${parsed.title}" (iteration ${parsed.iterationId}).`,
+        )
+        if (settings.cardCheck.mismatch === 'block') throw new Error(message)
+        identity.warnings.push(message)
+      }
+    }
+    if (settings.baseline === 'off' || !identity.baselineCandidates.length) return { identity, ...(cardText ? { cardText } : {}) }
+    const resolution = await resolveBaselineBranch(workspace, identity.baselineCandidates)
+    if (resolution.branch) {
+      identity.baselineBranch = resolution.branch
+      const ancestor = await isAncestor(workspace, resolution.branch)
+      if (ancestor === false) {
+        identity.warnings.push(pick(language,
+          `当前 HEAD 不是基线分支 ${resolution.branch} 的后代，可能从错误的分支开始开发。`,
+          `HEAD is not a descendant of the baseline branch ${resolution.branch}; the run may have started from the wrong branch.`,
+        ))
+      }
+      return { identity, ...(cardText ? { cardText } : {}) }
+    }
+    if (resolution.error && resolution.error !== 'not a Git work tree') {
+      identity.warnings.push(pick(language,
+        `无法解析基线分支：${resolution.error}`,
+        `Could not resolve the baseline branch: ${resolution.error}`,
+      ))
+      return { identity, ...(cardText ? { cardText } : {}) }
+    }
+    const matched = resolution.matches.length ? resolution.matches.join('、') : '无'
+    const message = pick(language,
+      `迭代号 ${identity.iterationId} 无法映射到唯一基线分支（候选：${identity.baselineCandidates.join('、')}；匹配：${matched}）。`,
+      `Iteration ${identity.iterationId} does not map to a unique baseline branch (candidates: ${identity.baselineCandidates.join(', ')}; matches: ${matched}).`,
+    )
+    if (settings.baseline === 'block') throw new Error(message)
+    identity.warnings.push(message)
+    return { identity, ...(cardText ? { cardText } : {}) }
+  }
+
+  /**
+   * Re-read the PRD revision before a stage and stop the run when it changed.
+   *
+   * The bundle is refreshed so downstream prompts see the new sections, the
+   * frozen contract is dropped, and the run pauses for a human decision instead
+   * of silently building against two different versions of the requirement.
+   */
+  private async watchRequirementPackage(agent: Agent, run: RunSnapshot, stageId: string): Promise<void> {
+    if (!run.spec) return
+    if (stageId === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
+    const settings = this.config(agent).spec
+    if (!settings.enabled || !settings.watchRevision) return
+    const source = run.spec.sources.find(item => item.kind === 'prd' && item.status === 'ok')
+    if (!source?.ref) return
+    const fresh = await fetchDoc({ cli: settings.cli, timeoutMs: settings.timeoutMs }, source.ref)
+    if (fresh.status !== 'ok' || !fresh.revision || fresh.revision === source.revision) return
+    const intake = await collectSpec({ task: source.ref + '\n' + run.task, settings, language: this.language() })
+    if (!intake.error) run.spec = intake.bundle
+    run.specDrift = { from: source.revision, to: fresh.revision, detectedAt: new Date().toISOString() }
+    delete run.contractFreeze
+    throw new Error(pick(this.language(),
+      `PRD 已更新（revision ${source.revision} → ${fresh.revision}），已冻结的契约与已通过的阶段可能过期。请检查变更后 resume，或取消并重新启动。`,
+      `The PRD changed (revision ${source.revision} → ${fresh.revision}); frozen contracts and approved stages may be stale. Review the change and resume, or cancel and restart.`,
+    ))
   }
 
   /**
@@ -978,6 +1125,15 @@ export class HeliosService extends TypertRemoteService {
         return run
       }
       const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback
+      const preset = run.agents[definition.agent]?.preset
+      const designApproval = stageId === 'design' || preset === 'helios-design'
+      if (designApproval && output.interfaces?.length) {
+        const hash = hashInterfaces(output.interfaces)
+        if (run.publish && run.publish.status !== 'skipped' && run.publish.hash && run.publish.hash !== hash) {
+          throw new Error('The interface contract changed after it was published; rerun design and republish before approval.')
+        }
+        run.contractFreeze = buildFreeze(output.interfaces, run.publish?.revisionAfter ?? '')
+      }
       const { repositoryRevisions, revision } = await this.decisionRevisions(agent, run, execution)
       stage.status = 'completed'
       const target = transition(run, output.outcome)
@@ -1195,6 +1351,8 @@ export class HeliosService extends TypertRemoteService {
     const stage = run.stages[stageId]
     const profile = definition ? run.agents[definition.agent] : undefined
     if (!definition || !stage || !profile) throw new Error(`Missing stage or agent definition: ${stageId}`)
+    const designLike = stageId === 'design' || profile.preset === 'helios-design'
+    if (designLike) delete run.contractFreeze
     const discoveryStage = stageId === 'requirements' && (!run.isolationRequired || (profile.preset === 'helios-requirements' && profile.backend !== 'fork'))
     if (!discoveryStage && !await this.prepareTargets(entry, run)) return false
     if (!this.canPrepareTargets(entry, run)) return false
@@ -1235,6 +1393,7 @@ export class HeliosService extends TypertRemoteService {
       return true
     }
     try {
+      await this.watchRequirementPackage(agent, run, stageId)
       if (await returnToDevelopment()) return false
       if (parallelReadOnly) {
         await mapConcurrent(targets, 4, async (target, index) => {
@@ -1248,6 +1407,73 @@ export class HeliosService extends TypertRemoteService {
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
       const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions, this.language())
+      if (designLike && run.spec) {
+        if (!aggregated.output.coverage) {
+          throw new Error('Design must return coverage.cells so every required end is accounted for.')
+        }
+        const evaluation = evaluateCoverage(aggregated.output.coverage, this.language())
+        for (const finding of evaluation.findings) {
+          if (aggregated.output.findings.length >= 50) break
+          aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+        }
+        if (evaluation.missing.length) {
+          throw new Error('Coverage matrix is missing required ends: ' + evaluation.missing.join(', '))
+        }
+        if (aggregated.output.coverage) {
+          run.coverage = aggregated.output.coverage
+          run.lanes = buildLanePlan(aggregated.output.coverage, this.config(agent).lanes.owners)
+        }
+      }
+      const interfaceSource = designLike ? run.spec?.sources.find(source => source.kind === 'interface-doc') : undefined
+      if (interfaceSource) {
+        if (!aggregated.output.interfaces?.length) {
+          throw new Error('Design must return interfaces (name, method, path, request/response fields) because the requirement links an interface document.')
+        }
+        const publish = await publishInterfaces({
+          endpoints: aggregated.output.interfaces,
+          target: interfaceSource.ref,
+          ...(run.identity ? { identity: run.identity } : {}),
+          settings: this.config(agent).publish,
+          language: this.language(),
+        })
+        if (publish.status === 'already-written' && run.publish && run.publish.hash && run.publish.hash !== publish.hash) {
+          aggregated.warnings.push(pick(this.language(),
+            '接口契约已变化，但目标文档已存在 Helios 契约段，未自动更新；请删除旧段后重跑。',
+            'The interface contract changed, but the target document already has a Helios section; delete it and rerun to update.',
+          ))
+        }
+        run.publish = publish
+        if (publish.status === 'failed') throw new Error('接口文档回写失败：' + publish.reason)
+        if (publish.reason) aggregated.warnings.push(publish.reason)
+      }
+      const reviewLike = stageId === 'review' || profile.preset === 'helios-review'
+      if (reviewLike && run.coverage && run.changes) {
+        const settings = this.config(agent).checks
+        if (settings.enabled) {
+          const files = run.changes.sets.flatMap(set => set.files.map(file => file.path))
+          for (const finding of crossCheckCoverage(run.coverage, files, settings.endPatterns, this.language())) {
+            if (aggregated.output.findings.length >= 50) break
+            aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+          }
+        }
+      }
+      if (aggregated.output.contract) {
+        const evaluation = evaluateContract(aggregated.output.contract)
+        aggregated.output.contract.undefinedCells = evaluation.undefinedCells
+        for (const finding of evaluation.findings) {
+          if (aggregated.output.findings.length >= 50) break
+          aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+        }
+        if (stageId === 'requirements' || profile.preset === 'helios-requirements') {
+          run.clarifications = buildClarifications(aggregated.output.contract, evaluation, this.language())
+        }
+        if (evaluation.undefinedCells.length) {
+          aggregated.warnings.push(pick(this.language(),
+            `决策表有 ${evaluation.undefinedCells.length} 个未定义组合（共 ${evaluation.totalCells} 个），需要澄清或显式标记为假设。`,
+            `The decision table has ${evaluation.undefinedCells.length} undefined combinations out of ${evaluation.totalCells}; clarify them or record them as assumptions.`,
+          ))
+        }
+      }
       validateEvidence(run, stageId, profile.preset, aggregated.output)
       if (await returnToDevelopment()) return false
       if (isDevelopment(stageId, profile.preset) && aggregated.output.outcome === 'completed') {
@@ -1388,6 +1614,47 @@ export class HeliosService extends TypertRemoteService {
         `工作流: ${run.workflowId}\n当前阶段: ${stageId}\n当前仓库执行目录: ${target.path}\n原始仓库: ${target.sourcePath}\n是否隔离 Worktree: ${target.isolated ? '是' : '否'}\n原始任务:\n${run.task}`,
         `Workflow: ${run.workflowId}\nCurrent stage: ${stageId}\nCurrent repository directory: ${target.path}\nOriginal repository: ${target.sourcePath}\nIsolated worktree: ${target.isolated ? 'yes' : 'no'}\nOriginal task:\n${run.task}`,
       ),
+      ...(run.identity ? [L(
+        `需求身份：需求号 ${run.identity.requirementId}；迭代号 ${run.identity.iterationId}${run.identity.platform ? `；平台 ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `；基线分支 ${run.identity.baselineBranch}` : ''}。产物、提交说明与接口文档标题都必须保留这两个号。`,
+        `Requirement identity: ${run.identity.requirementId}; iteration ${run.identity.iterationId}${run.identity.platform ? `; platform ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `; baseline branch ${run.identity.baselineBranch}` : ''}. Keep both ids in artifacts, commit messages and interface-document titles.`,
+      )] : []),
+      ...(run.spec ? [L(
+        `需求包检查：资源 ${run.spec.sources.length} 个；未填写章节：${run.spec.blankSections.join('、') || '无'}；提示：${run.spec.findings.slice(0, 5).map(finding => finding.message).join('；') || '无'}。`,
+        `Requirement package: ${run.spec.sources.length} source(s); empty sections: ${run.spec.blankSections.join(', ') || 'none'}; notes: ${run.spec.findings.slice(0, 5).map(finding => finding.message).join('; ') || 'none'}.`,
+      )] : []),
+      ...(() => {
+        const contract = Object.values(run.stages)
+          .flatMap(state => state.history)
+          .map(item => item.output?.contract)
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          .at(-1)
+        if (!contract) return []
+        const undefinedCells = contract.undefinedCells.slice(0, 5).join('；')
+        return [L(
+          `上游决策表：${contractSummary(contract)}${contract.undefinedCells.length ? `；未定义组合：${undefinedCells}` : ''}。存在未定义组合时不得自行假设，先澄清或显式列为假设。`,
+          `Upstream decision table: ${contractSummary(contract)}${contract.undefinedCells.length ? `; undefined: ${undefinedCells}` : ''}. Never assume an undefined combination; clarify it or record it as an assumption.`,
+        )]
+      })(),
+      ...(run.clarifications.length ? [L(
+        `以下缺口已按默认假设继续，请在批准前确认：\n${run.clarifications.map(item => `- ${item.question} → 默认：${item.default}`).join('\n')}`,
+        `The following gaps continued with default assumptions; confirm them before approval:\n${run.clarifications.map(item => `- ${item.question} → default: ${item.default}`).join('\n')}`,
+      )] : []),
+      ...((stageId === 'design' || profile.preset === 'helios-design') && run.spec ? [L(
+        `必须返回 coverage.cells，为下列每个端声明 change / no-change / not-applicable 并给出依据：${REQUIRED_ENDS.map(end => `${end}（${endLabel(end, 'zh')}）`).join('、')}。缺少任何一个端都会导致设计阶段失败；标为 no-change 或 not-applicable 时必须写明依据。`,
+        `You must return coverage.cells declaring change / no-change / not-applicable with a rationale for every end: ${REQUIRED_ENDS.map(end => `${end} (${endLabel(end, 'en')})`).join(', ')}. A missing end fails the design stage; no-change and not-applicable require a rationale.`,
+      )] : []),
+      ...((stageId === 'design' || profile.preset === 'helios-design') && run.spec?.sources.some(source => source.kind === 'interface-doc') ? [L(
+        '需求链接了接口文档，设计必须返回 interfaces：每个接口给出 name、method、path、auth、request/response 字段（name、type、required、description、example）与错误码；插件会把契约渲染后写回该文档。',
+        'The requirement links an interface document, so the design must return interfaces: name, method, path, auth, request/response fields and error codes. The plugin renders the contract into that document.',
+      )] : []),
+      ...(run.contractFreeze ? [L(
+        `已冻结接口契约 ${run.contractFreeze.hash.slice(0, 8)}（${run.contractFreeze.endpoints.length} 个接口：${run.contractFreeze.endpoints.map(item => item.method + ' ' + item.path).join('、')}）。实现不得偏离；需要变更必须回到设计阶段并重新批准。`,
+        `Frozen interface contract ${run.contractFreeze.hash.slice(0, 8)} (${run.contractFreeze.endpoints.length} endpoints: ${run.contractFreeze.endpoints.map(item => item.method + ' ' + item.path).join(', ')}). Do not deviate; changes require returning to design and re-approval.`,
+      )] : []),
+      ...(run.lanes?.lanes.length ? [L(
+        `本次泳道：${run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? '(' + lane.owner + ')' : ''} ${lane.repository || '主工作区'} → ${lane.ends.join('/')}`).join('；')}。`,
+        `Lanes: ${run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? '(' + lane.owner + ')' : ''} ${lane.repository || 'workspace'} → ${lane.ends.join('/')}`).join('; ')}.`,
+      )] : []),
       L('只处理当前仓库内的任务，不要修改其他仓库。当前仓库无需改动时，说明依据并返回对应完成结果。', 'Work only inside the current repository; do not modify other repositories. When this repository needs no change, explain why and return the corresponding completion result.'),
       L('所有产物、摘要、findings、检查说明和验收标准都使用原始任务的语言。', 'Write every artifact, summary, finding, check description and acceptance criterion in the language of the original task.'),
     ]

@@ -1,4 +1,4 @@
-import type { RepositoryExecution, StageOutput } from './domain.js'
+import type { CoverageCell, InterfaceEndpoint, RepositoryExecution, StageOutput } from './domain.js'
 import type { HeliosLanguage } from './language.js'
 
 /** Clip a string to `max` characters, keeping a truncation marker. */
@@ -60,12 +60,39 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   const allFindings = executions.flatMap(item => item.output?.findings.map(finding => ({ ...finding, repository: item.sourcePath })) ?? [])
   const allChecks = executions.flatMap(item => item.output?.checks.map(check => ({ ...check, repository: item.sourcePath })) ?? [])
   const repositoryPaths = [...new Set(outputs.flatMap(output => output.repositoryPaths))]
+  const contracts = outputs.flatMap(output => output.contract ? [output.contract] : [])
+  const contract = contracts[0]
+  const coverageCells: CoverageCell[] = []
+  const coverageSeen = new Set<string>()
+  for (const execution of executions) {
+    for (const cell of execution.output?.coverage?.cells ?? []) {
+      const key = execution.sourcePath + '|' + cell.end
+      if (coverageSeen.has(key)) {
+        warnings.push(`改动面矩阵在 ${execution.sourcePath} 重复声明了端 ${cell.end}，仅保留第一条。`)
+        continue
+      }
+      coverageSeen.add(key)
+      coverageCells.push({ ...cell, repository: execution.sourcePath })
+    }
+  }
+  const coverage = coverageCells.length ? { cells: coverageCells.slice(0, 60) } : undefined
+  const interfaces: InterfaceEndpoint[] = []
+  const interfaceKeys = new Set<string>()
+  for (const execution of executions) {
+    for (const endpoint of execution.output?.interfaces ?? []) {
+      const key = endpoint.method + ' ' + endpoint.path
+      if (interfaceKeys.has(key)) { warnings.push(`接口契约在多个仓库重复声明：${key}，仅保留第一条。`); continue }
+      interfaceKeys.add(key)
+      interfaces.push(endpoint)
+    }
+  }
   if (criteria.size > 50) throw new Error(`Aggregated acceptance criteria exceed the 50 unique ID limit (${criteria.size}). Keep requirement IDs consistent across repositories.`)
   if (fullSummary.length > 4000) warnings.push('聚合摘要超过 4000 字符，已截断；完整内容见各仓库执行记录。')
   if (fullArtifact.length > 200000) warnings.push('聚合产物超过 200000 字符，已截断；完整内容见各仓库执行记录。')
   if (allFindings.length > 50) warnings.push(`聚合 findings 共 ${allFindings.length} 条，仅保留前 50 条。`)
   if (allChecks.length > 50) warnings.push(`聚合验证证据共 ${allChecks.length} 条，仅保留前 50 条。`)
   if (repositoryPaths.length > 50) warnings.push(`聚合仓库路径共 ${repositoryPaths.length} 条，仅保留前 50 条。`)
+  if (contracts.length > 1) warnings.push('多个仓库返回了决策表，仅保留第一份；请确认契约唯一。')
   return {
     output: {
       outcome,
@@ -75,6 +102,9 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       checks: allChecks.slice(0, 50),
       repositoryPaths: repositoryPaths.slice(0, 50),
       acceptanceCriteria: [...criteria.values()],
+      ...(contract ? { contract } : {}),
+      ...(coverage ? { coverage } : {}),
+      ...(interfaces.length ? { interfaces: interfaces.slice(0, 20) } : {}),
     },
     warnings,
   }

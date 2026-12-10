@@ -1,5 +1,6 @@
 import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot, StageFinding, StageOutput, ValidationCheck } from './domain.js'
 
+import { contractSummary } from './contract.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { verificationPlan, verificationResult } from './verification.js'
 
@@ -65,6 +66,18 @@ export function runCenterItem(run: RunSnapshot) {
 
 export type RunCenterItem = ReturnType<typeof runCenterItem>
 
+/** Tool output must stay JSON: optional fields become null instead of undefined. */
+function identityJson(identity: NonNullable<RunSnapshot['identity']>) {
+  return {
+    ...identity,
+    platform: identity.platform ?? null,
+    baselineBranch: identity.baselineBranch ?? null,
+    card: identity.card
+      ? { ...identity.card, status: identity.card.status ?? null, priority: identity.card.priority ?? null }
+      : null,
+  }
+}
+
 export function publicRun(run: RunSnapshot) {
   const stage = run.stages[run.currentStage]
   const execution = stage?.history.at(-1)
@@ -72,6 +85,8 @@ export function publicRun(run: RunSnapshot) {
     id: run.id,
     workflow: run.workflowId,
     mode: run.mode,
+    identity: run.identity ? identityJson(run.identity) : null,
+    ...(run.spec ? { spec: run.spec } : {}),
     status: run.status,
     currentStage: run.currentStage,
     visits: stage?.visits ?? 0,
@@ -115,6 +130,59 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     '',
     L(`- 任务：${run.task}`, `- Task: ${run.task}`),
     L(`- 工作流：${run.workflowId}`, `- Workflow: ${run.workflowId}`),
+    ...(() => {
+      const coverage = Object.values(run.stages)
+        .flatMap(state => state.history)
+        .map(item => item.output?.coverage)
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .at(-1)
+      if (!coverage) return []
+      const change = coverage.cells.filter(cell => cell.decision === 'change').length
+      return [L(
+        `- 改动面：${coverage.cells.length} 个端，其中 ${change} 个需要改动`,
+        `- Impact map: ${coverage.cells.length} ends, ${change} changed`,
+      )]
+    })(),
+    ...(() => {
+      const contract = Object.values(run.stages)
+        .flatMap(state => state.history)
+        .map(item => item.output?.contract)
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .at(-1)
+      if (!contract) return []
+      return [L(
+        `- 决策表：${contractSummary(contract)}${contract.undefinedCells.length ? `（未定义：${contract.undefinedCells.slice(0, 3).join('；')}）` : ''}`,
+        `- Decision table: ${contractSummary(contract)}${contract.undefinedCells.length ? ` (undefined: ${contract.undefinedCells.slice(0, 3).join('; ')})` : ''}`,
+      )]
+    })(),
+    ...(run.clarifications.length ? [L(
+      `- 待确认假设：${run.clarifications.map(item => `${item.question} → ${item.default}`).join('；')}`,
+      `- Assumed gaps: ${run.clarifications.map(item => `${item.question} → ${item.default}`).join('; ')}`,
+    )] : []),
+    ...(run.contractFreeze ? [L(
+      `- 冻结契约：${run.contractFreeze.hash.slice(0, 8)}（${run.contractFreeze.endpoints.length} 个接口，文档 revision ${run.contractFreeze.revision || '-'}）`,
+      `- Frozen contract: ${run.contractFreeze.hash.slice(0, 8)} (${run.contractFreeze.endpoints.length} endpoints, document revision ${run.contractFreeze.revision || '-'})`,
+    )] : []),
+    ...(run.lanes?.lanes.length ? [L(
+      `- 泳道：${run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? '(' + lane.owner + ')' : ''} ${lane.ends.join('/')}`).join('；')}`,
+      `- Lanes: ${run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? '(' + lane.owner + ')' : ''} ${lane.ends.join('/')}`).join('; ')}`,
+    )] : []),
+    ...(run.specDrift ? [L(
+      `- PRD 变更：revision ${run.specDrift.from} → ${run.specDrift.to}（${run.specDrift.detectedAt}）`,
+      `- PRD drift: revision ${run.specDrift.from} → ${run.specDrift.to} (${run.specDrift.detectedAt})`,
+    )] : []),
+    ...(run.publish ? [L(
+      `- 接口文档：${run.publish.status}（${run.publish.endpoints} 个接口，revision ${run.publish.revisionBefore || '-'} → ${run.publish.revisionAfter || '-'}）`,
+      `- Interface document: ${run.publish.status} (${run.publish.endpoints} endpoints, revision ${run.publish.revisionBefore || '-'} → ${run.publish.revisionAfter || '-'})`,
+    )] : []),
+    ...(run.spec ? [L(
+      `- 需求包：${run.spec.sources.length} 个资源，${run.spec.blankSections.length} 项未填写，${run.spec.findings.length} 条提示，PRD rev ${run.spec.sources.find(source => source.kind === 'prd' && source.status === 'ok')?.revision || '-'}`,
+      `- Requirement package: ${run.spec.sources.length} sources, ${run.spec.blankSections.length} empty sections, ${run.spec.findings.length} notes, PRD rev ${run.spec.sources.find(source => source.kind === 'prd' && source.status === 'ok')?.revision || '-'}`,
+    )] : []),
+    ...(run.identity ? [L(
+      `- 需求：${run.identity.requirementId}（迭代 ${run.identity.iterationId}${run.identity.platform ? `，平台 ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `，基线 ${run.identity.baselineBranch}` : ''}）`,
+      `- Requirement: ${run.identity.requirementId} (iteration ${run.identity.iterationId}${run.identity.platform ? `, platform ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `, baseline ${run.identity.baselineBranch}` : ''})`,
+    )] : []),
     L(`- 交付模式：${run.mode}`, `- Delivery mode: ${run.mode}`),
     L(`- 完成时间：${run.updatedAt}`, `- Completed at: ${run.updatedAt}`),
     L(`- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`, `- Testing stage: ${actual.testing === 'performed' ? 'executed' : 'skipped'}`),

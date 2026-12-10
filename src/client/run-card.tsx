@@ -2,6 +2,8 @@ import { createElement, memo, useCallback, useEffect, useId, useMemo, useRef, us
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { runSnapshotSchema, type RunSnapshot, type RunStageState, type StageExecution, type StageFinding, type WorkflowStage } from '../domain.js'
+import { contractSummary } from '../contract.js'
+import { endLabel } from '../coverage.js'
 import { commandWithRunId } from '../format.js'
 import { actionLabel, formatDateTime, formatDuration, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import type { CardKey } from './locales/card.js'
@@ -291,6 +293,30 @@ const PreflightSection = memo(function PreflightSection({ run, t }: { run: RunSn
       </summary>
       <div className="helios-details-body helios-preflight-body">
         <div><strong>{t('card.preflight.workspace')}</strong><div className="helios-path">{preflight.workspace}</div></div>
+        {run.spec ? (
+          <div>
+            <strong>{t('card.preflight.spec')}</strong>
+            <div>{t('card.preflight.specSummary', { sources: run.spec.sources.length, blank: run.spec.blankSections.length, findings: run.spec.findings.length })}</div>
+            {run.spec.blankSections.length ? <div className="helios-path">{run.spec.blankSections.join(t('card.listSeparator'))}</div> : null}
+          </div>
+        ) : null}
+        {run.lanes?.lanes.length ? (
+          <div>
+            <strong>{t('card.preflight.lanes')}</strong>
+            <div>{run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? `(${lane.owner})` : ''} ${lane.ends.join('/')}`).join(' · ')}</div>
+          </div>
+        ) : null}
+        {run.identity ? (
+          <div>
+            <strong>{t('card.preflight.identity')}</strong>
+            <div>
+              {run.identity.requirementId}{' · '}{run.identity.iterationId}
+              {run.identity.platform ? ` · ${run.identity.platform}` : ''}
+              {run.identity.baselineBranch ? ` · ${t('card.preflight.baseline', { branch: run.identity.baselineBranch })}` : ''}
+              {run.identity.card ? ` · ${t('card.preflight.card')}` : ''}
+            </div>
+          </div>
+        ) : null}
         <div><strong>{t('card.preflight.stages')}</strong><div>{enabledStages.map(stage => stageLabel(t, stage.id)).join(' → ') || t('card.preflight.noStages')}</div></div>
         {skippedStages.length ? <div><strong>{t('card.preflight.skipped')}</strong><div>{skippedStages.map(stage => stageLabel(t, stage.id)).join(t('card.listSeparator'))}</div></div> : null}
         <div className="helios-preflight-meta">
@@ -584,6 +610,65 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                   </details>
                 ) : null}
               </>
+            ) : null}
+            {output.contract ? (
+              <details className="helios-details helios-evidence">
+                <summary><Icon name="file" size={13} />{t('card.output.contract.title')} · {contractSummary(output.contract)}</summary>
+                <div className="helios-details-body">
+                  {output.contract.undefinedCells.length ? (
+                    <ul className="helios-finding-list">
+                      {output.contract.undefinedCells.slice(0, 20).map((cell, index) => (
+                        <li className="helios-finding" key={`${index}-${cell}`}><span className="helios-severity" data-severity="medium">{t('card.output.contract.undefined')}</span><span className="helios-finding-content"><span>{cell}</span></span></li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {run.clarifications.length ? (
+                    <div style={{ marginTop: 8 }}>
+                      <strong>{t('card.output.contract.assumptions')}</strong>
+                      <ul className="helios-finding-list">
+                        {run.clarifications.map(item => (
+                          <li className="helios-finding" key={item.id}><span className="helios-finding-content"><span>{item.question}</span><code>{item.default}</code></span></li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              </details>
+            ) : null}
+            {run.publish ? (
+              <details className="helios-details helios-evidence">
+                <summary><Icon name="file" size={13} />{t('card.output.publish.title')} · {t(`card.output.publish.${run.publish.status}`)}</summary>
+                <div className="helios-details-body">
+                  <div><strong>{t('card.output.publish.target')}</strong><div className="helios-path">{run.publish.target || '-'}</div></div>
+                  <div>{t('card.output.publish.meta', { endpoints: run.publish.endpoints, before: run.publish.revisionBefore || '-', after: run.publish.revisionAfter || '-' })}</div>
+                  {run.publish.reason ? <div>{run.publish.reason}</div> : null}
+                  {run.contractFreeze ? <div>{t('card.output.publish.frozen', { hash: run.contractFreeze.hash.slice(0, 8) })}</div> : null}
+                  {run.publish.markdown ? (
+                    <details className="helios-details">
+                      <summary>{t('card.output.publish.preview')}</summary>
+                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{run.publish.markdown}</pre>
+                    </details>
+                  ) : null}
+                </div>
+              </details>
+            ) : null}
+            {output.coverage ? (
+              <details className="helios-details helios-evidence">
+                <summary>
+                  <Icon name="file" size={13} />{t('card.output.coverage.title')}
+                  {' · '}{t('card.output.coverage.summary', { total: output.coverage.cells.length, change: output.coverage.cells.filter(cell => cell.decision === 'change').length })}
+                </summary>
+                <div className="helios-details-body">
+                  <ul className="helios-check-list">
+                    {output.coverage.cells.map((cell, index) => (
+                      <li key={`${index}-${cell.end}`} className="helios-check-item" data-status={cell.decision === 'change' ? 'passed' : 'skipped'}>
+                        <div className="helios-check-heading"><strong>{endLabel(cell.end, 'zh')}</strong><span>{t(`card.output.coverage.${cell.decision}`)}</span></div>
+                        <div>{cell.reason}</div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </details>
             ) : null}
             {checks.length ? (
               <details className="helios-details helios-evidence" open={selectedStageId === 'testing'}>

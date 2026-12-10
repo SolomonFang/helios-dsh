@@ -4,6 +4,31 @@
 repositoryRoots: []
 # Add entries such as "~/code" or "/absolute/path/to/projects".
 
+# Requirement identity read from the task title, e.g. "er-210857【270115】【APP】标题".
+# The plugin treats the iteration id as an opaque label: it never infers a date from it.
+identity:
+  # Block the run when the title carries no requirement/iteration id.
+  require: false
+  # Named groups: req and iter are required; platform and title are optional.
+  # titlePattern: '^(?<req>[a-z]+-[0-9]+)【(?<iter>[0-9]{6})】【(?<platform>[^】]+)】(?<title>.+)$'
+  # Branch candidates tried in order. {reqId} and {iter} are replaced; a single
+  # match becomes the baseline, zero or several matches are reported (or block).
+  branchPatterns:
+    - master-{iter}-fast
+    - master-{iter}
+    - release/{iter}
+  # off: skip baseline resolution; warn: record a warning; block: stop the run.
+  baseline: warn
+  # Optional external requirement-card check. The command is an argv template
+  # ({reqId} / {project} are substituted) and must print JSON.
+  cardCheck:
+    enabled: false
+    command: []
+    # command: ['your-card-cli', 'detail', '--id', '{reqId}', '--project', '{project}']
+    project: default
+    timeoutMs: 30000
+    # warn: record a title/iteration mismatch; block: stop the run.
+    mismatch: warn
 agents:
   requirements:
     description: 分析需求、约束、验收标准与待确认问题

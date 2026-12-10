@@ -288,6 +288,159 @@ pnpm market:check   # 生成到 .tmp/ 并用官方校验器验证
 
 如果模型请求失败，卡片应显示失败阶段和原因。模型错误不代表流程通过。
 
+## 需求身份（需求号 / 迭代号）
+
+任务标题按内置语法解析出需求号、迭代号（或上线迭代标识）与平台，例如 `er-210857【270115】【APP】新老账本添加入口显示优化`；也接受 `需求号：er-210857` / `迭代号：270115` 两行元数据。身份会写进运行快照、每个阶段的提示词、运行卡片和最终交付摘要，产物与提交说明需要保留这两个号。
+
+迭代号被当作不透明标识：插件不会从中推断日期，也不做倒排或冻结点判断。它只用于归组和定位基线分支。
+
+```yaml
+identity:
+  require: false        # 为 true 时，标题解析失败直接阻塞运行（G0）
+  titlePattern: '^(?<req>[a-z]+-[0-9]+)【(?<iter>[0-9]{6})】【(?<platform>[^】]+)】(?<title>.+)$'
+  branchPatterns: [master-{iter}-fast, master-{iter}, release/{iter}]
+  baseline: warn        # off | warn | block
+```
+
+- `branchPatterns` 按顺序在仓库里查找，命中唯一分支才作为基线；命中 0 个或多个都会报出候选与匹配结果，`baseline: block` 时直接阻塞，默认 `warn`。
+- 基线确定后若当前 HEAD 不是它的后代，会提示可能拉错了分支（基础设施故障只告警，不阻塞）。
+- 配置中的 `{reqId}`、`{iter}` 在匹配前替换；标题规则必须包含 `req` 与 `iter` 两个命名分组，否则加载配置时报错。
+
+### 需求卡校验
+
+`identity.cardCheck` 可以接一条外部命令核对需求卡（argv 模板，`{reqId}` / `{project}` 会被替换）。命令输出 JSON：成功为 `{ "ok": true, "detail": { "title": "..." } }`，失败为 `{ "ok": false, "message": "..." }`。
+
+- 命令为空、执行失败、返回 `ok=false` 或超时：**直接阻塞运行**。
+- 卡面标题与任务标题不一致：默认 `warn`，`mismatch: block` 改为阻塞；比较时忽略空格、括号与连接符。
+- 卡面里的迭代号与任务不一致也会提示。
+- 核对通过后，卡号、标题、项目、状态、优先级会写进运行快照，作为这次交付的需求锚点。
+
+```yaml
+identity:
+  cardCheck:
+    enabled: true
+    command: ['your-card-cli', 'detail', '--id', '{reqId}', '--project', '{project}']
+    project: default
+    mismatch: warn
+```
+
+插件不内置任何外部系统协议，也不随包分发任何内部工具；协议由这条命令自身维护。
+
+### 需求包接入（Intake）
+
+启用 `spec.enabled` 后，运行启动时会读取整份需求包，而不只是任务文本：
+
+- 从任务文本或需求卡正文里找 PRD 链接；PRD 正文中的「接口设计：<url>」会被识别为接口文档。
+- 通过配置的 CLI 读取文档（默认 `lark-cli docs +fetch --api-version v2`）和嵌入表格（`lark-cli sheets +csv-get`），需要本机已安装并登录。
+- 记录每个资源的状态（ok / empty / unreadable）、章节清单、未填写章节和基础信息表键值。
+- 应用确定性规则：出海=是但多语言为空、设计已就绪=是但交互或接口文档为空、影响老租户=否但正文提到老账本。
+- PRD 读不到时默认**阻塞**（`spec.onUnreadable: block`），与需求卡校验一致；资源状态和规则结果会显示在运行卡片的「需求包」一栏，并进入后续阶段提示词。
+- **版本感知**：默认在每个阶段开始前重读 PRD revision。发现 revision 变化（如 490 → 495）时，运行会暂停并说明「已冻结契约与已通过的阶段可能过期」，同时刷新需求包、清除冻结契约；确认后 resume，或取消重启。可用 `spec.watchRevision: false` 关闭。
+
+```yaml
+spec:
+  enabled: true
+  cli: lark-cli
+  timeoutMs: 45000
+  onUnreadable: block
+  maxChars: 200000
+```
+
+### 决策表（contract）
+
+需求属于规则/展示型（配置组合、入口归属、状态流转）时，需求 Agent 通过结构化字段返回决策表：
+
+```json
+{
+  "dimensions": [{ "id": "entry", "name": "入口", "values": ["cn", "intl", "generic"] }],
+  "rows": [
+    { "when": { "entry": "cn" }, "then": "显示国内 tab" },
+    { "when": { "entry": "intl" }, "then": "不显示 tab" }
+  ],
+  "invariants": ["企业发票池只在对公到票内显示"]
+}
+```
+
+插件做确定性校验，不猜缺失值：
+
+- 维度取值做笛卡尔积，缺哪一格就列出来（最多 100 格，超出标记截断）。
+- 每条规则必须覆盖全部维度，且只能引用已声明的取值。
+- 重复维度 id、重复规则、缺维度的行都会变成 findings。
+- 缺格写回 `undefinedCells`，同时出现在运行卡片「决策表」、交付摘要和后续阶段提示词里。
+
+未定义的组合应在人工批准前澄清；不允许 Agent 自行补一个默认值。
+
+强制与假设：
+
+- PRD 中检测到决策表（表头含「情况/场景/条件/组合/配置」等关键字、且至少两行数据）时，需求阶段必须返回 `contract`，否则该阶段失败，不能带着未知组合进入设计。
+- 每个未定义组合生成一条待确认问题（最多 3 条）。默认值取「只差一个维度的最近已定义规则」的行为，人可以一眼判断对不对。
+- 运行按默认假设继续，但假设会出现在运行卡片、后续阶段提示词和最终交付摘要里；不同意时在批准环节驳回并说明即可。
+- 目前假设是只读展示，逐条作答的交互在下一步做。
+
+### 改动面矩阵（coverage）
+
+启用需求包后，设计阶段必须返回 `coverage.cells`，为下面每个端声明 `change` / `no-change` / `not-applicable` 并写明依据：
+
+`entry`（入口/路由）、`frontend`（前端页面）、`bff`（BFF/网关）、`service`（下游服务）、`config`（配置项）、`ddl`（DDL/索引）、`message`（消息/定时）、`permission`（权限）、`i18n`（多语言）、`gray`（灰度）、`telemetry`（监控/埋点）、`openapi`（外部契约）。
+
+- 缺少任何一个端 → 设计阶段直接失败，无法进入开发。
+- 多仓运行按仓库合并；同一仓库重复声明同一个端会告警并保留第一条。
+- 标为 `no-change` / `not-applicable` 必须写依据，否则 schema 直接拒绝。
+- 矩阵显示在运行卡片的「改动面矩阵」，并进入交付摘要。
+
+### 接口契约回写
+
+设计阶段可以返回 `interfaces`（name / method / path / auth / request / response / errors / callers）。需求包识别到接口文档链接后，插件把契约渲染成 Markdown 并写回那份文档：
+
+- `publish.mode: off`：不回写。
+- `preview`（默认）：只生成预览，卡片里可展开查看，不碰文档。
+- `append`：在文档末尾追加一段带标记 `## 接口契约（由 Helios 自动生成）` 的内容；检测到已有标记就跳过，不重复写入。
+
+安全约束：**只追加、不覆盖、不删除**；写入前记录文档 revision 并用 `--revision-id` 做乐观并发；写完重新拉取，确认标记和每个接口路径都在；失败会阻塞设计阶段。
+
+```yaml
+publish:
+  mode: preview   # off | preview | append
+  cli: lark-cli
+  timeoutMs: 45000
+```
+
+### 泳道与契约冻结
+
+设计完成时，插件用改动面矩阵推导泳道：每个「有改动的仓库」一条 lane，附带它负责的端。泳道是计划与可见性单位；v1 仍然在单宿主内顺序执行，不改变调度。
+
+```yaml
+lanes:
+  owners:
+    frontend: 李娜娜
+    service: 彭震
+```
+
+owner 优先按端匹配（`frontend`），其次按仓库路径匹配。
+
+设计批准时会冻结接口契约：记录契约 hash、接口清单和文档 revision。冻结后：
+
+- 开发与评审的提示词都带「已冻结契约」，实现不得偏离；
+- 契约 hash 与已发布的文档不一致时，批准会被拒绝，必须回到设计重跑并重新发布；
+- 设计重跑会清除旧的冻结记录，必须重新批准。
+
+### 评审交叉核对
+
+评审阶段会用改动面矩阵核对实际 diff。每个端配一组文件模式（默认内置，可覆盖）：
+
+- 声明 `change` 但 diff 中没有匹配文件 → 告警「声明改动但没改」；
+- 声明 `no-change` / `not-applicable` 但 diff 触及该端文件 → 告警「声明不改却改了」。
+
+结果作为 findings 进入评审输出，严重度 medium，不直接阻塞，由评审意见和人工批准消化。只在同时存在改动面矩阵与变更清单时执行。
+
+```yaml
+checks:
+  enabled: true
+  endPatterns:
+    config: ["**/*.yml", "**/application*.properties"]
+    frontend: ["web/**"]
+```
+
 ## Agent 自定义配置
 
 UI 负责五个内置 Agent 的提示词和节点开关。更完整的配置可以复制 `helios.example.yml`：

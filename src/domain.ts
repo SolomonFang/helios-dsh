@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_BRANCH_PATTERNS, DEFAULT_IDENTITY_PATTERN, compileIdentityPattern } from './identity.js'
 
 const idSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter')
 const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])])
@@ -147,7 +148,64 @@ export const workflowStageOverrideSchema = z.object({
   on: z.record(z.string(), targetSchema).optional(),
 })
 
+export const identityOverrideSchema = z.object({
+  require: z.boolean().optional(),
+  titlePattern: z.string().min(1).max(2000).optional(),
+  branchPatterns: z.array(z.string().min(1).max(300)).max(20).optional(),
+  baseline: z.enum(['off', 'warn', 'block']).optional(),
+  cardCheck: z.object({
+    enabled: z.boolean().optional(),
+    command: z.array(z.string().min(1).max(500)).max(50).optional(),
+    project: z.string().min(1).max(200).optional(),
+    timeoutMs: z.number().int().min(1000).max(120000).optional(),
+    mismatch: z.enum(['warn', 'block']).optional(),
+  }).optional(),
+})
+
+export const cardCheckConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  command: z.array(z.string().min(1).max(500)).max(50).default([]),
+  project: z.string().min(1).max(200).default('default'),
+  timeoutMs: z.number().int().min(1000).max(120000).default(30000),
+  mismatch: z.enum(['warn', 'block']).default('warn'),
+})
+
+export const identityConfigSchema = z.object({
+  require: z.boolean().default(false),
+  titlePattern: z.string().min(1).max(2000).default(DEFAULT_IDENTITY_PATTERN),
+  branchPatterns: z.array(z.string().min(1).max(300)).max(20).default(DEFAULT_BRANCH_PATTERNS),
+  baseline: z.enum(['off', 'warn', 'block']).default('warn'),
+  cardCheck: cardCheckConfigSchema.default(() => cardCheckConfigSchema.parse({})),
+}).superRefine((identity, ctx) => {
+  try {
+    compileIdentityPattern(identity.titlePattern)
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : String(error) })
+  }
+})
+
 export const userConfigSchema = z.object({
+  identity: identityOverrideSchema.optional(),
+  checks: z.object({
+    enabled: z.boolean().optional(),
+    endPatterns: z.record(z.string().max(100), z.array(z.string().max(300)).max(50)).optional(),
+  }).optional(),
+  lanes: z.object({
+    owners: z.record(z.string().max(500), z.string().max(200)).optional(),
+  }).optional(),
+  publish: z.object({
+    mode: z.enum(['off', 'preview', 'append']).optional(),
+    cli: z.string().min(1).max(200).optional(),
+    timeoutMs: z.number().int().min(1000).max(180000).optional(),
+  }).optional(),
+  spec: z.object({
+    enabled: z.boolean().optional(),
+    cli: z.string().min(1).max(200).optional(),
+    timeoutMs: z.number().int().min(1000).max(180000).optional(),
+    onUnreadable: z.enum(['block', 'warn']).optional(),
+    maxChars: z.number().int().min(1000).max(1000000).optional(),
+    watchRevision: z.boolean().optional(),
+  }).optional(),
   repositoryRoots: z.array(z.string().min(1)).default([]),
   agents: z.record(idSchema, agentOverrideSchema).default({}),
   workflows: z.record(idSchema, z.object({
@@ -197,6 +255,95 @@ export const acceptanceCriterionSchema = z.object({
   evidence: z.array(acceptanceEvidenceSchema).max(20).default([]),
 })
 
+export const contractDimensionSchema = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter'),
+  name: z.string().min(1).max(200),
+  values: z.array(z.string().min(1).max(200)).min(2).max(30),
+})
+
+export const contractRowSchema = z.object({
+  when: z.record(z.string().max(200), z.string().max(200)),
+  then: z.string().min(1).max(500),
+})
+
+export const contractSchema = z.object({
+  dimensions: z.array(contractDimensionSchema).min(1).max(8),
+  rows: z.array(contractRowSchema).max(200).default([]),
+  invariants: z.array(z.string().max(500)).max(20).default([]),
+  undefinedCells: z.array(z.string().max(300)).max(100).default([]),
+})
+export const coverageCellSchema = z.object({
+  end: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter'),
+  decision: z.enum(['change', 'no-change', 'not-applicable']),
+  reason: z.string().min(1).max(1000),
+  repository: z.string().max(500).optional(),
+})
+
+export const coverageSchema = z.object({
+  cells: z.array(coverageCellSchema).min(1).max(60),
+})
+export const interfaceFieldSchema = z.object({
+  name: z.string().min(1).max(200),
+  type: z.string().min(1).max(100),
+  required: z.boolean().default(false),
+  description: z.string().max(500).default(''),
+  example: z.string().max(500).default(''),
+})
+
+export const interfaceEndpointSchema = z.object({
+  name: z.string().min(1).max(200),
+  method: z.string().regex(/^[A-Z]+$/, 'Use an uppercase HTTP method').max(10),
+  path: z.string().min(1).max(500),
+  auth: z.string().max(200).default(''),
+  request: z.array(interfaceFieldSchema).max(100).default([]),
+  response: z.array(interfaceFieldSchema).max(100).default([]),
+  errors: z.array(z.object({ code: z.string().min(1).max(100), message: z.string().min(1).max(500) })).max(50).default([]),
+  callers: z.array(z.string().min(1).max(200)).max(20).default([]),
+})
+
+export const publishRecordSchema = z.object({
+  status: z.enum(['preview', 'written', 'already-written', 'failed', 'skipped']),
+  target: z.string().max(2000).default(''),
+  revisionBefore: z.string().max(100).default(''),
+  revisionAfter: z.string().max(100).default(''),
+  hash: z.string().max(100).default(''),
+  endpoints: z.number().int().nonnegative().default(0),
+  markdown: z.string().max(200000).default(''),
+  reason: z.string().max(2000).default(''),
+  checkedAt: z.string().datetime(),
+})
+
+export const publishConfigSchema = z.object({
+  mode: z.enum(['off', 'preview', 'append']).default('preview'),
+  cli: z.string().min(1).max(200).default('lark-cli'),
+  timeoutMs: z.number().int().min(1000).max(180000).default(45000),
+})
+export const contractFreezeSchema = z.object({
+  hash: z.string().min(1).max(100),
+  endpoints: z.array(interfaceEndpointSchema).max(20).default([]),
+  revision: z.string().max(100).default(''),
+  approvedAt: z.string().datetime(),
+})
+
+export const laneSchema = z.object({
+  id: z.string().min(1).max(50),
+  repository: z.string().max(1000).default(''),
+  ends: z.array(z.string().max(100)).max(20).default([]),
+  owner: z.string().max(200).default(''),
+})
+
+export const lanePlanSchema = z.object({
+  lanes: z.array(laneSchema).max(20).default([]),
+  createdAt: z.string().datetime(),
+})
+
+export const checksConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  endPatterns: z.record(z.string().max(100), z.array(z.string().max(300)).max(50)).default({}),
+})
+export const lanesConfigSchema = z.object({
+  owners: z.record(z.string().max(500), z.string().max(200)).default({}),
+})
 export const stageOutputSchema = z.object({
   outcome: z.string().min(1),
   summary: z.string().min(1).max(4000),
@@ -205,6 +352,9 @@ export const stageOutputSchema = z.object({
   checks: z.array(validationCheckSchema).max(50).default([]),
   repositoryPaths: z.array(z.string().min(1).max(1000)).max(50).default([]),
   acceptanceCriteria: z.array(acceptanceCriterionSchema).max(50).default([]),
+  contract: contractSchema.optional(),
+  coverage: coverageSchema.optional(),
+  interfaces: z.array(interfaceEndpointSchema).max(20).optional(),
 })
 
 export const repositoryExecutionSchema = z.object({
@@ -248,6 +398,15 @@ export const repositoryDiscoverySchema = z.object({
   })),
   complete: z.boolean(),
   warnings: z.array(z.string()),
+})
+
+export const clarificationSchema = z.object({
+  id: z.string().min(1).max(50),
+  question: z.string().min(1).max(600),
+  options: z.array(z.string().max(300)).max(10).default([]),
+  default: z.string().max(300).default(''),
+  status: z.enum(['assumed', 'answered']).default('assumed'),
+  answer: z.string().max(300).default(''),
 })
 
 export const approvalDecisionSchema = z.object({
@@ -394,6 +553,58 @@ export const integrationStateSchema = z.object({
   rollback: integrationRollbackSchema.optional(),
 })
 
+export const runIdentitySchema = z.object({
+  requirementId: z.string().min(1).max(64),
+  iterationId: z.string().min(1).max(64),
+  platform: z.string().min(1).max(32).optional(),
+  title: z.string().min(1).max(300),
+  baselineBranch: z.string().min(1).max(300).optional(),
+  card: z.object({
+    issueNumber: z.string().min(1).max(200),
+    title: z.string().max(500).default(''),
+    project: z.string().max(200).default(''),
+    status: z.string().max(200).optional(),
+    priority: z.string().max(200).optional(),
+    checkedAt: z.string().datetime(),
+  }).optional(),
+  baselineCandidates: z.array(z.string().min(1).max(300)).max(20).default([]),
+  warnings: z.array(z.string().max(2000)).max(20).default([]),
+})
+
+export const specSourceSchema = z.object({
+  kind: z.enum(['prd', 'interface-doc', 'meta-sheet', 'mindmap', 'issue']),
+  ref: z.string().min(1).max(2000),
+  title: z.string().max(500).default(''),
+  status: z.enum(['ok', 'empty', 'unreadable']),
+  reason: z.string().max(2000).default(''),
+  revision: z.string().max(100).default(''),
+})
+
+export const specFindingSchema = z.object({
+  code: z.string().min(1).max(100),
+  severity: z.enum(['info', 'warn', 'block']),
+  message: z.string().min(1).max(2000),
+})
+
+export const specBundleSchema = z.object({
+  sources: z.array(specSourceSchema).max(20).default([]),
+  metadata: z.record(z.string().max(200), z.string().max(500)).default({}),
+  sections: z.array(z.string().max(300)).max(200).default([]),
+  blankSections: z.array(z.string().max(300)).max(100).default([]),
+  decisionTables: z.number().int().nonnegative().default(0),
+  findings: z.array(specFindingSchema).max(50).default([]),
+  checkedAt: z.string().datetime(),
+})
+
+export const specConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  cli: z.string().min(1).max(200).default('lark-cli'),
+  timeoutMs: z.number().int().min(1000).max(180000).default(45000),
+  onUnreadable: z.enum(['block', 'warn']).default('block'),
+  maxChars: z.number().int().min(1000).max(1000000).default(200000),
+  watchRevision: z.boolean().default(true),
+})
+
 export const runPreflightSchema = z.object({
   workspace: z.string().min(1),
   stages: z.array(z.object({
@@ -415,6 +626,13 @@ export const runSnapshotSchema = z.object({
   workflowId: idSchema,
   mode: deliveryModeSchema.default('standard'),
   task: z.string().min(1).max(100000),
+  identity: runIdentitySchema.optional(),
+  spec: specBundleSchema.optional(),
+  publish: publishRecordSchema.optional(),
+  contractFreeze: contractFreezeSchema.optional(),
+  coverage: coverageSchema.optional(),
+  specDrift: z.object({ from: z.string().max(100).default(''), to: z.string().max(100).default(''), detectedAt: z.string().datetime() }).optional(),
+  lanes: lanePlanSchema.optional(),
   status: z.enum(['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed']),
   currentStage: idSchema,
   feedback: z.string().max(200000).optional(),
@@ -433,6 +651,7 @@ export const runSnapshotSchema = z.object({
   integration: integrationStateSchema.optional(),
   preflight: runPreflightSchema.optional(),
   approvalHistory: z.array(approvalDecisionSchema).default([]),
+  clarifications: z.array(clarificationSchema).max(10).default([]),
   workflow: workflowDefinitionSchema,
   agents: z.record(idSchema, agentDefinitionSchema),
   stages: z.record(idSchema, runStageStateSchema),
@@ -470,7 +689,29 @@ export type StageFinding = z.infer<typeof findingSchema>
 export type ValidationCheck = z.infer<typeof validationCheckSchema>
 export type StageOutput = z.infer<typeof stageOutputSchema>
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>
+export type Clarification = z.infer<typeof clarificationSchema>
 export type RunPreflight = z.infer<typeof runPreflightSchema>
+export type RunIdentity = z.infer<typeof runIdentitySchema>
+export type IdentityConfig = z.infer<typeof identityConfigSchema>
+export type CardCheckSettings = z.infer<typeof cardCheckConfigSchema>
+export type SpecBundle = z.infer<typeof specBundleSchema>
+export type Contract = z.infer<typeof contractSchema>
+export type Coverage = z.infer<typeof coverageSchema>
+export type InterfaceEndpoint = z.infer<typeof interfaceEndpointSchema>
+export type PublishRecord = z.infer<typeof publishRecordSchema>
+export type PublishConfig = z.infer<typeof publishConfigSchema>
+export type ContractFreeze = z.infer<typeof contractFreezeSchema>
+export type Lane = z.infer<typeof laneSchema>
+export type LanePlan = z.infer<typeof lanePlanSchema>
+export type LanesConfig = z.infer<typeof lanesConfigSchema>
+export type ChecksConfig = z.infer<typeof checksConfigSchema>
+export type CoverageCell = z.infer<typeof coverageCellSchema>
+export type ContractDimension = z.infer<typeof contractDimensionSchema>
+export type ContractRow = z.infer<typeof contractRowSchema>
+export type SpecSource = z.infer<typeof specSourceSchema>
+export type SpecFinding = z.infer<typeof specFindingSchema>
+export type SpecConfig = z.infer<typeof specConfigSchema>
+export type IdentityOverride = z.infer<typeof identityOverrideSchema>
 export type RunStatus = RunSnapshot['status']
 export type ExecutionStatus = StageExecution['status']
 export type StageExecution = z.infer<typeof stageExecutionSchema>
@@ -478,6 +719,11 @@ export type RunStageState = z.infer<typeof runStageStateSchema>
 export type RunSnapshot = z.infer<typeof runSnapshotSchema>
 
 export interface ResolvedConfig {
+  identity: IdentityConfig
+  spec: SpecConfig
+  publish: PublishConfig
+  lanes: LanesConfig
+  checks: ChecksConfig
   repositoryRoots: string[]
   agents: Record<string, AgentDefinition>
   workflows: Record<string, WorkflowDefinition>

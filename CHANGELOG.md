@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Added
+
+- **Requirement identity (G0)**: the task title is parsed for a requirement id, iteration id and platform (default grammar `er-210857【270115】【APP】标题`, or explicit `需求号：` / `迭代号：` lines). The identity is persisted on the run, injected into every stage prompt, shown on the card and in the delivery summary. `identity.require` turns a missing identity into a hard block; `identity.branchPatterns` maps the iteration id to a single baseline branch (`{iter}` / `{reqId}` tokens) and reports zero-or-multiple matches instead of guessing, with an ancestry warning when HEAD is not a descendant of that baseline. The iteration id is treated as an opaque label and never as a date.
+
+
+- **Requirement card check (G0)**: `identity.cardCheck.command` is an argv template (`{reqId}` / `{project}`) that prints JSON. A missing command, failed lookup, non-zero exit or timeout blocks the run; a title or iteration mismatch is a warning by default (`mismatch: block` to stop). The plugin ships no external protocol client and vendors no internal tooling.
+
+
+- **Requirement package intake (Intake v1)**: with `spec.enabled`, the run reads the PRD linked from the task or the requirement card body, the interface document it points at, and every embedded metadata sheet through `lark-cli`. The bundle records source status (`ok`/`empty`/`unreadable`), headings, empty sections and the base-info key/value map, and applies deterministic rules: international-but-no-localization, design-ready-but-empty-interaction, design-ready-but-empty-interface-template (placeholder `/api/xxxxxxx` counts as empty), and `affects-legacy-tenants=no` contradicting a mention of the legacy ledger. An unreadable PRD blocks the run by default (`spec.onUnreadable: block`). The card shows a requirement-package line, and the bundle is injected into stage prompts.
+
+
+- **Decision-table contracts (G1)**: a stage can return `contract.dimensions` / `contract.rows` / `contract.invariants`; the host expands the dimension cross-product, lists every combination without a rule (max 100), rejects rows that omit a dimension or reference an undeclared value, flags duplicate dimension ids and duplicate rules, and writes the gaps back into `undefinedCells`. Gaps become findings plus a preflight warning, are shown on the card as a decision table, appear in the delivery summary, and are passed to later stages with an explicit "clarify or record as an assumption" instruction. Contracts survive multi-repository aggregation with a warning when two repositories return different tables.
+
+
+- **G1 enforcement and assumed gaps**: the PRD parser now counts decision tables (headers containing 情况/场景/条件/组合/配置/when/case with at least two data rows). When one is present, a completed requirements stage without `contract` fails instead of sliding into design. Every undefined cell becomes a clarification (max 3) whose default is the behaviour of the nearest defined rule that differs in exactly one dimension; the run continues on those defaults, shows them on the card, injects them into downstream prompts, and lists them in the delivery summary so an approver can reject with context.
+
+
+- **Impact map gate (G2, first half)**: when a requirement package is present, the design stage must return `coverage.cells` covering twelve ends (entry, frontend, BFF, service, config, DDL, message, permission, i18n, feature flag, telemetry, external contract) with `change` / `no-change` / `not-applicable` and a rationale. A missing end fails the design stage before development can start; duplicates and unknown ends become findings, and multi-repository runs merge cells with their repository. The matrix is shown on the card and in the delivery summary.
+
+
+- **Interface contract write-back**: the design stage can return `interfaces` (name, method, path, auth, request/response fields, error codes, callers). When the requirement links an interface document, the plugin renders a marked Markdown section and publishes it: `preview` by default, `append` to write once, `off` to disable. Writes are append-only, guarded by the document revision, and verified by re-reading the document; an existing Helios section is never duplicated, and a failed write fails the design stage. The card shows the target, revision transition, endpoint count and a rendered preview.
+
+
+- **Lanes and contract freeze**: when the design coverage matrix is complete, changed ends are grouped into one lane per repository, with owners resolved from `lanes.owners` (end first, repository path second). Lane membership is persisted, shown on the card and injected into every downstream prompt. Approving a design that returns interfaces stores a contract freeze (hash, endpoints, document revision); approval is rejected if the published document's hash differs, and re-running design clears the freeze so the contract must be approved again.
+
+
+- **Review cross-check**: when a review stage runs with both an impact map and a change list, the declared ends are compared with the files that actually changed. An end declared `change` with no matching diff file, and an end declared `no-change`/`not-applicable` that the diff touches, are reported as medium findings. File patterns are configurable per end (`checks.endPatterns`) and merged over built-in defaults; the check never blocks on its own.
+
+
+- **PRD revision awareness**: with `spec.watchRevision` enabled (default), each stage re-reads the PRD revision before executing. When it changed, the run refreshes the requirement package, records the drift (`from`/`to`), drops the frozen contract and pauses with an explicit message instead of silently building against two versions. The delivery summary shows the PRD revision the run was based on.
+
 ### Fixed
 
 - **Control commands pin the card's run**: a feedback body that mentions `--run` no longer drops the run id, so a multi-run session cannot approve or reject the wrong run.
