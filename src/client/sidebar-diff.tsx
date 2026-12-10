@@ -50,7 +50,7 @@ function SidebarBody({ address, seed, inspect, load, t }: { address: string; see
   const history = useCallback((source: string, path: string) => load(resource!.session, resource!.run, source, path), [load, resource?.session, resource?.run])
   const file = seed ?? restored
   if (!resource || !file) return <p role="status">{t(resource && restored === undefined ? 'card.diff.loading' : 'card.diff.unavailable')}</p>
-  return <section className="helios-themed"><header className="helios-diff-header"><div><h2>{t('card.diff.title', { path: file.path })}</h2><small>{resource.source} · {resource.revision}</small></div></header><DiffBody file={file} sourcePath={resource.source} getHistoricalDiff={history} t={t} /></section>
+  return <section className="helios-themed helios-diff-pane"><header className="helios-diff-header"><div><h2>{t('card.diff.title', { path: file.path })}</h2><small>{resource.source} · {resource.revision}</small></div></header><DiffBody file={file} sourcePath={resource.source} getHistoricalDiff={history} t={t} /></section>
 }
 
 export function registerSidebarDiff(ctx: Context, inspect: Inspect, load: Load): OpenDiff {

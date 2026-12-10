@@ -10,6 +10,7 @@
 - **Acceptance baseline truncation**: acceptance criteria are now sent as a dedicated, untruncated section instead of being appended after a clipped artifact. A design stage can no longer be required to preserve criteria whose text the prompt dropped; a 30k-character requirements artifact regression test covers it.
 - **Artifact files**: full stage artifacts are persisted under `$DSH_HOME/helios-artifacts/<runId>/<stage>-<attempt>.md`; downstream prompts carry a bounded excerpt plus the absolute path instead of relying on the 24k clip. Deleting a run removes its artifact directory.
 - **Large file diffs**: a change-list preview that exceeded its budget is now loaded on demand in the sidebar with a 256 KB per-file limit, instead of only showing "diff exceeds the preview limit".
+- **Sidebar diff scrolling**: the Helios diff section now fills the native right-sidebar tab body as a flex column, so long diffs scroll inside the pane instead of being clipped; the modal drawer gets the same bounded body.
 - **Sensitive-file filtering**: `helios_git_diff` omits both ends of a sensitive rename/copy, and legacy deliveries containing sensitive files are refused at apply time. `.env.example`/`.env.template` and nested source directories such as `src/credentials/` are no longer treated as secrets.
 - **Integration limits**: up to 50 repositories can merge, detached-HEAD sources fast-forward, and repository discovery reports when the 5-level depth cap truncates the result.
 - **Tool exposure**: `helios_start` is only visible in the Helios delivery-chain mode or when auto-dispatch is enabled; `helios_git_diff` is limited to the root agent, Helios agents, and Helios worktrees.
@@ -54,7 +55,7 @@
 
 ### Tests
 
-- 280 tests across 39 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 281 tests across 39 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

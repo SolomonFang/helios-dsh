@@ -18,6 +18,12 @@ describe('themed control styles', () => {
     expect(deliveryStyles).toContain('.helios-integration-notice {')
   })
 
+  it('makes the sidebar diff a bounded flex scroll area', () => {
+    expect(deliveryStyles).toMatch(/\.helios-diff-pane\s*\{[^}]*height:\s*100%/s)
+    expect(deliveryStyles).toMatch(/\.helios-diff-pane \.helios-diff-body\s*\{[^}]*flex:\s*1 1 auto/s)
+    expect(deliveryStyles).toMatch(/\.helios-diff-body\s*\{[^}]*overflow:\s*auto/s)
+  })
+
   it('clips decorative run-card overflow without creating a scroll container', () => {
     expect(themedControlStyles).toMatch(/\.helios-run-card\s*\{[^}]*overflow: clip;/)
   })

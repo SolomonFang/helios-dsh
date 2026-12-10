@@ -89,12 +89,19 @@ export const deliveryStyles = `
   color: var(--dsw-alias-label-primary);
 }
 .helios-diff-drawer[open] { display: flex; flex-direction: column; animation: helios-diff-enter .18s ease-out; }
+.helios-diff-drawer .helios-diff-header { flex: 0 0 auto; }
+.helios-diff-drawer .helios-diff-body { flex: 1 1 auto; min-height: 0; }
 .helios-diff-drawer::backdrop { background: rgb(0 0 0 / .35); }
 @keyframes helios-diff-enter { from { transform: translateX(100%); } to { transform: translateX(0); } }
 .helios-diff-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .helios-diff-header h2 { font-size: 16px; margin: 0 0 4px; overflow-wrap: anywhere; }
 .helios-diff-header small { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .helios-diff-header button { display: grid; place-items: center; min-width: 36px; min-height: 36px; color: inherit; background: var(--dsw-alias-interactive-bg-hover); border: 0; border-radius: var(--dsw-radius-sm); cursor: pointer; }
+/* The native sidebar tab body is a fixed-height flex column with overflow hidden.
+   Without an explicit flex child the diff grows past the pane and cannot scroll. */
+.helios-diff-pane { display: flex; flex: 1 1 auto; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+.helios-diff-pane .helios-diff-header { flex: 0 0 auto; }
+.helios-diff-pane .helios-diff-body { flex: 1 1 auto; min-height: 0; }
 .helios-diff-body { overflow: auto; overscroll-behavior: contain; padding: 12px; }
 .helios-diff-body p { margin: 4px 0 12px; font-size: 13px; }
 .helios-diff-body pre { margin: 0; overflow-x: auto; font-size: 12px; line-height: 1.65; background: var(--dsw-alias-markdown-code-block); }
