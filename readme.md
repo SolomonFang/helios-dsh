@@ -395,12 +395,13 @@ spec:
 - `publish.mode: off`：不回写。
 - `preview`（默认）：只生成预览，卡片里可展开查看，不碰文档。
 - `append`：在文档末尾追加一段带标记 `## 接口契约（由 Helios 自动生成）` 的内容；检测到已有标记就跳过，不重复写入。
+- `update`：契约 hash 变化时，用 `str_replace` 原地替换旧的 Helios 段；hash 未变则跳过。替换前的旧段保存在运行记录的 `publish.previous`，可用于手工回滚。
 
-安全约束：**只追加、不覆盖、不删除**；写入前记录文档 revision 并用 `--revision-id` 做乐观并发；写完重新拉取，确认标记和每个接口路径都在；失败会阻塞设计阶段。
+安全约束：**只动自己那段**——`append` 不覆盖任何内容，`update` 只替换 Helios 标记段；写入前记录文档 revision 并用 `--revision-id` 做乐观并发；写完重新拉取，确认契约段只有一个、hash 最新、每个接口路径都在；替换被拒时文档保持原样，失败会阻塞设计阶段。
 
 ```yaml
 publish:
-  mode: preview   # off | preview | append
+  mode: preview   # off | preview | append | update
   cli: lark-cli
   timeoutMs: 45000
 ```

@@ -29,6 +29,34 @@ identity:
     timeoutMs: 30000
     # warn: record a title/iteration mismatch; block: stop the run.
     mismatch: warn
+# Read the requirement package: PRD, interface document and embedded metadata.
+spec:
+  enabled: false
+  cli: lark-cli
+  timeoutMs: 45000
+  # block: stop the run when the PRD cannot be read; warn: record a warning.
+  onUnreadable: block
+  maxChars: 200000
+  # Re-read the PRD revision before each stage and pause when it changes.
+  watchRevision: true
+
+# Write the interface contract back into the document linked by the PRD.
+publish:
+  mode: preview   # off | preview | append | update
+  cli: lark-cli
+  timeoutMs: 45000
+
+# Lanes group the ends that change per repository. Owners match an end first,
+# then a repository path.
+lanes:
+  owners: {}
+
+# Cross-check the impact map against the review diff. Patterns are merged over
+# the built-in defaults per end.
+checks:
+  enabled: true
+  endPatterns: {}
+
 agents:
   requirements:
     description: 分析需求、约束、验收标准与待确认问题

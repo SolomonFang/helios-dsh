@@ -194,7 +194,7 @@ export const userConfigSchema = z.object({
     owners: z.record(z.string().max(500), z.string().max(200)).optional(),
   }).optional(),
   publish: z.object({
-    mode: z.enum(['off', 'preview', 'append']).optional(),
+    mode: z.enum(['off', 'preview', 'append', 'update']).optional(),
     cli: z.string().min(1).max(200).optional(),
     timeoutMs: z.number().int().min(1000).max(180000).optional(),
   }).optional(),
@@ -309,12 +309,14 @@ export const publishRecordSchema = z.object({
   hash: z.string().max(100).default(''),
   endpoints: z.number().int().nonnegative().default(0),
   markdown: z.string().max(200000).default(''),
+  previous: z.string().max(200000).default(''),
+  replaced: z.boolean().default(false),
   reason: z.string().max(2000).default(''),
   checkedAt: z.string().datetime(),
 })
 
 export const publishConfigSchema = z.object({
-  mode: z.enum(['off', 'preview', 'append']).default('preview'),
+  mode: z.enum(['off', 'preview', 'append', 'update']).default('preview'),
   cli: z.string().min(1).max(200).default('lark-cli'),
   timeoutMs: z.number().int().min(1000).max(180000).default(45000),
 })

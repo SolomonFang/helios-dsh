@@ -75,6 +75,47 @@ export function renderInterfaces(
   return lines.join('\n').slice(0, MAX_MARKDOWN)
 }
 
+
+/** Extract the Helios section: from the marker to the next level-2 heading. */
+export function extractSection(content: string): string {
+  const start = content.indexOf(PUBLISH_MARKER)
+  if (start < 0) return ''
+  const rest = content.slice(start + PUBLISH_MARKER.length)
+  const next = rest.search(/\n## /u)
+  const end = next < 0 ? content.length : start + PUBLISH_MARKER.length + next
+  return content.slice(start, end).trim()
+}
+
+function isOk(stdout: string): boolean {
+  try {
+    const payload = JSON.parse(stdout) as { ok?: unknown }
+    return payload.ok === true
+  } catch {
+    return false
+  }
+}
+
+function messageOf(stdout: string, stderr: string): string {
+  try {
+    const payload = JSON.parse(stdout) as { message?: unknown; error?: { message?: unknown } }
+    const message = payload.error?.message ?? payload.message
+    if (typeof message === 'string') return message
+  } catch { /* fall through */ }
+  return stderr.trim() || 'unknown error'
+}
+
+function verify(doc: Awaited<ReturnType<typeof fetchDoc>>, endpoints: InterfaceEndpoint[], hash: string): string[] {
+  if (doc.status !== 'ok') return ['无法读回文档：' + doc.reason]
+  const problems: string[] = []
+  const count = doc.content.split(PUBLISH_MARKER).length - 1
+  if (count === 0) problems.push('读回文档中找不到契约段')
+  if (count > 1) problems.push('读回文档中发现 ' + count + ' 个契约段')
+  if (!doc.content.includes(hash.slice(0, 8))) problems.push('读回文档中的契约 hash 不是最新')
+  const missing = endpoints.filter(endpoint => !doc.content.includes(endpoint.path)).map(endpoint => endpoint.method + ' ' + endpoint.path)
+  if (missing.length) problems.push('读回校验缺少接口：' + missing.join('、'))
+  return problems
+}
+
 export interface PublishInput {
   endpoints: InterfaceEndpoint[]
   target: string
@@ -91,6 +132,8 @@ function record(status: PublishRecord['status'], input: PublishInput, extra: Par
     hash,
     endpoints: input.endpoints.length,
     markdown: '',
+    previous: '',
+    replaced: false,
     revisionBefore: '',
     revisionAfter: '',
     reason: '',
@@ -102,9 +145,10 @@ function record(status: PublishRecord['status'], input: PublishInput, extra: Par
 /**
  * Publish the interface contract into the document that the PRD points at.
  *
- * preview only renders the section; append writes it once and refuses to
- * duplicate an existing Helios section. Only append is used, so existing
- * content is never rewritten or deleted.
+ * preview renders only; append writes once and refuses to duplicate an existing
+ * section; update replaces the existing Helios section in place when the
+ * contract hash changed. Replacement keeps the previous section in the record
+ * for manual rollback; unrelated document content is never touched.
  */
 export async function publishInterfaces(input: PublishInput): Promise<PublishRecord> {
   const L = (zh: string, en: string) => pick(input.language, zh, en)
@@ -118,30 +162,54 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
   }
   const before = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
   if (before.status !== 'ok') return record('failed', input, { reason: L('读取目标文档失败：', 'could not read the target document: ') + before.reason })
-  if (before.content.includes(PUBLISH_MARKER)) {
-    return record('already-written', input, { revisionBefore: before.revision, revisionAfter: before.revision, reason: L('目标文档已包含 Helios 接口契约段，未重复写入', 'the target already contains the Helios section; skipped') })
+  const existing = extractSection(before.content)
+  if (existing) {
+    const currentHash = /契约 ([0-9a-f]{8})/u.exec(existing)?.[1]
+    if (currentHash === hash.slice(0, 8)) {
+      return record('already-written', input, { revisionBefore: before.revision, revisionAfter: before.revision, reason: L('目标文档中的契约已是最新', 'the document already carries this contract') })
+    }
+    if (input.settings.mode !== 'update') {
+      return record('already-written', input, {
+        revisionBefore: before.revision,
+        revisionAfter: before.revision,
+        reason: L('目标文档已有旧契约段；使用 publish.mode=update 可原地替换', 'the document has an older section; use publish.mode=update to replace it'),
+      })
+    }
+    const replaceArgs = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'str_replace', '--doc-format', 'markdown', '--pattern', existing, '--content', markdown]
+    if (before.revision) replaceArgs.push('--revision-id', before.revision)
+    const replaced = await runProcess(input.settings.cli, replaceArgs, input.settings.timeoutMs)
+    if (!replaced.ok || !isOk(replaced.stdout)) {
+      return record('failed', input, {
+        revisionBefore: before.revision,
+        previous: existing,
+        reason: L('替换旧契约失败：', 'replacing the old section failed: ') + messageOf(replaced.stdout, replaced.stderr),
+      })
+    }
+    const afterReplace = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
+    const problems = verify(afterReplace, input.endpoints, hash)
+    return record('written', input, {
+      markdown,
+      previous: existing,
+      replaced: true,
+      revisionBefore: before.revision,
+      revisionAfter: afterReplace.revision,
+      reason: problems.join('；'),
+    })
   }
   const args = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'append', '--doc-format', 'markdown', '--content', markdown]
   if (before.revision) args.push('--revision-id', before.revision)
   const update = await runProcess(input.settings.cli, args, input.settings.timeoutMs)
-  let payload: unknown = undefined
-  try { payload = JSON.parse(update.stdout) } catch { /* handled below */ }
-  const updated = payload as { ok?: unknown; message?: unknown; error?: { message?: unknown } } | undefined
-  if (!update.ok || updated?.ok !== true) {
-    const message = updated?.error?.message ?? updated?.message
+  if (!update.ok || !isOk(update.stdout)) {
     return record('failed', input, {
       revisionBefore: before.revision,
-      reason: L('写入失败：', 'write failed: ') + (typeof message === 'string' ? message : update.stderr.trim() || 'unknown error'),
+      reason: L('写入失败：', 'write failed: ') + messageOf(update.stdout, update.stderr),
     })
   }
   const after = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
-  const missing = after.status === 'ok'
-    ? input.endpoints.filter(endpoint => !after.content.includes(endpoint.path)).map(endpoint => endpoint.method + ' ' + endpoint.path)
-    : input.endpoints.map(endpoint => endpoint.method + ' ' + endpoint.path)
   return record('written', input, {
     markdown,
     revisionBefore: before.revision,
     revisionAfter: after.revision,
-    reason: missing.length ? L('读回校验缺少接口：', 'read-back is missing endpoints: ') + missing.join('、') : '',
+    reason: verify(after, input.endpoints, hash).join('；'),
   })
 }

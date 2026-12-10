@@ -642,6 +642,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                   <div><strong>{t('card.output.publish.target')}</strong><div className="helios-path">{run.publish.target || '-'}</div></div>
                   <div>{t('card.output.publish.meta', { endpoints: run.publish.endpoints, before: run.publish.revisionBefore || '-', after: run.publish.revisionAfter || '-' })}</div>
                   {run.publish.reason ? <div>{run.publish.reason}</div> : null}
+                  {run.publish.replaced ? <div>{t('card.output.publish.replaced')}</div> : null}
                   {run.contractFreeze ? <div>{t('card.output.publish.frozen', { hash: run.contractFreeze.hash.slice(0, 8) })}</div> : null}
                   {run.publish.markdown ? (
                     <details className="helios-details">

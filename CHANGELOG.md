@@ -33,6 +33,10 @@
 
 - **PRD revision awareness**: with `spec.watchRevision` enabled (default), each stage re-reads the PRD revision before executing. When it changed, the run refreshes the requirement package, records the drift (`from`/`to`), drops the frozen contract and pauses with an explicit message instead of silently building against two versions. The delivery summary shows the PRD revision the run was based on.
 
+### Added
+
+- **Interface write-back v2**: `publish.mode: update` replaces the existing Helios section in place with `str_replace` when the contract hash changed, and skips when the document already carries the current hash. The replaced section is kept in `publish.previous` for manual rollback; read-back now requires exactly one section, the new hash and every endpoint path. A rejected replacement leaves the document untouched and fails the design stage.
+
 ### Fixed
 
 - **Control commands pin the card's run**: a feedback body that mentions `--run` no longer drops the run id, so a multi-run session cannot approve or reject the wrong run.

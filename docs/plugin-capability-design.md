@@ -22,7 +22,7 @@
 | 契约化 v1（contract 决策表 + 完备性/引用校验） | 已实现 | src/contract.ts、src/runner.ts |
 | G1 强制（决策表 → contract 必填）与澄清假设 | 已实现 | src/spec.ts、src/clarify.ts、src/runner.ts |
 | 改动面矩阵（coverage）与设计门禁 | 已实现 | src/coverage.ts、src/aggregate.ts、src/runner.ts |
-| 接口契约回写（render + preview/append + 读回校验） | 已实现（只追加；不含 block 级替换与冻结指纹） | src/publish.ts、src/runner.ts |
+| 接口契约回写（render + preview/append/update + 读回校验） | 已实现（update 为整段 str_replace，旧段留存可手工回滚） | src/publish.ts、src/runner.ts |
 | 契约冻结（hash + 文档 revision，批准时写入） | 已实现 | src/publish.ts、src/runner.ts |
 | 泳道计划（coverage → lanes，单宿主顺序执行） | 已实现（并行调度与联调门禁未做） | src/lanes.ts |
 | 评审交叉核对（改动面 vs diff） | 已实现 | src/checks.ts、src/glob.ts |

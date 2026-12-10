@@ -37,7 +37,7 @@ describe('publishing', () => {
   let root = ''
   let cli = ''
   let statePath = ''
-  const settings = (mode: 'preview' | 'append' | 'off') => publishConfigSchema.parse({ mode, cli, timeoutMs: 20000 })
+  const settings = (mode: 'preview' | 'append' | 'update' | 'off') => publishConfigSchema.parse({ mode, cli, timeoutMs: 20000 })
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'helios-publish-'))
@@ -56,8 +56,15 @@ describe('publishing', () => {
       '} else if (args[0] === "docs" && args[1] === "+update") {',
       '  const state = read()',
       '  if (state.updateFails) { console.log(JSON.stringify({ ok: false, message: "revision conflict" })); process.exit(1) }',
-      '  const index = args.indexOf("--content")',
-      '  state.content = state.content + "\\n" + args[index + 1]',
+      '  const command = args[args.indexOf("--command") + 1]',
+      '  const contentIndex = args.indexOf("--content")',
+      '  if (command === "str_replace") {',
+      '    const pattern = args[args.indexOf("--pattern") + 1]',
+      '    if (!state.content.includes(pattern)) { console.log(JSON.stringify({ ok: false, message: "pattern not found" })); process.exit(1) }',
+      '    state.content = state.content.replace(pattern, args[contentIndex + 1])',
+      '  } else {',
+      '    state.content = state.content + "\\n" + args[contentIndex + 1]',
+      '  }',
       '  state.revision += 1',
       '  write(state)',
       '  console.log(JSON.stringify({ ok: true, data: { document: { revision_id: state.revision }, result: "success" } }))',
@@ -73,7 +80,7 @@ describe('publishing', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  const input = (mode: 'preview' | 'append' | 'off') => ({ endpoints: [endpoint], target: 'https://x.feishu.cn/docx/iface', settings: settings(mode), language: 'zh' as const })
+  const input = (mode: 'preview' | 'append' | 'update' | 'off') => ({ endpoints: [endpoint], target: 'https://x.feishu.cn/docx/iface', settings: settings(mode), language: 'zh' as const })
 
   it.skipIf(process.platform === 'win32')('previews without touching the document', async () => {
     const result = await publishInterfaces(input('preview'))
@@ -104,6 +111,51 @@ describe('publishing', () => {
     expect((await publishInterfaces(input('append'))).status).toBe('failed')
     writeFileSync(statePath, JSON.stringify({ content: '', revision: 1, updateFails: false, fetchFails: true }))
     expect((await publishInterfaces(input('append'))).status).toBe('failed')
+  })
+
+
+  it.skipIf(process.platform === 'win32')('replaces an older section in place', async () => {
+    const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })
+    const oldSection = renderInterfaces([oldEndpoint], undefined, hashInterfaces([oldEndpoint]), 'zh')
+    writeFileSync(statePath, JSON.stringify({ content: '# 接口设计\n\n' + oldSection, revision: 3, updateFails: false, fetchFails: false }))
+    const result = await publishInterfaces(input('update'))
+    expect(result.status).toBe('written')
+    expect(result.replaced).toBe(true)
+    expect(result.previous).toContain('/api/old')
+    expect(result.revisionBefore).toBe('3')
+    expect(result.revisionAfter).toBe('4')
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(state.content).not.toContain('/api/old')
+    expect(state.content).toContain('/api/invoice/settlement/push')
+    expect(state.content.split(PUBLISH_MARKER).length - 1).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('recognises an up-to-date section without writing', async () => {
+    const section = renderInterfaces([endpoint], undefined, hashInterfaces([endpoint]), 'zh')
+    writeFileSync(statePath, JSON.stringify({ content: '# 接口设计\n\n' + section, revision: 2, updateFails: false, fetchFails: false }))
+    const result = await publishInterfaces(input('update'))
+    expect(result.status).toBe('already-written')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).revision).toBe(2)
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses to replace in append mode', async () => {
+    const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })
+    const oldSection = renderInterfaces([oldEndpoint], undefined, hashInterfaces([oldEndpoint]), 'zh')
+    writeFileSync(statePath, JSON.stringify({ content: '# 接口设计\n\n' + oldSection, revision: 1, updateFails: false, fetchFails: false }))
+    const result = await publishInterfaces(input('append'))
+    expect(result.status).toBe('already-written')
+    expect(result.reason).toContain('update')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).content).toContain('/api/old')
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps the document intact when replacement is rejected', async () => {
+    const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })
+    const oldSection = renderInterfaces([oldEndpoint], undefined, hashInterfaces([oldEndpoint]), 'zh')
+    const original = '# 接口设计\n\n' + oldSection
+    writeFileSync(statePath, JSON.stringify({ content: original, revision: 1, updateFails: true, fetchFails: false }))
+    const result = await publishInterfaces(input('update'))
+    expect(result.status).toBe('failed')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).content).toBe(original)
   })
 
   it('skips when disabled or when there is nothing to publish', async () => {
