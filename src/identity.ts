@@ -61,11 +61,21 @@ function labelValue(text: string, labels: string[]): string | undefined {
 }
 
 /**
- * Read the requirement identity from the task text.
+ * Find the first issue-number token in free text, e.g. `er-210869` in a bug-fix
+ * prompt that omits the `er-210869【270115】【APP】标题` title format.
  *
- * The first line that matches the configured grammar wins. When the grammar
- * does not match, explicit 需求号： / 迭代号： lines are accepted as a
- * fallback, because agents and humans paste metadata in both shapes.
+ * The fallback keeps an external lookup working for tasks whose title does not
+ * parse; it stays narrow (1-5 letters, at least 3 digits, word boundaries) so
+ * branch names such as `master-270115` are not mistaken for an issue number.
+ */
+export function findIssueNumber(text: string): string | undefined {
+  const match = /(?:^|[^A-Za-z0-9_-])([A-Za-z]{1,5}-[0-9]{3,})(?![A-Za-z0-9_-])/u.exec(text.slice(0, 500))
+  return match?.[1]
+}
+
+/**
+ * Parse the requirement identity from the task title, or from explicit
+ * `需求号：` / `迭代号：` lines when the configured title pattern does not match.
  */
 export function parseRequirementIdentity(text: string, pattern: string = DEFAULT_IDENTITY_PATTERN): ParsedIdentity | undefined {
   const expression = compileIdentityPattern(pattern)

@@ -1,0 +1,294 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { contextConfigSchema, type RunSnapshot } from '../src/domain.js'
+import { fetchExternalContext, renderExternalContext } from '../src/external-context.js'
+import { HeliosService } from '../src/runner.js'
+
+const payload = {
+  ok: true,
+  resolved: { project: { projectCode: 'EXPENSE' } },
+  detail: {
+    issueNumber: 'er-210869',
+    summary: '【stage-中控-费用】城市中国为啥还是中国（中国）',
+    projectName: '费用报销',
+    status: '待处理',
+    priority: '中',
+    environment: 'Stage',
+    assigneeName: '方强',
+    creationTimeBeijing: '2026-12-09 10:12:27',
+    parentIssueNum: 'er-208484',
+    textContent: 'stage的中控中国为啥还是中国（中国）\n预期是选择之后showview和历史记录的中国都只展示成中国',
+    imageUrls: ['https://rdc7n-public.oss-cn-shanghai.aliyuncs.com/a.png', 'https://rdc7n-public.oss-cn-shanghai.aliyuncs.com/b.png'],
+    comments: [
+      { userName: '方强', content: '这个中控还需要改造。比 APP 少掉了接口 /location-service/api/vendor/aliases/{vendorType}/{code}' },
+      { userName: '刘亚丽', content: '强哥再看看' },
+    ],
+  },
+}
+
+const settings = (overrides: Partial<ReturnType<typeof contextConfigSchema.parse>> = {}) => contextConfigSchema.parse({ enabled: true, ...overrides })
+
+describe('external context rendering', () => {
+  it('renders the RDC shape as labelled reference text', () => {
+    const text = renderExternalContext(payload, 'zh', 20000)
+    expect(text).toContain('标题：【stage-中控-费用】城市中国为啥还是中国（中国）')
+    expect(text).toContain('项目：费用报销')
+    expect(text).toContain('父需求：er-208484')
+    expect(text).toContain('正文：')
+    expect(text).toContain('评论：')
+    expect(text).toContain('- 方强：这个中控还需要改造')
+    expect(text).toContain('附图 2 张（未下载')
+    expect(text).not.toContain('oss-cn-shanghai')
+  })
+
+  it('keeps multi-line comments on a single bullet', () => {
+    const text = renderExternalContext({ detail: { comments: [{ userName: '方强', content: '第一行\n\n第二行' }] } }, 'zh', 20000)
+    expect(text).toContain('- 方强：第一行 第二行')
+  })
+
+  it('keeps unknown scalar facts instead of dropping them', () => {
+    const text = renderExternalContext({ detail: { summary: '标题', customField: '自定义值', count: 3 } }, 'zh', 20000)
+    expect(text).toContain('customField：自定义值')
+    expect(text).toContain('count：3')
+  })
+
+  it('caps the text and says it was truncated', () => {
+    const long = 'x'.repeat(500)
+    const text = renderExternalContext({ detail: { textContent: long } }, 'zh', 100)
+    expect(text.length).toBeLessThan(200)
+    expect(text).toContain('已截断')
+  })
+
+  it('follows the run language for labels', () => {
+    expect(renderExternalContext(payload, 'en', 20000)).toContain('Title:')
+  })
+})
+
+describe('external context lookup', () => {
+  let root = ''
+
+  const writeScript = (body: string): string => {
+    root = mkdtempSync(join(tmpdir(), 'helios-context-'))
+    const script = join(root, 'lookup.mjs')
+    writeFileSync(script, body)
+    return script
+  }
+
+  it('substitutes {reqId} and {project} and renders the payload', async () => {
+    const script = writeScript(`
+      const [req, project] = process.argv.slice(2)
+      console.log(JSON.stringify({ ok: true, detail: { summary: '缺陷 ' + req, projectName: project } }))
+    `)
+    const result = await fetchExternalContext('er-210869', settings({ command: [process.execPath, script, '{reqId}', '{project}'], project: 'EXPENSE' }), 'zh')
+    expect(result.status).toBe('ok')
+    expect(result.text).toContain('缺陷 er-210869')
+    expect(result.text).toContain('项目：EXPENSE')
+    expect(result.command).toContain('er-210869')
+  })
+
+  it('runs inside the workspace so a relative script path works', async () => {
+    const script = writeScript("console.log(JSON.stringify({ ok: true, detail: { summary: 'from workspace' } }))")
+    const result = await fetchExternalContext('er-1', settings({ command: [process.execPath, 'lookup.mjs'] }), 'zh', join(script, '..'))
+    expect(result.status).toBe('ok')
+    expect(result.text).toContain('from workspace')
+  })
+
+  it('reports a non-JSON payload as a failure', async () => {
+    const script = writeScript("console.log('not json')")
+    const result = await fetchExternalContext('er-1', settings({ command: [process.execPath, script] }), 'zh')
+    expect(result.status).toBe('failed')
+    expect(result.reason).toMatch(/non-JSON|不是 JSON/)
+  })
+
+  it('reports ok=false with the remote message', async () => {
+    const script = writeScript("console.log(JSON.stringify({ ok: false, message: '需求号不存在' }))")
+    const result = await fetchExternalContext('er-1', settings({ command: [process.execPath, script] }), 'zh')
+    expect(result.status).toBe('failed')
+    expect(result.reason).toBe('需求号不存在')
+  })
+
+  it('skips the lookup when {reqId} has nothing to substitute', async () => {
+    const result = await fetchExternalContext('', settings({ command: ['node', 'x.mjs', '{reqId}'] }), 'zh')
+    expect(result.status).toBe('failed')
+    expect(result.reason).toContain('{reqId}')
+  })
+})
+
+describe('external context in a run', () => {
+  let root = ''
+  let workspace = ''
+  let previousHome: string | undefined
+  let service: HeliosService | undefined
+  let prompts: string[] = []
+
+  const task = 'er-210869【270115】【中控】城市中国为啥还是中国（中国）'
+
+  const lookupScript = (): string => {
+    const script = join(root, 'rdc.mjs')
+    writeFileSync(script, `
+      const [req] = process.argv.slice(2)
+      console.log(JSON.stringify({ ok: true, detail: {
+        summary: '城市中国为啥还是中国（中国）',
+        textContent: 'stage的中控中国为啥还是中国（中国）',
+        comments: [{ userName: '方强', content: '中控比 APP 少调 /location-service/api/vendor/aliases/{vendorType}/{code} ' + req }],
+      } }))
+    `)
+    return script
+  }
+
+  const writeConfig = (lines: string[]): void => {
+    writeFileSync(join(workspace, '.helios.yml'), lines.join('\n'))
+  }
+
+  const setup = (): Agent => {
+    const agent = { session: { id: 'session-context', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
+    const ctx = new Context()
+    ctx.provide('subagents', {
+      rootOf: () => agent,
+      startActivation: async (options: { prompt: Array<{ text: string }> } & Record<string, unknown>) => {
+        prompts.push(options.prompt.map(part => part.text).join('\n'))
+        return {
+          childId: 'child-1',
+          result: Promise.resolve({
+            stopReason: 'completed',
+            structured: { outcome: 'needs_clarification', summary: 'need details', artifact: '# need details' },
+          }),
+          dispose: async () => {},
+        }
+      },
+    } as unknown as Context['subagents'])
+    service = new HeliosService(ctx, { isolationEnabled: () => false })
+    return agent
+  }
+
+  const waitForPrompt = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 1000 && !prompts.length; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'helios-context-run-'))
+    workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+    prompts = []
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    service?.store.close()
+    service = undefined
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(root, { recursive: true, force: true })
+    vi.restoreAllMocks()
+  })
+
+  it('injects the host-fetched facts into every stage prompt', async () => {
+    const script = lookupScript()
+    writeConfig([
+      'context:',
+      '  enabled: true',
+      `  command: ${JSON.stringify([process.execPath, script, '{reqId}'])}`,
+      '  project: EXPENSE',
+    ])
+    const agent = setup()
+    const run = await service!.start(agent, task)
+    await waitForPrompt()
+    expect(prompts[0]).toContain('外部系统事实')
+    expect(prompts[0]).toContain('城市中国为啥还是中国（中国）')
+    expect(prompts[0]).toContain('少调 /location-service/api/vendor/aliases/{vendorType}/{code} er-210869')
+    const stored: RunSnapshot | undefined = await service!.get(agent, run.id)
+    expect(stored?.externalContext?.status).toBe('ok')
+    expect(stored?.externalContext?.text).toContain('方强')
+  })
+
+  it('uses the issue number found in the task text when the title does not parse', async () => {
+    const script = lookupScript()
+    writeConfig([
+      'context:',
+      '  enabled: true',
+      `  command: ${JSON.stringify([process.execPath, script, '{reqId}'])}`,
+      '  project: EXPENSE',
+    ])
+    const agent = setup()
+    const run = await service!.start(agent, '修复缺陷：er-210869 现象：中控城市显示「中国（中国）」')
+    await waitForPrompt()
+    expect(prompts[0]).toContain('外部系统事实')
+    expect(prompts[0]).toContain('er-210869')
+    const stored = await service!.get(agent, run.id)
+    expect(stored?.identity).toBeUndefined()
+    expect(stored?.externalContext?.status).toBe('ok')
+  })
+
+  it('asks for a counterpart comparison when the task is cross-platform', async () => {
+    const script = lookupScript()
+    writeConfig([
+      'context:',
+      '  enabled: true',
+      `  command: ${JSON.stringify([process.execPath, script, '{reqId}'])}`,
+      '  project: EXPENSE',
+    ])
+    const agent = setup()
+    await service!.start(agent, '修复bug：er-210869 APP正常，中控不正常')
+    await waitForPrompt()
+    expect(prompts[0]).toContain('端间差异')
+    expect(prompts[0]).toContain('/location-service/api/vendor/aliases/{vendorType}/{code}')
+    expect(prompts[0]).toContain('repositoryExclusions')
+  })
+
+  it('flags an unverified cross-platform gap when the stage pauses for a human', async () => {
+    const agent = setup()
+    const run = await service!.start(agent, '修复bug：er-210869 APP正常，中控不正常')
+    await waitForPrompt()
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      const current = await service!.get(agent, run.id)
+      if (current?.status !== 'running') {
+        const output = current.stages.requirements?.history.at(-1)?.output
+        expect(output?.findings.some(finding => finding.message.includes('未做对端对照'))).toBe(true)
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('run did not settle')
+  })
+
+  it('records a failed lookup on the snapshot and still runs by default', async () => {
+    writeConfig([
+      'context:',
+      '  enabled: true',
+      `  command: ${JSON.stringify([process.execPath, '-e', 'console.log("boom")'])}`,
+      '  onError: warn',
+    ])
+    const agent = setup()
+    const run = await service!.start(agent, task)
+    await waitForPrompt()
+    expect(prompts[0]).toContain('查询失败')
+    const stored = await service!.get(agent, run.id)
+    expect(stored?.externalContext?.status).toBe('failed')
+  })
+
+  it('blocks the run when the lookup fails and onError is block', async () => {
+    writeConfig([
+      'context:',
+      '  enabled: true',
+      `  command: ${JSON.stringify([process.execPath, '-e', 'console.log("boom")'])}`,
+      '  onError: block',
+    ])
+    const agent = setup()
+    await expect(service!.start(agent, task)).rejects.toThrow(/外部事实查询失败/)
+  })
+
+  it('leaves the prompt untouched when the lookup is disabled', async () => {
+    const agent = setup()
+    await service!.start(agent, task)
+    await waitForPrompt()
+    expect(prompts[0]).not.toContain('外部系统事实')
+  })
+})

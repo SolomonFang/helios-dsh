@@ -1,0 +1,66 @@
+import { stageOutputSchema, type StageOutput } from './domain.js'
+
+const OUTPUT_ISSUE_LIMIT = 10
+const SLUG_ISSUE_PATTERN = /^Use lowercase letters, digits and hyphens/
+
+/** The subset of a zod issue this module renders. */
+interface RawIssue {
+  path: ReadonlyArray<PropertyKey>
+  message: string
+  code?: string
+  errors?: ReadonlyArray<ReadonlyArray<RawIssue>>
+}
+
+/**
+ * Expand `invalid_union` issues into their branch failures. A union reports a
+ * generic "Invalid input" at the union root, which hides whether a finding has
+ * a bad severity or a bad type; the branches carry the actionable message.
+ */
+function flattenIssues(issues: ReadonlyArray<RawIssue>, prefix: ReadonlyArray<PropertyKey> = []): Array<{ path: ReadonlyArray<PropertyKey>; message: string }> {
+  return issues.flatMap((issue) => {
+    const path = [...prefix, ...issue.path]
+    if (issue.code === 'invalid_union' && issue.errors?.length) {
+      return flattenIssues(issue.errors.flat(), path)
+    }
+    return [{ path, message: issue.message }]
+  })
+}
+
+/**
+ * Render every validation issue, not just the first one, so a single retry can
+ * correct the whole structured output at once. The slug rule also gets an
+ * explicit hint: the JSON schema subset has no `pattern`, so a rejected slug is
+ * otherwise invisible to the model.
+ */
+export function invalidOutputMessage(issues: ReadonlyArray<RawIssue>): string {
+  const seen = new Set<string>()
+  const described = flattenIssues(issues)
+    .filter((issue) => {
+      const key = issue.path.join('.') + '\u0000' + issue.message
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  const lines = described
+    .slice(0, OUTPUT_ISSUE_LIMIT)
+    .map(issue => `- ${issue.path.join('.') || 'root'}: ${issue.message}`)
+  if (described.length > lines.length) lines.push(`- …and ${described.length - lines.length} more`)
+  if (described.some(issue => SLUG_ISSUE_PATTERN.test(issue.message))) {
+    lines.push('- hint: dimension ids and coverage ends are machine keys, not labels; a Chinese label belongs in the sibling name field.')
+  }
+  return ['Agent returned invalid output:', ...lines].join('\n')
+}
+
+/**
+ * Parse one stage's structured output, rejecting an outcome the stage does not
+ * allow. Validation problems are reported together rather than one per attempt.
+ */
+export function parseOutput(value: unknown, outcomes: string[]): StageOutput {
+  if (!value || typeof value !== 'object') throw new Error('Agent returned no structured output.')
+  const parsed = stageOutputSchema.safeParse(value)
+  if (!parsed.success) throw new Error(invalidOutputMessage(parsed.error.issues))
+  if (!outcomes.includes(parsed.data.outcome)) {
+    throw new Error(`Agent returned an invalid outcome: ${parsed.data.outcome}`)
+  }
+  return parsed.data
+}

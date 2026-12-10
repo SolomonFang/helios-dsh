@@ -38,6 +38,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Requirement identity**: parses requirement/iteration/platform from the title, resolves the baseline branch and checks ancestry.
 - **Requirement card check**: an optional external command verifies the card against the task.
 - **Requirement package**: reads the PRD, interface document and embedded metadata; reports empty sections and contradictions.
+- **External facts**: read-only stages have no shell or network, so the host runs `context.command` (an argv template printing JSON) and injects the result into every stage prompt.
 - **Decision-table contracts**: enumerates missing combinations and proposes the nearest defined behaviour as the default assumption.
 - **Impact map**: design declares twelve ends as change / no-change / n/a with rationale; lanes are derived and the interface contract is frozen on approval.
 - **Interface write-back**: renders the contract into the linked document (preview, append or in-place update).
@@ -84,6 +85,11 @@ Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$
 identity:
   require: false
   cardCheck: { enabled: false, command: [] }
+context:
+  enabled: false          # host-side lookup for bug/ticket facts, injected into every stage
+  command: []             # argv template; {reqId} and {project} are substituted, JSON output
+  onError: warn           # warn | block
+
 spec:
   enabled: false
   cli: lark-cli

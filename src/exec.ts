@@ -9,9 +9,9 @@ export interface ProcessOutcome {
 }
 
 /** Run a child process without throwing; callers decide how to report failures. */
-export function runProcess(command: string, args: string[], timeoutMs: number): Promise<ProcessOutcome> {
+export function runProcess(command: string, args: string[], timeoutMs: number, cwd?: string): Promise<ProcessOutcome> {
   return new Promise(resolvePromise => {
-    execFile(command, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(command, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...(cwd ? { cwd } : {}) }, (error, stdout, stderr) => {
       if (error) {
         const failure = error as NodeJS.ErrnoException & { code?: number | string; killed?: boolean }
         const timedOut = Boolean(failure.killed) || failure.code === 'ETIMEDOUT'

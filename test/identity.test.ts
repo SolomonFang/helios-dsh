@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadResolvedConfig } from '../src/config.js'
 import { cardCheckConfigSchema } from '../src/domain.js'
 import { checkRequirementCard, titlesMatch } from '../src/card-check.js'
-import { DEFAULT_IDENTITY_PATTERN, compileIdentityPattern, expandBranchCandidates, parseRequirementIdentity } from '../src/identity.js'
+import { DEFAULT_IDENTITY_PATTERN, compileIdentityPattern, expandBranchCandidates, findIssueNumber, parseRequirementIdentity } from '../src/identity.js'
 import { isAncestor, resolveBaselineBranch } from '../src/identity-git.js'
 import { publicRun } from '../src/format.js'
 import { HeliosService } from '../src/runner.js'
@@ -152,6 +152,19 @@ describe('identity configuration', () => {
   it('rejects an invalid title pattern at load time', () => {
     writeFileSync(join(project, '.helios.yml'), ['identity:', '  titlePattern: "^(?<title>.+)$"'].join('\n'))
     expect(() => loadResolvedConfig(project)).toThrow(/missing named group/)
+  })
+})
+
+describe('issue number fallback', () => {
+  it('finds the issue number in free text', () => {
+    expect(findIssueNumber('修复缺陷：er-210869 现象：城市显示错误')).toBe('er-210869')
+    expect(findIssueNumber('bug-12345')).toBe('bug-12345')
+  })
+
+  it('ignores ids that are not issue-shaped', () => {
+    expect(findIssueNumber('master-270115 分支上的问题')).toBeUndefined()
+    expect(findIssueNumber('版本 er-1')).toBeUndefined()
+    expect(findIssueNumber('huilianyi-refactoring-v2')).toBeUndefined()
   })
 })
 

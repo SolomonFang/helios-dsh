@@ -40,6 +40,24 @@ spec:
   # Re-read the PRD revision before each stage and pause when it changes.
   watchRevision: true
 
+# Host-side external facts. Read-only stages (requirements/design/review) have no
+# shell or network, so the host runs this command once per run and injects its
+# output into every stage prompt. The command is an argv template ({reqId} and
+# {project} are substituted) and must print JSON; 'detail'/'data' objects are
+# rendered field by field, comments as bullets.
+context:
+  enabled: false
+  command: []
+  # command: ['python3', 'ai/skills/rdc-pending-bug-query/scripts/rdc_pending_bug.py', 'detail', '--issue-number', '{reqId}']
+  project: default
+  # Working directory; {workspace} is the run workspace, so a relative script
+  # path inside the repository resolves without an absolute path.
+  cwd: '{workspace}'
+  timeoutMs: 30000
+  maxChars: 20000
+  # warn: record the failure and continue; block: stop the run/stage.
+  onError: warn
+
 # Write the interface contract back into the document linked by the PRD.
 publish:
   mode: preview   # off | preview | append | update

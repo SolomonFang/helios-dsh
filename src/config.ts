@@ -3,11 +3,13 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { load } from 'js-yaml'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
+import { REQUIRED_ENDS } from './coverage.js'
 import type { HeliosLanguage } from './language.js'
 import {
   agentDefinitionSchema,
   identityConfigSchema,
   checksConfigSchema,
+  contextConfigSchema,
   lanesConfigSchema,
   publishConfigSchema,
   specConfigSchema,
@@ -24,12 +26,12 @@ const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
     description: '需求分析：范围、约束、验收标准、风险和待确认问题',
     preset: 'helios-requirements',
-    instructions: '只分析，不修改文件。根据任务自行判断候选仓库的相关性并阅读必要代码，不要要求用户逐项指定仓库。需求清晰时给出可执行的需求规格，在 artifact 中列出涉及仓库的绝对路径和选择依据，并在 repositoryPaths 中返回相同路径；无法确定涉及仓库或存在其他关键歧义时返回 needs_clarification。用 AC-001 等稳定 ID 输出至少一条验收标准 acceptanceCriteria，初始 status=pending；后续阶段必须原样沿用这些 ID 和文本。当需求属于规则/展示型（存在配置组合、入口归属、状态流转）时，必须在 contract 中给出 dimensions（每个维度的取值）与 rows（每一种完整取值组合的结果），无法确定的组合不要编造，返回 needs_clarification。',
+    instructions: '只分析，不修改文件。根据任务自行判断候选仓库的相关性并阅读必要代码，不要要求用户逐项指定仓库。需求清晰时给出可执行的需求规格，在 artifact 中列出涉及仓库的绝对路径和选择依据，并在 repositoryPaths 中返回相同路径；无法确定涉及仓库或存在其他关键歧义时返回 needs_clarification。用 AC-001 等稳定 ID 输出至少一条验收标准 acceptanceCriteria，初始 status=pending；后续阶段必须原样沿用这些 ID 和文本。当需求属于规则/展示型（存在配置组合、入口归属、状态流转）时，必须在 contract 中给出 dimensions（每个维度的取值）与 rows（每一种完整取值组合的结果），无法确定的组合不要编造，返回 needs_clarification。dimensions[].id 必须是英文小写 slug（仅 a-z、0-9 和连字符，字母开头，最多 32 字符，如 order-status），中文名称写在同一个维度的 name 字段；rows[].when 以维度 id 为键。'
   }),
   design: agentDefinitionSchema.parse({
     description: '技术设计：基于仓库现状给出实现方案、影响范围和验证策略',
     preset: 'helios-design',
-    instructions: '只做只读探索和设计，不修改文件。优先复用现有结构，明确改动文件、接口、数据流、兼容性和测试方案。原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式；当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。若上游提供 contract，逐格说明实现位置与验证方式；未定义的组合必须先澄清，不得自行假设。必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。需求链接了接口文档时，还必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档。',
+    instructions: '只做只读探索和设计，不修改文件。优先复用现有结构，明确改动文件、接口、数据流、兼容性和测试方案。原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式；当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。若上游提供 contract，逐格说明实现位置与验证方式；未定义的组合必须先澄清，不得自行假设。必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。需求链接了接口文档时，还必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档。',
   }),
   development: agentDefinitionSchema.parse({
     description: '代码开发：实现设计并补充必要测试',
@@ -58,11 +60,11 @@ const defaultAgents: Record<string, AgentDefinition> = {
 const englishAgents: Record<string, { description: string; instructions: string }> = {
   requirements: {
     description: 'Requirements analysis: scope, constraints, acceptance criteria, risks and open questions',
-    instructions: 'Analyze only; do not modify files. Infer the relevant candidate repositories from the task and read the necessary code instead of asking the user to list them. When the requirement is clear, produce an executable specification, list the absolute paths of the involved repositories and the selection rationale in the artifact, and return the same paths in repositoryPaths. Return needs_clarification when the affected repositories or another material ambiguity cannot be resolved. Emit at least one acceptance criterion with a stable ID such as AC-001 and initial status=pending; later stages must preserve these IDs and texts verbatim. When the requirement is a rules/display shape (configuration combinations, entry ownership or state transitions), emit contract.dimensions and contract.rows covering every complete value combination; never invent a missing combination, return needs_clarification instead.',
+    instructions: 'Analyze only; do not modify files. Infer the relevant candidate repositories from the task and read the necessary code instead of asking the user to list them. When the requirement is clear, produce an executable specification, list the absolute paths of the involved repositories and the selection rationale in the artifact, and return the same paths in repositoryPaths. Return needs_clarification when the affected repositories or another material ambiguity cannot be resolved. Emit at least one acceptance criterion with a stable ID such as AC-001 and initial status=pending; later stages must preserve these IDs and texts verbatim. When the requirement is a rules/display shape (configuration combinations, entry ownership or state transitions), emit contract.dimensions and contract.rows covering every complete value combination; never invent a missing combination, return needs_clarification instead. Every contract.dimensions[].id must be a lowercase ASCII slug (a-z, 0-9 and hyphens, starting with a letter, at most 32 characters, for example order-status); the human-readable label, including Chinese text, belongs in name, and rows[].when is keyed by these ids.',
   },
   design: {
     description: 'Technical design: implementation plan, impact and verification strategy grounded in the repository',
-    instructions: 'Read-only exploration and design; do not modify files. Reuse existing structures first and specify the files, interfaces, data flow, compatibility concerns and test plan. Preserve every acceptance criterion ID and text verbatim, and explain the implementation location and verification for each criterion; mark criteria that do not apply to this repository as not_applicable, never pending. When an upstream contract exists, describe the implementation and verification per cell; clarify undefined combinations instead of assuming them.',
+    instructions: 'Read-only exploration and design; do not modify files. Reuse existing structures first and specify the files, interfaces, data flow, compatibility concerns and test plan. Preserve every acceptance criterion ID and text verbatim, and explain the implementation location and verification for each criterion; mark criteria that do not apply to this repository as not_applicable, never pending. When an upstream contract exists, describe the implementation and verification per cell; clarify undefined combinations instead of assuming them. Return coverage.cells declaring change / no-change / not-applicable for entry, frontend, BFF, service, configuration, DDL, message, permission, i18n, feature flag, telemetry and external contract, each with its rationale. cells[].end must be one of entry, frontend, bff, service, config, ddl, message, permission, i18n, gray, telemetry, openapi; never use a translated label.',
   },
   development: {
     description: 'Development: implement the design and add the necessary tests',
@@ -182,6 +184,7 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     lanes: lanesConfigSchema.parse({ owners: { ...base.lanes.owners, ...(override.lanes?.owners ?? {}) } }),
     publish: publishConfigSchema.parse({ ...base.publish, ...(override.publish ?? {}) }),
     spec: specConfigSchema.parse({ ...base.spec, ...(override.spec ?? {}) }),
+    context: contextConfigSchema.parse({ ...base.context, ...(override.context ?? {}) }),
     identity: identityConfigSchema.parse({
       ...base.identity,
       ...(override.identity ?? {}),
@@ -200,7 +203,7 @@ function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'] }
+  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()
@@ -258,6 +261,14 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
   return config
 }
 
+/**
+ * Machine keys are validated as slugs by the zod schema, which the JSON schema
+ * subset cannot express (it has no `pattern`). State the rule in the field
+ * description so the model sees it while generating structured output instead
+ * of learning it from a rejected parse.
+ */
+const SLUG_HINT = 'Lowercase ASCII slug: only a-z, 0-9 and hyphens, starting with a letter, at most 32 characters (for example order-status). Put the human-readable label, including Chinese text, in name.'
+
 export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
   return {
     type: 'object',
@@ -299,6 +310,20 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
         default: [],
       },
       repositoryPaths: { type: 'array', items: { type: 'string' }, default: [] },
+      repositoryExclusions: {
+        type: 'array',
+        default: [],
+        description: 'Candidate repositories deliberately not inspected, each with a verifiable reason (for example "the defect is a PC-only rendering issue; the APP repository is not affected").',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            path: { type: 'string' },
+            reason: { type: 'string', description: 'Why this candidate is irrelevant, citing concrete evidence rather than a generic statement.' },
+          },
+          required: ['path', 'reason'],
+        },
+      },
       contract: {
         type: 'object',
         additionalProperties: false,
@@ -309,9 +334,9 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
               type: 'object',
               additionalProperties: false,
               properties: {
-                id: { type: 'string' },
-                name: { type: 'string' },
-                values: { type: 'array', items: { type: 'string' } },
+                id: { type: 'string', description: SLUG_HINT },
+                name: { type: 'string', description: 'Human-readable dimension label, for example 订单状态.' },
+                values: { type: 'array', items: { type: 'string' }, description: 'Every declared value of this dimension.' },
               },
               required: ['id', 'name', 'values'],
             },
@@ -322,7 +347,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
               type: 'object',
               additionalProperties: false,
               properties: {
-                when: { type: 'object', additionalProperties: true },
+                when: { type: 'object', additionalProperties: true, description: 'Keyed by dimension id: every dimension must be present with one of its declared values.' },
                 then: { type: 'string' },
               },
               required: ['when', 'then'],
@@ -342,7 +367,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
               type: 'object',
               additionalProperties: false,
               properties: {
-                end: { type: 'string' },
+                end: { type: 'string', description: 'End key, exactly one of: ' + REQUIRED_ENDS.join(', ') + '. Never use a translated label.' },
                 decision: { type: 'string', enum: ['change', 'no-change', 'not-applicable'] },
                 reason: { type: 'string' },
               },
@@ -374,7 +399,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
           type: 'object',
           additionalProperties: false,
           properties: {
-            id: { type: 'string' },
+            id: { type: 'string', description: 'Stable criterion id such as AC-001; every later stage must reuse it verbatim.' },
             text: { type: 'string' },
             status: { type: 'string', enum: ['pending', 'met', 'unmet', 'not_applicable'] },
             evidence: {

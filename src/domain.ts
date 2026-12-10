@@ -184,6 +184,17 @@ export const identityConfigSchema = z.object({
   }
 })
 
+/** User overrides carry no defaults; see {@link agentOverrideSchema}. */
+export const contextOverrideSchema = z.object({
+  enabled: z.boolean().optional(),
+  command: z.array(z.string().min(1).max(500)).max(50).optional(),
+  project: z.string().min(1).max(200).optional(),
+  cwd: z.string().max(1000).optional(),
+  timeoutMs: z.number().int().min(1000).max(180000).optional(),
+  maxChars: z.number().int().min(1000).max(200000).optional(),
+  onError: z.enum(['warn', 'block']).optional(),
+})
+
 export const userConfigSchema = z.object({
   identity: identityOverrideSchema.optional(),
   checks: z.object({
@@ -206,6 +217,7 @@ export const userConfigSchema = z.object({
     maxChars: z.number().int().min(1000).max(1000000).optional(),
     watchRevision: z.boolean().optional(),
   }).optional(),
+  context: contextOverrideSchema.optional(),
   repositoryRoots: z.array(z.string().min(1)).default([]),
   agents: z.record(idSchema, agentOverrideSchema).default({}),
   workflows: z.record(idSchema, z.object({
@@ -346,6 +358,13 @@ export const checksConfigSchema = z.object({
 export const lanesConfigSchema = z.object({
   owners: z.record(z.string().max(500), z.string().max(200)).default({}),
 })
+
+/** A candidate repository the stage deliberately did not inspect, and why. */
+export const repositoryExclusionSchema = z.object({
+  path: z.string().min(1).max(1000),
+  reason: z.string().min(1).max(500),
+})
+
 export const stageOutputSchema = z.object({
   outcome: z.string().min(1),
   summary: z.string().min(1).max(4000),
@@ -353,6 +372,7 @@ export const stageOutputSchema = z.object({
   findings: z.array(findingInputSchema).max(50).default([]),
   checks: z.array(validationCheckSchema).max(50).default([]),
   repositoryPaths: z.array(z.string().min(1).max(1000)).max(50).default([]),
+  repositoryExclusions: z.array(repositoryExclusionSchema).max(50).optional(),
   acceptanceCriteria: z.array(acceptanceCriterionSchema).max(50).default([]),
   contract: contractSchema.optional(),
   coverage: coverageSchema.optional(),
@@ -607,6 +627,33 @@ export const specConfigSchema = z.object({
   watchRevision: z.boolean().default(true),
 })
 
+/**
+ * Host-side external fact lookup.
+ *
+ * Read-only stages have no shell or network, so the facts they need (an RDC bug
+ * body, a ticket, a CRM record) are fetched by the host once per run and injected
+ * into every stage prompt. The command is an argv template; `{reqId}` and
+ * `{project}` are substituted and it must print JSON.
+ */
+export const contextConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  command: z.array(z.string().min(1).max(500)).max(50).default([]),
+  project: z.string().min(1).max(200).default('default'),
+  /** Working directory for the command; `{workspace}` is the run workspace. */
+  cwd: z.string().max(1000).default('{workspace}'),
+  timeoutMs: z.number().int().min(1000).max(180000).default(30000),
+  maxChars: z.number().int().min(1000).max(200000).default(20000),
+  onError: z.enum(['warn', 'block']).default('warn'),
+})
+
+export const externalContextSchema = z.object({
+  command: z.string().max(2000),
+  status: z.enum(['ok', 'failed']),
+  reason: z.string().max(2000).default(''),
+  text: z.string().max(200000).default(''),
+  fetchedAt: z.string().datetime(),
+})
+
 export const runPreflightSchema = z.object({
   workspace: z.string().min(1),
   stages: z.array(z.object({
@@ -630,6 +677,7 @@ export const runSnapshotSchema = z.object({
   task: z.string().min(1).max(100000),
   identity: runIdentitySchema.optional(),
   spec: specBundleSchema.optional(),
+  externalContext: externalContextSchema.optional(),
   publish: publishRecordSchema.optional(),
   contractFreeze: contractFreezeSchema.optional(),
   coverage: coverageSchema.optional(),
@@ -713,6 +761,8 @@ export type ContractRow = z.infer<typeof contractRowSchema>
 export type SpecSource = z.infer<typeof specSourceSchema>
 export type SpecFinding = z.infer<typeof specFindingSchema>
 export type SpecConfig = z.infer<typeof specConfigSchema>
+export type ContextConfig = z.infer<typeof contextConfigSchema>
+export type ExternalContext = z.infer<typeof externalContextSchema>
 export type IdentityOverride = z.infer<typeof identityOverrideSchema>
 export type RunStatus = RunSnapshot['status']
 export type ExecutionStatus = StageExecution['status']
@@ -723,6 +773,7 @@ export type RunSnapshot = z.infer<typeof runSnapshotSchema>
 export interface ResolvedConfig {
   identity: IdentityConfig
   spec: SpecConfig
+  context: ContextConfig
   publish: PublishConfig
   lanes: LanesConfig
   checks: ChecksConfig

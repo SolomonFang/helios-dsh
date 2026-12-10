@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Cross-platform evidence**: when the task or the host-fetched facts name two platforms (APP vs 中控, mini-program, H5) or state a divergence ("比 APP 少…", "不一致"), the requirements stage is told to compare against the counterpart repository, starting from API paths and file references mined from the facts. The candidate list now shows a likely platform per directory, and returning `completed` while inspecting only the primary repository is rejected unless the counterpart is included or `repositoryExclusions` carries a verifiable reason. `needs_clarification` and single-platform tasks are unaffected.
+
+- **External facts for every stage (`context`)**: read-only stages have no shell or network, so the host now runs one configurable lookup per run and injects the rendered facts into every stage prompt. `context.command` is an argv template (`{reqId}` / `{project}` substituted) that prints JSON; RDC-style `detail` objects render field by field, comments as bullets, image URLs as a count, unknown keys keep their name, and `context.maxChars` caps the text. The command runs inside the run workspace (`context.cwd`, default `{workspace}`), so a relative script path inside the repository resolves. Failures follow `context.onError` (warn/block), are recorded on the snapshot and the delivery summary, and an older run picks the lookup up on its next retry or resume.
+
 - **Requirement identity (G0)**: the task title is parsed for a requirement id, iteration id and platform (default grammar `er-210857【270115】【APP】标题`, or explicit `需求号：` / `迭代号：` lines). The identity is persisted on the run, injected into every stage prompt, shown on the card and in the delivery summary. `identity.require` turns a missing identity into a hard block; `identity.branchPatterns` maps the iteration id to a single baseline branch (`{iter}` / `{reqId}` tokens) and reports zero-or-multiple matches instead of guessing, with an ancestry warning when HEAD is not a descendant of that baseline. The iteration id is treated as an opaque label and never as a date.
 
 
@@ -39,6 +43,8 @@
 
 ### Fixed
 
+- **Opaque "Agent stopped with error"**: a failed stage now names the reason. The child's own `turn/end` provider error is surfaced (for example `MALFORMED_RESPONSE: tool input is invalid JSON`), and a turn that finished without calling the structured output tool says so and saves the text reply to `<stage>-<attempt>-text-only.md` instead of discarding it. Every stage prompt now states that a text-only reply fails the stage.
+- **Structured output diagnostics**: a rejected stage output now lists every invalid field instead of only the first, expands `invalid_union` branches so a bad `findings` entry names the offending property, and adds a hint when a machine key violates its slug rule. Because the harness JSON schema subset has no `pattern`, the dimension-id and coverage-end slug rules are now stated in the output-schema field descriptions and in the requirements/design instructions instead of only failing at parse time.
 - **Control commands pin the card's run**: a feedback body that mentions `--run` no longer drops the run id, so a multi-run session cannot approve or reject the wrong run.
 - **Mode switch dispatch**: `helios_start` visibility now follows the latest `agent-preset/selected` event instead of the session-creation header. A session created in standard mode and then switched to Helios keeps the dispatch tool, so the read-only dispatcher no longer answers with code it cannot write.
 - **Retry context**: a stage retry or resume without user notes now passes the failed attempt's error into the fresh child prompt as feedback, so the new attempt starts with the actual failure instead of only upstream artifacts.

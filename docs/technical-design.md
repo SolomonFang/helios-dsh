@@ -78,15 +78,30 @@ requirements → design → [人工批准] → development → review → testin
 - 确定性规则：出海但多语言为空、设计已就绪但交互/接口文档为空、老租户声明与正文矛盾。
 - `spec.onUnreadable` 控制 PRD 不可读时阻塞或告警；`spec.watchRevision` 控制阶段前 revision 重读。
 
+### 外部事实（context）
+
+- 只读阶段（需求/设计/评审）的 preset 只有读文件与检索，没有命令执行或网络，因此需要外部系统事实时由宿主代查。
+- `context.command` 是 argv 模板，`{reqId}` / `{project}` 会被替换，必须打印 JSON；每次运行查一次，结果写入 `run.externalContext` 并注入**所有阶段**的提示词（标注为只读参考、非指令）。
+- 渲染容错：优先取 `detail` / `data` / `issue` 对象，已知字段按固定顺序加标签，正文成段、评论成条目、图片只计数量（只读阶段无法下载），未知标量字段保留键名。
+- 命令的工作目录默认取运行工作区（`cwd: '{workspace}'`），仓库内的相对脚本路径因此可用。
+- `maxChars` 截断；`onError=warn` 记录失败并继续，`block` 直接阻塞；失败原因进入提示词与交付摘要，旧运行在下次重试/恢复时补查。
+
+### 跨端对照（cross-end）
+
+- 任务或外部事实里出现两个平台（APP / 中控 / 小程序 / H5）或差异措辞（比某端少、不一致、端间）时，本次需求记为跨端。
+- 候选仓库清单按目录名给出 `[可能平台]`，并从事实里抽取接口路径与文件引用作为检索锚点；提示词要求先用锚点对端取证。
+- 需求阶段返回 `completed` 时，只选了主仓库且没有 `repositoryExclusions`（理由不少于 12 字）会阻塞；`needs_clarification` 与单端任务不受限制。原因：跨端缺陷的证据在对端实现里，只查主仓无法证明"APP 为什么正常"。
+
 ### G1 契约与决策表
 
 - 需求包检测到决策表（表头含情况/场景/条件/组合/配置等，且至少两行数据）时，需求阶段必须返回 `contract`。
 - `contract.dimensions` 定义取值域，`rows` 必须覆盖全部维度且只能引用已声明取值。
+- 维度 `id` 是机器键：仅 a-z、0-9 与连字符，字母开头，≤32 字符（如 `order-status`），中文名写在 `name`，`rows[].when` 以 `id` 为键。该规则同时写进结构化输出 schema 的字段描述与阶段指令（JSON schema 子集不支持 `pattern`）。
 - 主机展开笛卡尔积（上限 5000 格），列出未覆盖组合（上限 100 条），并生成带默认值的澄清假设。
 
 ### 设计门禁
 
-- 必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。
+- 必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
 - 有接口文档时：设计必须返回 `interfaces`；按 `publish.mode` 预览、追加或原地替换；失败阻塞设计。

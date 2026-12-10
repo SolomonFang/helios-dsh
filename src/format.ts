@@ -179,6 +179,14 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
       `- 需求包：${run.spec.sources.length} 个资源，${run.spec.blankSections.length} 项未填写，${run.spec.findings.length} 条提示，PRD rev ${run.spec.sources.find(source => source.kind === 'prd' && source.status === 'ok')?.revision || '-'}`,
       `- Requirement package: ${run.spec.sources.length} sources, ${run.spec.blankSections.length} empty sections, ${run.spec.findings.length} notes, PRD rev ${run.spec.sources.find(source => source.kind === 'prd' && source.status === 'ok')?.revision || '-'}`,
     )] : []),
+    ...(run.externalContext ? [L(
+      run.externalContext.status === 'ok'
+        ? `- 外部事实：已查询（${run.externalContext.text.length} 字，${run.externalContext.command}）`
+        : `- 外部事实：查询失败（${run.externalContext.reason}）`,
+      run.externalContext.status === 'ok'
+        ? `- External facts: fetched (${run.externalContext.text.length} characters, ${run.externalContext.command})`
+        : `- External facts: lookup failed (${run.externalContext.reason})`,
+    )] : []),
     ...(run.identity ? [L(
       `- 需求：${run.identity.requirementId}（迭代 ${run.identity.iterationId}${run.identity.platform ? `，平台 ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `，基线 ${run.identity.baselineBranch}` : ''}）`,
       `- Requirement: ${run.identity.requirementId} (iteration ${run.identity.iterationId}${run.identity.platform ? `, platform ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `, baseline ${run.identity.baselineBranch}` : ''})`,
