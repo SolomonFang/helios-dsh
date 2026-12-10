@@ -14,37 +14,37 @@ import { publicRun } from '../src/format.js'
 import { HeliosService } from '../src/runner.js'
 import { makeRun } from './helpers.js'
 
-const title = 'er-210857【270115】【APP】新老账本添加入口显示优化'
+const title = 'er-1002【260100】【APP】示例功能显示优化'
 
 describe('requirement identity parsing', () => {
   it('reads the default title grammar', () => {
     expect(parseRequirementIdentity(title)).toEqual({
-      requirementId: 'er-210857',
-      iterationId: '270115',
+      requirementId: 'er-1002',
+      iterationId: '260100',
       platform: 'APP',
-      title: '新老账本添加入口显示优化',
+      title: '示例功能显示优化',
     })
   })
 
   it('scans past leading context lines', () => {
     const text = ['请处理下面这个需求：', '', title, '', '背景说明'].join('\n')
-    expect(parseRequirementIdentity(text)?.requirementId).toBe('er-210857')
+    expect(parseRequirementIdentity(text)?.requirementId).toBe('er-1002')
   })
 
   it('falls back to labelled ids when the title grammar does not match', () => {
-    const text = ['优化 tab 显示', '需求号：er-210857', '迭代号：270115'].join('\n')
-    expect(parseRequirementIdentity(text)).toMatchObject({ requirementId: 'er-210857', iterationId: '270115' })
+    const text = ['优化 tab 显示', '需求号：er-1002', '迭代号：260100'].join('\n')
+    expect(parseRequirementIdentity(text)).toMatchObject({ requirementId: 'er-1002', iterationId: '260100' })
   })
 
   it('rejects ids that do not match the expected shape', () => {
-    expect(parseRequirementIdentity('er-210857【2701】【APP】标题')).toBeUndefined()
-    expect(parseRequirementIdentity('ER_210857【270115】【APP】标题')).toBeUndefined()
+    expect(parseRequirementIdentity('er-1002【2701】【APP】标题')).toBeUndefined()
+    expect(parseRequirementIdentity('ER_1002【260100】【APP】标题')).toBeUndefined()
     expect(parseRequirementIdentity('随便一段任务描述')).toBeUndefined()
   })
 
   it('compiles a custom pattern and rejects one without the required groups', () => {
     const custom = '^\\[(?<req>[a-z]+-[0-9]+)\\]\\[(?<iter>[0-9]{6})\\] (?<title>.+)$'
-    expect(parseRequirementIdentity('[er-1][270115] 标题', custom)).toMatchObject({ requirementId: 'er-1', iterationId: '270115', title: '标题' })
+    expect(parseRequirementIdentity('[er-1][260100] 标题', custom)).toMatchObject({ requirementId: 'er-1', iterationId: '260100', title: '标题' })
     expect(() => compileIdentityPattern('^(?<title>.+)$')).toThrow(/missing named group/)
     expect(() => compileIdentityPattern('^(?<req>.+$')).toThrow(/Invalid identity.titlePattern/)
   })
@@ -53,7 +53,7 @@ describe('requirement identity parsing', () => {
     const identity = parseRequirementIdentity(title)
     expect(identity).toBeTruthy()
     expect(expandBranchCandidates(identity!, ['master-{iter}-fast', 'master-{iter}', 'release/{iter}', 'master-{iter}']))
-      .toEqual(['master-270115-fast', 'master-270115', 'release/270115'])
+      .toEqual(['master-260100-fast', 'master-260100', 'release/260100'])
   })
 })
 
@@ -72,24 +72,24 @@ describe('baseline branch resolution', () => {
   afterEach(() => { rmSync(root, { recursive: true, force: true }) })
 
   it('returns the single matching branch', async () => {
-    git(root, 'branch', 'master-270115-fast')
-    const resolved = await resolveBaselineBranch(root, ['master-270115-fast', 'master-270115'])
-    expect(resolved.branch).toBe('master-270115-fast')
+    git(root, 'branch', 'master-260100-fast')
+    const resolved = await resolveBaselineBranch(root, ['master-260100-fast', 'master-260100'])
+    expect(resolved.branch).toBe('master-260100-fast')
   })
 
   it('reports ambiguity instead of guessing', async () => {
-    git(root, 'branch', 'master-270115-fast')
-    git(root, 'branch', 'master-270115')
-    const resolved = await resolveBaselineBranch(root, ['master-270115-fast', 'master-270115'])
+    git(root, 'branch', 'master-260100-fast')
+    git(root, 'branch', 'master-260100')
+    const resolved = await resolveBaselineBranch(root, ['master-260100-fast', 'master-260100'])
     expect(resolved.branch).toBeUndefined()
-    expect(resolved.matches).toEqual(['master-270115', 'master-270115-fast'])
+    expect(resolved.matches).toEqual(['master-260100', 'master-260100-fast'])
   })
 
   it('reports no match and non-repository directories', async () => {
-    expect((await resolveBaselineBranch(root, ['release/270115'])).matches).toEqual([])
+    expect((await resolveBaselineBranch(root, ['release/260100'])).matches).toEqual([])
     const plain = mkdtempSync(join(tmpdir(), 'helios-nogit-'))
     try {
-      expect((await resolveBaselineBranch(plain, ['release/270115'])).error).toBe('not a Git work tree')
+      expect((await resolveBaselineBranch(plain, ['release/260100'])).error).toBe('not a Git work tree')
     } finally { rmSync(plain, { recursive: true, force: true }) }
   })
 
@@ -157,14 +157,14 @@ describe('identity configuration', () => {
 
 describe('issue number fallback', () => {
   it('finds the issue number in free text', () => {
-    expect(findIssueNumber('修复缺陷：er-210869 现象：城市显示错误')).toBe('er-210869')
+    expect(findIssueNumber('修复缺陷：er-1001 现象：城市显示错误')).toBe('er-1001')
     expect(findIssueNumber('bug-12345')).toBe('bug-12345')
   })
 
   it('ignores ids that are not issue-shaped', () => {
-    expect(findIssueNumber('master-270115 分支上的问题')).toBeUndefined()
+    expect(findIssueNumber('master-260100 分支上的问题')).toBeUndefined()
     expect(findIssueNumber('版本 er-1')).toBeUndefined()
-    expect(findIssueNumber('huilianyi-refactoring-v2')).toBeUndefined()
+    expect(findIssueNumber('example-refactoring-v2')).toBeUndefined()
   })
 })
 
@@ -211,14 +211,14 @@ describe('identity at run start', () => {
     writeFileSync(join(workspace, 'base'), 'base')
     git('add', 'base')
     git('commit', '-qm', 'base')
-    git('checkout', '-qb', 'release/270115')
+    git('checkout', '-qb', 'release/260100')
     writeFileSync(join(workspace, 'release'), 'release')
     git('add', 'release')
     git('commit', '-qm', 'release advanced')
     git('checkout', '-q', 'main')
     writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  baseline: block', '  branchPatterns: ["release/{iter}"]'].join('\n'))
     const agent = setup()
-    await expect(service!.start(agent, title)).rejects.toThrow(/不是基线分支 release\/270115 的后代/)
+    await expect(service!.start(agent, title)).rejects.toThrow(/不是基线分支 release\/260100 的后代/)
   })
 
   it('blocks the run when identity is required but the title has no ids', async () => {
@@ -231,12 +231,12 @@ describe('identity at run start', () => {
 describe('identity in tool output', () => {
   it('serializes optional identity fields as null', () => {
     const run = makeRun({
-      identity: { requirementId: 'er-210857', iterationId: '270115', title: '标题', baselineCandidates: [], warnings: [] },
+      identity: { requirementId: 'er-1002', iterationId: '260100', title: '标题', baselineCandidates: [], warnings: [] },
     })
     const output = publicRun(run)
     expect(output.identity).toEqual({
-      requirementId: 'er-210857',
-      iterationId: '270115',
+      requirementId: 'er-1002',
+      iterationId: '260100',
       title: '标题',
       baselineCandidates: [],
       warnings: [],
@@ -267,18 +267,18 @@ describe('requirement card verification', () => {
   it('accepts a matching requirement card', async () => {
     const script = fakeScript('ok.py', [
       'import json',
-      'print(json.dumps({"ok": True, "resolved": {"project": {"projectCode": "EXPENSE"}}, "detail": {"issueNumber": "er-210857", "title": "【270115】【APP】新老账本添加入口显示优化-李娜娜", "status": "已设计待评审", "priority": "紧急"}}))',
+      'print(json.dumps({"ok": True, "resolved": {"project": {"projectCode": "DEMO"}}, "detail": {"issueNumber": "er-1002", "title": "【260100】【APP】示例功能显示优化-测试用户A", "status": "已设计待评审", "priority": "紧急"}}))',
     ].join('\n'))
     const identity = parseRequirementIdentity(title)
     const result = await checkRequirementCard(identity!, settingsFor(script))
-    expect(result).toMatchObject({ ok: true, mismatch: false, project: 'EXPENSE', status: '已设计待评审', priority: '紧急' })
-    expect(result.title).toContain('新老账本添加入口显示优化')
+    expect(result).toMatchObject({ ok: true, mismatch: false, project: 'DEMO', status: '已设计待评审', priority: '紧急' })
+    expect(result.title).toContain('示例功能显示优化')
   })
 
   it('flags an iteration mismatch inside the card title', async () => {
     const script = fakeScript('iteration.py', [
       'import json',
-      'print(json.dumps({"ok": True, "detail": {"issueNumber": "er-210857", "title": "【260101】【APP】新老账本添加入口显示优化"}}))',
+      'print(json.dumps({"ok": True, "detail": {"issueNumber": "er-1002", "title": "【260101】【APP】示例功能显示优化"}}))',
     ].join('\n'))
     const identity = parseRequirementIdentity(title)
     const result = await checkRequirementCard(identity!, settingsFor(script))
@@ -289,7 +289,7 @@ describe('requirement card verification', () => {
   it('flags a title mismatch', async () => {
     const script = fakeScript('mismatch.py', [
       'import json',
-      'print(json.dumps({"ok": True, "detail": {"issueNum": "er-210857", "title": "完全不同的标题"}}))',
+      'print(json.dumps({"ok": True, "detail": {"issueNum": "er-1002", "title": "完全不同的标题"}}))',
     ].join('\n'))
     const identity = parseRequirementIdentity(title)
     const result = await checkRequirementCard(identity!, settingsFor(script))
@@ -312,7 +312,7 @@ describe('requirement card verification', () => {
   it('rejects a non-zero command even when it prints ok=true JSON', async () => {
     const script = fakeScript('exit.py', [
       'import json, sys',
-      'print(json.dumps({"ok": True, "detail": {"title": "【270115】【APP】新老账本添加入口显示优化"}}))',
+      'print(json.dumps({"ok": True, "detail": {"title": "【260100】【APP】示例功能显示优化"}}))',
       'sys.exit(7)',
     ].join('\n'))
     const identity = parseRequirementIdentity(title)
@@ -328,8 +328,8 @@ describe('requirement card verification', () => {
   })
 
   it('normalizes brackets and separators when comparing titles', () => {
-    expect(titlesMatch('新老账本添加入口显示优化', 'er-210857-【270115】【APP】新老账本添加入口显示优化')).toBe(true)
-    expect(titlesMatch('新老账本添加入口显示优化', '新老账本添加入口显示优化-李娜娜')).toBe(true)
-    expect(titlesMatch('新老账本添加入口显示优化', '完全不同')).toBe(false)
+    expect(titlesMatch('示例功能显示优化', 'er-1002-【260100】【APP】示例功能显示优化')).toBe(true)
+    expect(titlesMatch('示例功能显示优化', '示例功能显示优化-测试用户A')).toBe(true)
+    expect(titlesMatch('示例功能显示优化', '完全不同')).toBe(false)
   })
 })

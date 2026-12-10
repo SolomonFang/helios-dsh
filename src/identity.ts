@@ -1,4 +1,4 @@
-/** Default title grammar: er-123456【270115】【APP】标题. */
+/** Default title grammar: er-123456【260100】【APP】标题. */
 export const DEFAULT_IDENTITY_PATTERN = '^(?<req>[a-z]+-[0-9]+)-?【(?<iter>[0-9]{6})】【(?<platform>[^】]+)】(?<title>.+)$'
 
 /** Branch names tried in order when mapping the iteration id to a Git baseline. */
@@ -61,12 +61,12 @@ function labelValue(text: string, labels: string[]): string | undefined {
 }
 
 /**
- * Find the first issue-number token in free text, e.g. `er-210869` in a bug-fix
- * prompt that omits the `er-210869【270115】【APP】标题` title format.
+ * Find the first issue-number token in free text, e.g. `er-1001` in a bug-fix
+ * prompt that omits the `er-1001【260100】【APP】标题` title format.
  *
  * The fallback keeps an external lookup working for tasks whose title does not
  * parse; it stays narrow (1-5 letters, at least 3 digits, word boundaries) so
- * branch names such as `master-270115` are not mistaken for an issue number.
+ * branch names such as `master-260100` are not mistaken for an issue number.
  */
 export function findIssueNumber(text: string): string | undefined {
   const match = /(?:^|[^A-Za-z0-9_-])([A-Za-z]{1,5}-[0-9]{3,})(?![A-Za-z0-9_-])/u.exec(text.slice(0, 500))

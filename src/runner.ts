@@ -538,8 +538,8 @@ export class HeliosService extends TypertRemoteService {
     if (!parsed) {
       if (settings.require) {
         throw new Error(pick(language,
-          '无法从任务文本解析需求号与迭代号。请在标题中使用「er-123456【270115】【平台】标题」格式，或提供「需求号：」「迭代号：」两行；也可在配置中设置 identity.require=false。',
-          'Could not read the requirement id and iteration id from the task. Use a title such as "er-123456【270115】【platform】title", or add "Requirement:" and "Iteration:" lines; set identity.require=false to opt out.',
+          '无法从任务文本解析需求号与迭代号。请在标题中使用「er-123456【260100】【平台】标题」格式，或提供「需求号：」「迭代号：」两行；也可在配置中设置 identity.require=false。',
+          'Could not read the requirement id and iteration id from the task. Use a title such as "er-123456【260100】【platform】title", or add "Requirement:" and "Iteration:" lines; set identity.require=false to opt out.',
         ))
       }
       return {}

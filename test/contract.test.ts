@@ -57,7 +57,7 @@ describe('contract evaluation', () => {
   })
 
 
-  it('finds the two gaps in the er-210857 style table', () => {
+  it('finds the two gaps in the er-1002 style table', () => {
     const contract = contractSchema.parse({
       dimensions: [
         { id: 'cn', name: '国内入口', values: ['on', 'off'] },

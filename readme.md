@@ -28,7 +28,7 @@ dsh plugin --profile web add "$PWD"
 ## 快速开始
 
 1. 新建任务，模式选择 **Helios 开发链**（也可以在 设置 → Helios开发链 打开自动派工）。
-2. 输入完整任务；带上需求标题效果更好，例如 `er-210857【270115】【APP】新老账本添加入口显示优化`。
+2. 输入完整任务；带上需求标题效果更好，例如 `er-1002【260100】【APP】示例功能显示优化`。
 3. 在卡片里查看阶段产物、审批设计、处理失败与最终变更。
 
 ## 核心能力
@@ -112,7 +112,7 @@ publish:
   mode: preview           # off | preview | append | update
 
 lanes:
-  owners: { frontend: 李娜娜, service: 彭震 }
+  owners: { frontend: 测试用户A, service: 测试用户B }
 
 checks:
   enabled: true           # 改动面与 diff 交叉核对

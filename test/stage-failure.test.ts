@@ -65,7 +65,7 @@ describe('stage failure reporting', () => {
 
   it('explains a text-only reply and keeps the text', async () => {
     const agent = setup(undefined)
-    const run = await service!.start(agent, 'er-210869【270115】【中控】城市显示错误')
+    const run = await service!.start(agent, 'er-1001【260100】【中控】城市显示错误')
     const paused = await waitForPaused(agent, run.id)
     expect(paused?.status).toBe('paused')
     expect(paused?.error).toContain('without calling the structured output tool')
@@ -77,7 +77,7 @@ describe('stage failure reporting', () => {
 
   it('asks every stage to submit through the structured output tool', async () => {
     const agent = setup({ outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' })
-    const run = await service!.start(agent, 'er-210869【270115】【中控】城市显示错误')
+    const run = await service!.start(agent, 'er-1001【260100】【中控】城市显示错误')
     await waitForPaused(agent, run.id)
     expect(prompts[0]).toContain('提交方式')
     expect(prompts[0]).toContain('结构化输出工具')

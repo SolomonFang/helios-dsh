@@ -26,7 +26,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 ## Quick start
 
 1. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
-2. Describe the delivery; include a requirement title such as `er-210857【270115】【APP】…` when available.
+2. Describe the delivery; include a requirement title such as `er-1002【260100】【APP】…` when available.
 3. Use the card to inspect artifacts, approve the design, resolve failures and apply the result.
 
 ## What it does

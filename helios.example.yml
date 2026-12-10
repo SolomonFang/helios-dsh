@@ -4,7 +4,7 @@
 repositoryRoots: []
 # Add entries such as "~/code" or "/absolute/path/to/projects".
 
-# Requirement identity read from the task title, e.g. "er-210857【270115】【APP】标题".
+# Requirement identity read from the task title, e.g. "er-1002【260100】【APP】标题".
 # The plugin treats the iteration id as an opaque label: it never infers a date from it.
 identity:
   # Block the run when the title carries no requirement/iteration id.

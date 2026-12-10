@@ -22,9 +22,9 @@ describe('lane planning', () => {
   })
 
   it('resolves owners by end first and repository second', () => {
-    const plan = buildLanePlan(coverage, { frontend: '李娜娜', '/repo/back': '彭震' })
-    expect(plan.lanes[0]?.owner).toBe('彭震')
-    expect(plan.lanes[1]?.owner).toBe('李娜娜')
+    const plan = buildLanePlan(coverage, { frontend: '测试用户A', '/repo/back': '测试用户B' })
+    expect(plan.lanes[0]?.owner).toBe('测试用户B')
+    expect(plan.lanes[1]?.owner).toBe('测试用户A')
   })
 
   it('returns no lanes when nothing changes', () => {

@@ -9,7 +9,7 @@ import { specConfigSchema } from '../src/domain.js'
 import { collectSpec, countDecisionTables, extractRequirementLinks, looksEmptyInterfaceDocument, parseDocument } from '../src/spec.js'
 
 const PRD = [
-  '# er-210857 需求',
+  '# er-1002 需求',
   '## 背景',
   '老账本的消费账单挂在国内 tab 下。',
   '## 功能逻辑',

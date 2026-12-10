@@ -7,7 +7,7 @@ import { makeRun } from './helpers.js'
 
 describe('cross-platform signal', () => {
   it('detects a two-platform discrepancy', () => {
-    const signal = crossEndSignal('修复bug：er-210869 APP正常，中控不正常')
+    const signal = crossEndSignal('修复bug：er-1001 APP正常，中控不正常')
     expect(signal.labels).toEqual(['app', 'pc'])
     expect(signal.required).toBe(true)
   })
@@ -23,20 +23,20 @@ describe('cross-platform signal', () => {
   })
 
   it('ignores an ordinary single-repository task', () => {
-    expect(crossEndSignal('修复 er-210869 城市显示错误').required).toBe(false)
+    expect(crossEndSignal('修复 er-1001 城市显示错误').required).toBe(false)
     expect(crossEndSignal('').required).toBe(false)
   })
 
   it('collects API paths and file references as comparison anchors', () => {
-    const signal = crossEndSignal('中控少掉了接口 /location-service/api/vendor/aliases/{vendorType}/{code}，参考 src/containers/location/drop-down.js:834')
-    expect(signal.anchors).toContain('/location-service/api/vendor/aliases/{vendorType}/{code}')
-    expect(signal.anchors).toContain('src/containers/location/drop-down.js:834')
+    const signal = crossEndSignal('中控少掉了接口 /example-service/api/demo/aliases/{vendorType}/{code}，参考 src/containers/example/drop-down.js:100')
+    expect(signal.anchors).toContain('/example-service/api/demo/aliases/{vendorType}/{code}')
+    expect(signal.anchors).toContain('src/containers/example/drop-down.js:100')
   })
 
   it('guesses a platform from the repository name', () => {
-    expect(guessPlatform('huilianyi-app-online')).toBe('app')
-    expect(guessPlatform('huilianyi-refactoring-v2')).toBeUndefined()
-    expect(guessPlatform('expense-bff')).toBe('bff')
+    expect(guessPlatform('example-app-online')).toBe('app')
+    expect(guessPlatform('example-refactoring-v2')).toBeUndefined()
+    expect(guessPlatform('example-bff')).toBe('bff')
   })
 })
 
@@ -50,7 +50,7 @@ describe('cross-platform completion gate', () => {
     ...overrides,
   })
 
-  const run = makeRun({ task: '修复bug：er-210869 APP正常，中控不正常' })
+  const run = makeRun({ task: '修复bug：er-1001 APP正常，中控不正常' })
 
   it('rejects completed when only the primary repository was inspected', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output())).toThrow(/cross-platform discrepancy/)
@@ -85,7 +85,7 @@ describe('cross-platform completion gate', () => {
 
   it('does not gate needs_clarification or single-platform tasks', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({ outcome: 'needs_clarification' }))).not.toThrow()
-    const single = makeRun({ task: '修复 er-210869 城市显示错误' })
+    const single = makeRun({ task: '修复 er-1001 城市显示错误' })
     expect(() => validateEvidence(single, 'requirements', 'helios-requirements', output())).not.toThrow()
   })
 })

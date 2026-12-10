@@ -10,22 +10,22 @@ import { HeliosService } from '../src/runner.js'
 
 const payload = {
   ok: true,
-  resolved: { project: { projectCode: 'EXPENSE' } },
+  resolved: { project: { projectCode: 'DEMO' } },
   detail: {
-    issueNumber: 'er-210869',
-    summary: '【stage-中控-费用】城市中国为啥还是中国（中国）',
-    projectName: '费用报销',
+    issueNumber: 'er-1001',
+    summary: '【stage-中控-示例】示例页面文案重复（示例）',
+    projectName: '示例项目',
     status: '待处理',
     priority: '中',
     environment: 'Stage',
-    assigneeName: '方强',
-    creationTimeBeijing: '2026-12-09 10:12:27',
-    parentIssueNum: 'er-208484',
-    textContent: 'stage的中控中国为啥还是中国（中国）\n预期是选择之后showview和历史记录的中国都只展示成中国',
-    imageUrls: ['https://rdc7n-public.oss-cn-shanghai.aliyuncs.com/a.png', 'https://rdc7n-public.oss-cn-shanghai.aliyuncs.com/b.png'],
+    assigneeName: '测试用户A',
+    creationTimeBeijing: '2000-01-02 03:04:05',
+    parentIssueNum: 'er-1000',
+    textContent: 'stage 的示例页面文案重复（示例）\n预期是选择之后预览和历史记录都只展示一次文案',
+    imageUrls: ['https://cdn.example.com/a.png', 'https://cdn.example.com/b.png'],
     comments: [
-      { userName: '方强', content: '这个中控还需要改造。比 APP 少掉了接口 /location-service/api/vendor/aliases/{vendorType}/{code}' },
-      { userName: '刘亚丽', content: '强哥再看看' },
+      { userName: '测试用户A', content: '这个中控还需要改造。比 APP 少掉了接口 /example-service/api/demo/aliases/{vendorType}/{code}' },
+      { userName: '测试用户B', content: '请再确认' },
     ],
   },
 }
@@ -35,19 +35,19 @@ const settings = (overrides: Partial<ReturnType<typeof contextConfigSchema.parse
 describe('external context rendering', () => {
   it('renders the RDC shape as labelled reference text', () => {
     const text = renderExternalContext(payload, 'zh', 20000)
-    expect(text).toContain('标题：【stage-中控-费用】城市中国为啥还是中国（中国）')
-    expect(text).toContain('项目：费用报销')
-    expect(text).toContain('父需求：er-208484')
+    expect(text).toContain('标题：【stage-中控-示例】示例页面文案重复（示例）')
+    expect(text).toContain('项目：示例项目')
+    expect(text).toContain('父需求：er-1000')
     expect(text).toContain('正文：')
     expect(text).toContain('评论：')
-    expect(text).toContain('- 方强：这个中控还需要改造')
+    expect(text).toContain('- 测试用户A：这个中控还需要改造')
     expect(text).toContain('附图 2 张（未下载')
-    expect(text).not.toContain('oss-cn-shanghai')
+    expect(text).not.toContain('cdn.example.com')
   })
 
   it('keeps multi-line comments on a single bullet', () => {
-    const text = renderExternalContext({ detail: { comments: [{ userName: '方强', content: '第一行\n\n第二行' }] } }, 'zh', 20000)
-    expect(text).toContain('- 方强：第一行 第二行')
+    const text = renderExternalContext({ detail: { comments: [{ userName: '测试用户A', content: '第一行\n\n第二行' }] } }, 'zh', 20000)
+    expect(text).toContain('- 测试用户A：第一行 第二行')
   })
 
   it('keeps unknown scalar facts instead of dropping them', () => {
@@ -85,11 +85,11 @@ describe('external context lookup', () => {
       const [req, project] = process.argv.slice(2)
       console.log(JSON.stringify({ ok: true, detail: { summary: '缺陷 ' + req, projectName: project } }))
     `)
-    const result = await fetchExternalContext('er-210869', settings({ command: [process.execPath, script, '{reqId}', '{project}'], project: 'EXPENSE' }), 'zh')
+    const result = await fetchExternalContext('er-1001', settings({ command: [process.execPath, script, '{reqId}', '{project}'], project: 'DEMO' }), 'zh')
     expect(result.status).toBe('ok')
-    expect(result.text).toContain('缺陷 er-210869')
-    expect(result.text).toContain('项目：EXPENSE')
-    expect(result.command).toContain('er-210869')
+    expect(result.text).toContain('缺陷 er-1001')
+    expect(result.text).toContain('项目：DEMO')
+    expect(result.command).toContain('er-1001')
   })
 
   it('runs inside the workspace so a relative script path works', async () => {
@@ -134,16 +134,16 @@ describe('external context in a run', () => {
   let service: HeliosService | undefined
   let prompts: string[] = []
 
-  const task = 'er-210869【270115】【中控】城市中国为啥还是中国（中国）'
+  const task = 'er-1001【260100】【中控】示例页面文案重复（示例）'
 
   const lookupScript = (): string => {
     const script = join(root, 'rdc.mjs')
     writeFileSync(script, `
       const [req] = process.argv.slice(2)
       console.log(JSON.stringify({ ok: true, detail: {
-        summary: '城市中国为啥还是中国（中国）',
-        textContent: 'stage的中控中国为啥还是中国（中国）',
-        comments: [{ userName: '方强', content: '中控比 APP 少调 /location-service/api/vendor/aliases/{vendorType}/{code} ' + req }],
+        summary: '示例页面文案重复（示例）',
+        textContent: 'stage 的示例页面文案重复（示例）',
+        comments: [{ userName: '测试用户A', content: '中控比 APP 少调 /example-service/api/demo/aliases/{vendorType}/{code} ' + req }],
       } }))
     `)
     return script
@@ -205,17 +205,17 @@ describe('external context in a run', () => {
       'context:',
       '  enabled: true',
       `  command: ${JSON.stringify([process.execPath, script, '{reqId}'])}`,
-      '  project: EXPENSE',
+      '  project: DEMO',
     ])
     const agent = setup()
     const run = await service!.start(agent, task)
     await waitForPrompt()
     expect(prompts[0]).toContain('外部系统事实')
-    expect(prompts[0]).toContain('城市中国为啥还是中国（中国）')
-    expect(prompts[0]).toContain('少调 /location-service/api/vendor/aliases/{vendorType}/{code} er-210869')
+    expect(prompts[0]).toContain('示例页面文案重复（示例）')
+    expect(prompts[0]).toContain('少调 /example-service/api/demo/aliases/{vendorType}/{code} er-1001')
     const stored: RunSnapshot | undefined = await service!.get(agent, run.id)
     expect(stored?.externalContext?.status).toBe('ok')
-    expect(stored?.externalContext?.text).toContain('方强')
+    expect(stored?.externalContext?.text).toContain('测试用户A')
   })
 
   it('uses the issue number found in the task text when the title does not parse', async () => {
@@ -224,13 +224,13 @@ describe('external context in a run', () => {
       'context:',
       '  enabled: true',
       `  command: ${JSON.stringify([process.execPath, script, '{reqId}'])}`,
-      '  project: EXPENSE',
+      '  project: DEMO',
     ])
     const agent = setup()
-    const run = await service!.start(agent, '修复缺陷：er-210869 现象：中控城市显示「中国（中国）」')
+    const run = await service!.start(agent, '修复缺陷：er-1001 现象：中控示例文案显示重复')
     await waitForPrompt()
     expect(prompts[0]).toContain('外部系统事实')
-    expect(prompts[0]).toContain('er-210869')
+    expect(prompts[0]).toContain('er-1001')
     const stored = await service!.get(agent, run.id)
     expect(stored?.identity).toBeUndefined()
     expect(stored?.externalContext?.status).toBe('ok')
@@ -242,19 +242,19 @@ describe('external context in a run', () => {
       'context:',
       '  enabled: true',
       `  command: ${JSON.stringify([process.execPath, script, '{reqId}'])}`,
-      '  project: EXPENSE',
+      '  project: DEMO',
     ])
     const agent = setup()
-    await service!.start(agent, '修复bug：er-210869 APP正常，中控不正常')
+    await service!.start(agent, '修复bug：er-1001 APP正常，中控不正常')
     await waitForPrompt()
     expect(prompts[0]).toContain('端间差异')
-    expect(prompts[0]).toContain('/location-service/api/vendor/aliases/{vendorType}/{code}')
+    expect(prompts[0]).toContain('/example-service/api/demo/aliases/{vendorType}/{code}')
     expect(prompts[0]).toContain('repositoryExclusions')
   })
 
   it('flags an unverified cross-platform gap when the stage pauses for a human', async () => {
     const agent = setup()
-    const run = await service!.start(agent, '修复bug：er-210869 APP正常，中控不正常')
+    const run = await service!.start(agent, '修复bug：er-1001 APP正常，中控不正常')
     await waitForPrompt()
     for (let attempt = 0; attempt < 1000; attempt += 1) {
       const current = await service!.get(agent, run.id)
