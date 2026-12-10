@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { buildChangeFiles, captureFileDiffPreview, collectRepositoryChanges, collectRunChanges, MAX_FILES_PER_REPOSITORY, MAX_RUN_DIFF_BYTES, parseNameStatusZ, parseNumstatZ } from '../src/changes.js'
+import { buildChangeFiles, captureFileDiffPreview, collectRepositoryChanges, collectRunChanges, MAX_FILES_PER_REPOSITORY, MAX_HISTORICAL_FILE_DIFF_BYTES, MAX_RUN_DIFF_BYTES, parseNameStatusZ, parseNumstatZ } from '../src/changes.js'
 import { removeRepositoryTargets } from '../src/isolation.js'
 import { createLegacyTarget as legacyTarget } from './legacy-target.js'
 import { changeFileSchema, MAX_FILE_DIFF_BYTES, type RepositoryTarget } from '../src/domain.js'
@@ -294,6 +294,19 @@ describe('collectRepositoryChanges', () => {
 })
 
 describe('limits', () => {
+  it('lets the sidebar fetch a larger single-file diff than the list preview', async () => {
+    writeFileSync(join(repo, 'big.txt'), 'base\n')
+    git(repo, ['add', 'big.txt'])
+    git(repo, ['commit', '-m', 'big base'])
+    writeFileSync(join(repo, 'big.txt'), Array.from({ length: 900 }, (_, index) => `line ${index} ${'x'.repeat(40)}`).join('\n'))
+    const file = { path: 'big.txt', changeType: 'modified' as const }
+    const small = await captureFileDiffPreview(repo, 'HEAD', file, false)
+    expect(small.truncated).toBe(true)
+    const large = await captureFileDiffPreview(repo, 'HEAD', file, false, undefined, MAX_HISTORICAL_FILE_DIFF_BYTES)
+    expect(large.truncated).toBeFalsy()
+    expect(Buffer.byteLength(large.text ?? '')).toBeGreaterThan(16 * 1024)
+  })
+
   it('bounds UTF-8 text per file and across repositories, preserving legacy records', async () => {
     const repoB = join(root, 'clone')
     git(root, ['clone', '-q', repo, repoB])

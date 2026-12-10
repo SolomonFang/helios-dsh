@@ -1,6 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { captureFileDiffPreview } from './changes.js'
+import { captureFileDiffPreview, MAX_HISTORICAL_FILE_DIFF_BYTES } from './changes.js'
 import { runGit } from './git.js'
 import { isHeliosInternalFile, isSensitivePath } from './revision.js'
 import type { RunSnapshot } from './domain.js'
@@ -24,7 +24,7 @@ export async function historicalFileDiff(run: RunSnapshot, query: FileDiffQuery)
   const { stdout: top } = await runGit(cwd, ['rev-parse', '--show-toplevel'])
   if (await realpath(cwd) !== await realpath(top.trimEnd()) || !(await lstat(cwd)).isDirectory()) throw new Error('Repository location changed.')
   const untracked = !set.head && file.changeType === 'added' && (await runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', `:(literal)${file.path}`])).stdout === `${file.path}\0`
-  const preview = await captureFileDiffPreview(cwd, set.base, file, untracked, set.head)
+  const preview = await captureFileDiffPreview(cwd, set.base, file, untracked, set.head, MAX_HISTORICAL_FILE_DIFF_BYTES)
   if (!preview.text) throw new Error('No readable diff available for this file.')
   return preview.text + (preview.truncated ? '\n…' : '')
 }

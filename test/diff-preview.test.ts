@@ -13,6 +13,11 @@ describe('delivery diff previews', () => {
   it.each(['sensitive', 'binary', 'limit', 'unavailable'] as const)('honors the recorded %s reason', reason => {
     expect(diffSource({ ...file, diffPreview: { reason, text: 'discard' } }, true)).toEqual({ reason })
   })
+  it('loads history when the list stored no bytes because of the limit', () => {
+    expect(diffSource({ ...file, diffPreview: { reason: 'limit' } }, true)).toEqual({ historical: true })
+    expect(diffSource({ ...file, diffPreview: { reason: 'limit' } }, false)).toEqual({ reason: 'limit' })
+  })
+
   it('preserves stored empty and truncated previews', () => {
     expect(diffSource({ ...file, diffPreview: { text: '', truncated: true } }, true)).toEqual({ text: '', truncated: true })
     expect(diffSource({ ...file, diffPreview: { reason: 'limit', text: 'partial', truncated: true } }, true)).toEqual({ text: 'partial', truncated: true })

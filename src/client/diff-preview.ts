@@ -4,6 +4,9 @@ export function diffSource(file: ChangeFile, canReadHistory: boolean) {
   const preview = file.diffPreview
   if (file.binary) return { reason: 'binary' } as const
   const partial = preview?.reason === 'limit' && preview.truncated && !!preview.text
+  // The list preview can reject a large patch without storing bytes. The
+  // sidebar can fetch that file on demand with a larger limit.
+  if (preview?.reason === 'limit' && !partial && !preview.text && canReadHistory) return { historical: true } as const
   if (preview?.reason && !partial) return { reason: preview.reason } as const
   if (preview) return { text: preview.text, truncated: preview.truncated } as const
   return canReadHistory ? { historical: true } as const : { reason: 'unavailable' } as const

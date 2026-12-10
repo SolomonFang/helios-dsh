@@ -176,6 +176,8 @@ export function buildChangeFiles(
 }
 
 export const MAX_RUN_DIFF_BYTES = 128 * 1024
+/** On-demand sidebar diff: larger than the list preview, still bounded. */
+export const MAX_HISTORICAL_FILE_DIFF_BYTES = 256 * 1024
 const safeBaseline = /^(HEAD|[0-9a-f]{4,64})$/i
 const safeDiff = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short']
 type DiffPreview = NonNullable<ChangeFile['diffPreview']>
@@ -193,7 +195,7 @@ function boundedPreview(text: string, limit: number): DiffPreview {
 }
 
 /** Capture exactly one file. Treat saved paths and Git pathspec metacharacters as data. */
-export async function captureFileDiffPreview(cwd: string, base: string, file: ChangeFile, untracked: boolean, head?: string): Promise<DiffPreview> {
+export async function captureFileDiffPreview(cwd: string, base: string, file: ChangeFile, untracked: boolean, head?: string, limit = MAX_FILE_DIFF_BYTES): Promise<DiffPreview> {
   const paths = file.fromPath === undefined ? [file.path] : [file.fromPath, file.path]
   if (paths.some(path => !safeRelativePath(path) || isHeliosInternalFile(cwd, path))) return { reason: 'unavailable' }
   if (paths.some(isSensitivePath)) return { reason: 'sensitive' }
@@ -230,12 +232,12 @@ export async function captureFileDiffPreview(cwd: string, base: string, file: Ch
         if (newline) lines.pop()
         const header = `--- /dev/null\n+++ b/${file.path}\n`
         const hunk = lines.length ? `@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n` : ''
-        return boundedPreview(header + hunk + (newline ? '' : '\\ No newline at end of file\n'), MAX_FILE_DIFF_BYTES)
+        return boundedPreview(header + hunk + (newline ? '' : '\\ No newline at end of file\n'), limit)
       } finally {
         await opened.handle.close()
       }
     }
-    const { stdout } = await git(root, ['--literal-pathspecs', ...safeDiff, '--raw', '-z', '--patch', '-M', base, ...(head ? [head] : []), '--', ...paths], 4 * MAX_FILE_DIFF_BYTES)
+    const { stdout } = await git(root, ['--literal-pathspecs', ...safeDiff, '--raw', '-z', '--patch', '-M', base, ...(head ? [head] : []), '--', ...paths], 4 * limit)
     // A literal pathspec can still select a directory. Validate the modes and
     // exact paths from the SAME diff before returning any of its patch bytes.
     const split = stdout.indexOf('\0\0')
@@ -245,7 +247,7 @@ export async function captureFileDiffPreview(cwd: string, base: string, file: Ch
         actual.length !== paths.length || paths.some((path, i) => path !== actual[i])) return { reason: 'unavailable' }
     const patch = stdout.slice(split + 2)
     if (patch.includes('\0') || /^Binary files .* differ$/m.test(patch)) return { reason: 'binary' }
-    return boundedPreview(patch, MAX_FILE_DIFF_BYTES)
+    return boundedPreview(patch, limit)
   } catch (error) {
     return { reason: (error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'limit' : 'unavailable' }
   }
