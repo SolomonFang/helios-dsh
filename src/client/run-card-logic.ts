@@ -1,4 +1,4 @@
-import type { RunSnapshot } from '../domain.js'
+import type { ChangeFile, RunSnapshot, StageFinding } from '../domain.js'
 
 type ArtifactRun = Pick<RunSnapshot, 'currentStage' | 'stages'>
 
@@ -19,4 +19,14 @@ export function approvalBasisVisible(run: ArtifactRun, selectedStageId: string, 
   if (selectedStageId !== run.currentStage) return false
   const latestAttempt = run.stages[run.currentStage]?.history.at(-1)?.attempt
   return selectedAttempt === null || selectedAttempt === latestAttempt
+}
+
+export function findingChangeFile(run: Pick<RunSnapshot, 'changes'>, finding: Pick<StageFinding, 'file' | 'repository'>): { sourcePath: string; file: ChangeFile } | undefined {
+  if (!finding.file) return undefined
+  const matches = (run.changes?.sets ?? []).flatMap(set => set.files
+    .filter(file => file.path === finding.file || file.fromPath === finding.file)
+    .map(file => ({ sourcePath: set.sourcePath, file })))
+  return finding.repository
+    ? matches.find(item => item.sourcePath === finding.repository)
+    : matches.length === 1 ? matches[0] : undefined
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { RunSnapshot, RunStageState, StageExecution } from '../src/domain.js'
-import { approvalBasisVisible, defaultArtifactStage, followingArtifactStage } from '../src/client/run-card-logic.js'
+import { approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from '../src/client/run-card-logic.js'
+import { makeRun } from './helpers.js'
 
 function execution(startedAt: string, withOutput = false): StageExecution {
   return {
@@ -53,5 +54,21 @@ describe('run card artifact following', () => {
     expect(approvalBasisVisible(value, 'design', 2)).toBe(true)
     expect(approvalBasisVisible(value, 'design', 1)).toBe(false)
     expect(approvalBasisVisible(value, 'requirements', null)).toBe(false)
+  })
+
+  it('links findings only to an explicit repository or a unique changed file', () => {
+    const value = makeRun()
+    value.changes = {
+      capturedAt: '2026-01-01T00:00:00.000Z', preview: false, truncated: false,
+      totalFiles: 3, totalAdditions: 3, totalDeletions: 0, warnings: [],
+      sets: [
+        { sourcePath: '/one', path: '/one-worktree', isolated: true, base: 'base', files: [{ path: 'src/shared.ts', changeType: 'modified' }], fileCount: 1, additions: 1, deletions: 0, binaryFiles: 0, truncated: false, warnings: [] },
+        { sourcePath: '/two', path: '/two-worktree', isolated: true, base: 'base', files: [{ path: 'src/shared.ts', changeType: 'modified' }, { path: 'src/new.ts', fromPath: 'src/old.ts', changeType: 'renamed' }], fileCount: 2, additions: 2, deletions: 0, binaryFiles: 0, truncated: false, warnings: [] },
+      ],
+    }
+    expect(findingChangeFile(value, { file: 'src/shared.ts', repository: '/one' })?.sourcePath).toBe('/one')
+    expect(findingChangeFile(value, { file: 'src/old.ts' })?.sourcePath).toBe('/two')
+    expect(findingChangeFile(value, { file: 'src/shared.ts' })).toBeUndefined()
+    expect(findingChangeFile(value, { file: 'src/missing.ts' })).toBeUndefined()
   })
 })

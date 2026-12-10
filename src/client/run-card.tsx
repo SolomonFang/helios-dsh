@@ -1,4 +1,4 @@
-import { createElement, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { createElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { runSnapshotSchema, type RunSnapshot, type RunStageState, type StageExecution, type StageFinding, type WorkflowStage } from '../domain.js'
@@ -15,7 +15,9 @@ import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
 import { InlineConfirmation } from './confirmation.js'
-import { approvalBasisVisible, defaultArtifactStage, followingArtifactStage } from './run-card-logic.js'
+import { approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from './run-card-logic.js'
+import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
+import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -517,10 +519,46 @@ const MobileStageSelect = memo(function MobileStageSelect({ run, selectedStageId
   )
 })
 
+function FindingFileLink({ run, finding, getHistoricalDiff, t }: {
+  run: RunSnapshot
+  finding: StageFinding
+  getHistoricalDiff?: HistoricalDiffReader | undefined
+  t: HeliosTranslate
+}) {
+  const openSidebar = useContext(SidebarDiff)
+  const afterOpen = useContext(AfterSidebarOpen)
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
+  if (!finding.file) return null
+  const match = findingChangeFile(run, finding)
+  const label = `${finding.file}${finding.line ? `:${finding.line}` : ''}`
+  if (!match) return <code>{label}</code>
+  const { sourcePath, file } = match
+  return <>
+    <button
+      type="button"
+      className="helios-finding-file"
+      title={t('card.output.viewDiff', { path: label })}
+      onClick={event => {
+        if (openSidebar(run, sourcePath, file)) afterOpen()
+        else setTrigger(event.currentTarget)
+      }}
+    >{label}</button>
+    {trigger ? <DiffDrawer
+      file={file}
+      sourcePath={sourcePath}
+      trigger={trigger}
+      getHistoricalDiff={getHistoricalDiff}
+      onClose={() => setTrigger(null)}
+      t={t}
+    /> : null}
+  </>
+}
+
 interface OutputSectionProps {
   run: RunSnapshot
   selectedStageId: string
   selectedAttempt: number | null
+  getHistoricalDiff?: HistoricalDiffReader | undefined
   summaryExpanded: boolean
   onSummaryToggle: () => void
   onSelectAttempt: (attempt: number) => void
@@ -528,7 +566,7 @@ interface OutputSectionProps {
   t: HeliosTranslate
 }
 
-const OutputSection = memo(function OutputSection({ run, selectedStageId, selectedAttempt, summaryExpanded, onSummaryToggle, onSelectAttempt, onBackToCurrent, t }: OutputSectionProps) {
+const OutputSection = memo(function OutputSection({ run, selectedStageId, selectedAttempt, getHistoricalDiff, summaryExpanded, onSummaryToggle, onSelectAttempt, onBackToCurrent, t }: OutputSectionProps) {
   const selectedStage = run.stages[selectedStageId]
   const selectedDefinition = run.workflow.stages[selectedStageId]
   const selectedExecution = selectedAttempt === null
@@ -548,7 +586,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
         <span className="helios-finding-content">
           <span>{normalized.message}</span>
           {normalized.repository ? <code>{normalized.repository}</code> : null}
-          {normalized.file ? <code>{normalized.file}{normalized.line ? `:${normalized.line}` : ''}</code> : null}
+          <FindingFileLink run={run} finding={normalized} getHistoricalDiff={getHistoricalDiff} t={t} />
         </span>
       </li>
     )
@@ -1086,6 +1124,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
         run={run}
         selectedStageId={selectedStageId}
         selectedAttempt={selectedAttempt}
+        getHistoricalDiff={getHistoricalDiff}
         summaryExpanded={summaryExpanded}
         onSummaryToggle={() => setSummaryExpanded(value => !value)}
         onSelectAttempt={handleSelectAttempt}

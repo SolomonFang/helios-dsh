@@ -153,13 +153,6 @@ export const runCenterDetailStyles = `
 .helios-run-center-metrics span[data-kind='attention']::before {
   background: currentColor;
 }
-.helios-run-center-drag-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
-  font-size: 11px;
-}
 .helios-run-center-filters {
   display: flex;
   align-items: center;
@@ -185,6 +178,12 @@ export const runCenterDetailStyles = `
   border-color: transparent;
   background: transparent;
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
+}
+.helios-run-center-error,
+.helios-run-center-move-feedback {
+  position: sticky;
+  z-index: 8;
+  top: 0;
 }
 .helios-run-center-move-feedback {
   border-color: color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 20%, transparent);
@@ -228,15 +227,6 @@ export const runCenterDetailStyles = `
 .helios-run-center-column[data-column='review'] { --helios-column-accent: #4eb5a6; }
 .helios-run-center-column[data-column='done'] { --helios-column-accent: #62b983; }
 .helios-run-center-column[data-column='cancelled'] { --helios-column-accent: #8992a1; }
-.helios-run-center-column[data-drop-target='true'] {
-  border-color: color-mix(in srgb, var(--helios-error-text, var(--dsw-alias-state-error-primary)) 46%, transparent);
-  background: color-mix(in srgb, var(--helios-error-text, var(--dsw-alias-state-error-primary)) 4%, var(--dsw-alias-bg-layer-1));
-}
-.helios-run-center-column[data-drop-target='true'][data-drop-allowed='true'] {
-  border-color: var(--helios-column-accent);
-  background: color-mix(in srgb, var(--helios-column-accent) 7%, var(--dsw-alias-bg-layer-1));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--helios-column-accent) 10%, transparent), 0 10px 28px color-mix(in srgb, black 10%, transparent);
-}
 .helios-run-center-column-header {
   display: flex;
   align-items: center;
@@ -305,12 +295,6 @@ export const runCenterDetailStyles = `
   animation: helios-list-in .26s cubic-bezier(.2,.8,.2,1) both;
   transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease, opacity .18s ease;
 }
-.helios-run-center-card[draggable='true'] {
-  cursor: grab;
-}
-.helios-run-center-card[draggable='true']:active {
-  cursor: grabbing;
-}
 .helios-run-center-card[data-attention='true'] {
   border-color: color-mix(in srgb, var(--helios-warning-text, var(--dsw-alias-state-warn-primary)) 40%, var(--dsw-alias-border-l2));
 }
@@ -321,10 +305,6 @@ export const runCenterDetailStyles = `
   width: 2px;
   border-radius: 2px;
   background: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
-}
-.helios-run-center-card[data-dragging='true'] {
-  opacity: .42;
-  transform: scale(.98);
 }
 .helios-run-center-card-topline {
   display: flex;
@@ -365,14 +345,6 @@ export const runCenterDetailStyles = `
 .helios-run-center-card-status[data-status='paused'],
 .helios-run-center-card-status[data-status='queued'] {
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
-}
-.helios-run-center-card-grip {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 20px;
-  margin: -2px -4px -2px 0;
-  color: var(--dsw-alias-label-caption);
 }
 .helios-run-center-card-title {
   display: -webkit-box;
@@ -510,18 +482,11 @@ export const runCenterDetailStyles = `
   font-size: 11px;
   transition: border-color .18s ease, color .18s ease;
 }
-.helios-run-center-column[data-drop-target='true'][data-drop-allowed='true'] .helios-run-center-column-empty {
-  border-color: var(--helios-column-accent);
-  color: var(--dsw-alias-label-secondary);
-}
 @media (hover: hover) {
   .helios-run-center-card:hover {
     border-color: color-mix(in srgb, var(--dsw-alias-border-l3) 88%, transparent);
     box-shadow: 0 8px 22px color-mix(in srgb, black 10%, transparent);
     transform: translateY(-2px);
-  }
-  .helios-run-center-card[data-dragging='true']:hover {
-    transform: scale(.98);
   }
   .helios-run-center-card-open:hover svg {
     transform: translateX(2px);
@@ -535,11 +500,6 @@ export const runCenterDetailStyles = `
     background: var(--dsw-alias-button-primary-hover);
     color: var(--dsw-alias-label-primary-foreground);
     transform: translateY(-1px);
-  }
-}
-@media (hover: none) {
-  .helios-run-center-drag-hint {
-    display: none;
   }
 }
 @media (max-width: 900px) {

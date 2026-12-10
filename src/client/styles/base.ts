@@ -539,6 +539,17 @@ body:not([data-ds-dark-theme]) .helios-themed {
   overflow-wrap: anywhere;
   font-size: 11px;
 }
+.helios-finding-file {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  cursor: pointer;
+}
 .helios-evidence {
   margin-top: 10px;
 }
