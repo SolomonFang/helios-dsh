@@ -1,4 +1,4 @@
-import type { CoverageCell, Coverage } from './domain.js'
+import type { ChangeList, CoverageCell, Coverage } from './domain.js'
 import { matchesAny } from './glob.js'
 import { pick, type HeliosLanguage } from './language.js'
 
@@ -21,6 +21,24 @@ export const DEFAULT_END_PATTERNS: Record<string, string[]> = {
 export interface CheckFinding {
   severity: 'high' | 'medium' | 'low'
   message: string
+}
+
+export function reviewChangeSetProblem(changes: ChangeList | undefined, language: HeliosLanguage = 'zh'): string | undefined {
+  const L = (zh: string, en: string) => pick(language, zh, en)
+  if (!changes) {
+    return L('真实 diff 尚未采集，不能执行改动面评审；请先刷新变更后重试。', 'The real diff is unavailable, so the coverage review cannot run; refresh changes and retry.')
+  }
+  const failed = changes.sets.filter(set => set.error)
+  if (failed.length) {
+    return L(
+      `真实 diff 采集失败，不能跳过改动面评审：${failed.map(set => `${set.sourcePath}: ${set.error}`).join('；')}`,
+      `The real diff could not be collected, so the coverage review cannot be skipped: ${failed.map(set => `${set.sourcePath}: ${set.error}`).join('; ')}`,
+    )
+  }
+  if (changes.truncated) {
+    return L('真实 diff 文件清单被截断，不能据此完成改动面评审；请缩小交付范围或提高清单上限。', 'The real diff file list is truncated, so it cannot support a complete coverage review; reduce the delivery scope or raise the file-list limit.')
+  }
+  return undefined
 }
 
 function patternsFor(end: string, overrides: Record<string, string[]>): string[] {

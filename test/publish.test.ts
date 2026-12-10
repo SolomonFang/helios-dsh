@@ -147,12 +147,12 @@ describe('publishing', () => {
     expect(JSON.parse(readFileSync(statePath, 'utf8')).revision).toBe(2)
   })
 
-  it.skipIf(process.platform === 'win32')('refuses to replace in append mode', async () => {
+  it.skipIf(process.platform === 'win32')('blocks approval instead of accepting an old section in append mode', async () => {
     const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })
     const oldSection = renderInterfaces([oldEndpoint], undefined, hashInterfaces([oldEndpoint]), 'zh')
     writeFileSync(statePath, JSON.stringify({ content: '# 接口设计\n\n' + oldSection, revision: 1, updateFails: false, fetchFails: false }))
     const result = await publishInterfaces(input('append'))
-    expect(result.status).toBe('already-written')
+    expect(result.status).toBe('failed')
     expect(result.reason).toContain('update')
     expect(JSON.parse(readFileSync(statePath, 'utf8')).content).toContain('/api/old')
   })

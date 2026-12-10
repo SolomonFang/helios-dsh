@@ -64,6 +64,9 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reason === entry.reason) === index)
   const contracts = outputs.flatMap(output => output.contract ? [output.contract] : [])
   const contract = contracts[0]
+  if (contract && contracts.some(candidate => JSON.stringify(candidate) !== JSON.stringify(contract))) {
+    throw new Error('Repositories returned conflicting decision-table contracts; align the contract before continuing.')
+  }
   const coverageCells: CoverageCell[] = []
   const coverageSeen = new Set<string>()
   for (const execution of executions) {
@@ -79,12 +82,17 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   }
   const coverage = coverageCells.length ? { cells: coverageCells.slice(0, 60) } : undefined
   const interfaces: InterfaceEndpoint[] = []
-  const interfaceKeys = new Set<string>()
   for (const execution of executions) {
     for (const endpoint of execution.output?.interfaces ?? []) {
       const key = endpoint.method + ' ' + endpoint.path
-      if (interfaceKeys.has(key)) { warnings.push(`接口契约在多个仓库重复声明：${key}，仅保留第一条。`); continue }
-      interfaceKeys.add(key)
+      const existing = interfaces.find(candidate => candidate.method + ' ' + candidate.path === key)
+      if (existing) {
+        if (JSON.stringify(existing) !== JSON.stringify(endpoint)) {
+          throw new Error(`Conflicting interface contract ${key} across repositories; align method, fields, errors and callers before freezing it.`)
+        }
+        warnings.push(`接口契约在多个仓库重复声明：${key}，定义一致，已去重。`)
+        continue
+      }
       interfaces.push(endpoint)
     }
   }
@@ -95,7 +103,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   if (allChecks.length > 50) warnings.push(`聚合验证证据共 ${allChecks.length} 条，仅保留前 50 条。`)
   if (repositoryPaths.length > 50) warnings.push(`聚合仓库路径共 ${repositoryPaths.length} 条，仅保留前 50 条。`)
   if (repositoryExclusions.length > 50) warnings.push(`聚合仓库排除理由共 ${repositoryExclusions.length} 条，仅保留前 50 条。`)
-  if (contracts.length > 1) warnings.push('多个仓库返回了决策表，仅保留第一份；请确认契约唯一。')
+  if (contracts.length > 1) warnings.push('多个仓库返回了相同决策表，已去重。')
   return {
     output: {
       outcome,

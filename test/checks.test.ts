@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { crossCheckCoverage } from '../src/checks.js'
-import { coverageSchema } from '../src/domain.js'
+import { crossCheckCoverage, reviewChangeSetProblem } from '../src/checks.js'
+import { changeListSchema, coverageSchema, repositoryChangeSetSchema } from '../src/domain.js'
 import { globToRegExp, matchesAny } from '../src/glob.js'
 
 describe('glob matching', () => {
@@ -59,5 +59,21 @@ describe('coverage cross-check', () => {
     const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', 'src/service/Order.java'], { config: ['src/app.yml'] }, 'zh')
     expect(findings.some(finding => finding.message.includes('custom'))).toBe(false)
     expect(findings.some(finding => finding.message.includes('config'))).toBe(false)
+  })
+})
+
+describe('review change-set availability', () => {
+  const changes = () => changeListSchema.parse({ capturedAt: '2026-12-01T00:00:00.000Z', sets: [] })
+
+  it('fails closed when the diff is missing, unreadable, or truncated', () => {
+    expect(reviewChangeSetProblem(undefined)).toMatch(/尚未采集/)
+    expect(reviewChangeSetProblem({ ...changes(), truncated: true })).toMatch(/截断/)
+    const unreadable = changes()
+    unreadable.sets = [repositoryChangeSetSchema.parse({ sourcePath: '/repo', path: '/repo', isolated: false, base: 'HEAD', error: 'git failed' })]
+    expect(reviewChangeSetProblem(unreadable)).toMatch(/git failed/)
+  })
+
+  it('accepts a complete readable change set', () => {
+    expect(reviewChangeSetProblem(changes())).toBeUndefined()
   })
 })

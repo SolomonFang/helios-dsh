@@ -23,13 +23,13 @@ import { buildClarifications } from './clarify.js'
 import { evaluateCoverage, endLabel, REQUIRED_ENDS } from './coverage.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { buildLanePlan } from './lanes.js'
-import { crossCheckCoverage } from './checks.js'
+import { crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
 import { contractSummary, evaluateContract } from './contract.js'
 import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
 import { assertDeliveryCheckpoint, checkpointDelivery, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
-import { RunStore, type RunQuery } from './run-store.js'
+import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { pick, type HeliosLanguage } from './language.js'
 
 const maxStageHistory = 50
@@ -1214,6 +1214,19 @@ export class HeliosService extends TypertRemoteService {
       const preset = run.agents[definition.agent]?.preset
       const designApproval = stageId === 'design' || preset === 'helios-design'
       if (designApproval && output.interfaces?.length) {
+        const interfaceSource = run.spec?.sources.find(source => source.kind === 'interface-doc')
+        if (interfaceSource) {
+          const publish = await publishInterfaces({
+            endpoints: output.interfaces,
+            target: interfaceSource.ref,
+            ...(run.identity ? { identity: run.identity } : {}),
+            settings: this.config(agent).publish,
+            language: this.language(),
+          })
+          run.publish = publish
+          this.store.save(agent, run)
+          if (publish.status === 'failed') throw new Error('接口文档回写失败：' + publish.reason)
+        }
         const hash = hashInterfaces(output.interfaces)
         if (run.publish && run.publish.status !== 'skipped' && run.publish.hash && run.publish.hash !== hash) {
           throw new Error('The interface contract changed after it was published; rerun design and republish before approval.')
@@ -1327,6 +1340,14 @@ export class HeliosService extends TypertRemoteService {
     const entry: ActiveRun = { parent: agent, controller: new AbortController(), redrive: false, done: Promise.resolve() }
     this.active.set(run.id, entry)
     entry.done = this.loop(entry, run).catch((error) => {
+      if (error instanceof RunConflictError) {
+        entry.reason = 'pause'
+        entry.controller.abort()
+        run.status = 'paused'
+        run.error = error.message
+        this.ctx.logger.warn('Helios stopped a stale workflow worker for %s: %o', run.id, error)
+        return
+      }
       if (run.status === 'running') {
         run.status = 'failed'
         run.error = error instanceof Error ? error.message : String(error)
@@ -1357,7 +1378,12 @@ export class HeliosService extends TypertRemoteService {
       const agent = this.parents.get(run.id)
       if (!agent || this.active.has(run.id)) continue
       run.status = 'running'
-      this.store.save(agent, run)
+      try {
+        this.store.save(agent, run)
+      } catch (error) {
+        if (error instanceof RunConflictError) continue
+        throw error
+      }
       this.drive(agent, run)
       if (this.active.size >= limit) return
     }
@@ -1530,11 +1556,12 @@ export class HeliosService extends TypertRemoteService {
         if (!aggregated.output.interfaces?.length) {
           throw new Error('Design must return interfaces (name, method, path, request/response fields) because the requirement links an interface document.')
         }
+        const settings = this.config(agent).publish
         const publish = await publishInterfaces({
           endpoints: aggregated.output.interfaces,
           target: interfaceSource.ref,
           ...(run.identity ? { identity: run.identity } : {}),
-          settings: this.config(agent).publish,
+          settings: { ...settings, mode: settings.mode === 'off' ? 'off' : 'preview' },
           language: this.language(),
         })
         if (publish.status === 'already-written' && run.publish && run.publish.hash && run.publish.hash !== publish.hash) {
@@ -1548,10 +1575,12 @@ export class HeliosService extends TypertRemoteService {
         if (publish.reason) aggregated.warnings.push(publish.reason)
       }
       const reviewLike = stageId === 'review' || profile.preset === 'helios-review'
-      if (reviewLike && run.coverage && run.changes) {
+      if (reviewLike && run.coverage) {
         const settings = this.config(agent).checks
         if (settings.enabled) {
-          const files = run.changes.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
+          const problem = reviewChangeSetProblem(run.changes, this.language())
+          if (problem) throw new Error(problem)
+          const files = run.changes!.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
           for (const finding of crossCheckCoverage(run.coverage, files, settings.endPatterns, this.language())) {
             if (aggregated.output.findings.length >= 50) break
             aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
@@ -1613,9 +1642,11 @@ export class HeliosService extends TypertRemoteService {
       execution.endedAt = new Date().toISOString()
       stage.status = 'completed'
       this.store.save(agent, run)
-      // Capture the development changes early so review/testing can show a
-      // read-only preview before the run completes.
-      if (isDevelopment(stageId, profile.preset)) this.refreshChangesLater(agent, run)
+      // Review must never race the change collection and silently skip its
+      // coverage check. Capture the real file list before advancing the stage.
+      if (isDevelopment(stageId, profile.preset)) {
+        await refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true })
+      }
       return true
     } catch (error) {
       execution.status = 'failed'

@@ -569,7 +569,7 @@ export function reconcileInterruptedIntegration(run: RunSnapshot, activeFix: boo
 }
 
 /** Collect the real Git change list for the card. */
-export async function refreshChanges(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
+export async function refreshChanges(run: RunSnapshot, deps: IntegrationDependencies, options: { throwOnError?: boolean } = {}): Promise<void> {
   if (!run.repositoryTargets.length) return
   if (run.deliveryState === 'discarded' || run.deliveryState === 'applied') return
   try {
@@ -579,6 +579,7 @@ export async function refreshChanges(run: RunSnapshot, deps: IntegrationDependen
     deps.persist()
   } catch (error) {
     deps.logger?.warn('Helios change collection failed: %o', error)
+    if (options.throwOnError) throw error
   }
 }
 

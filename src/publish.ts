@@ -169,10 +169,11 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
       return record('already-written', input, { revisionBefore: before.revision, revisionAfter: before.revision, reason: L('目标文档中的契约已是最新', 'the document already carries this contract') })
     }
     if (input.settings.mode !== 'update') {
-      return record('already-written', input, {
+      return record('failed', input, {
         revisionBefore: before.revision,
         revisionAfter: before.revision,
-        reason: L('目标文档已有旧契约段；使用 publish.mode=update 可原地替换', 'the document has an older section; use publish.mode=update to replace it'),
+        previous: existing,
+        reason: L('目标文档已有旧契约段，已阻止批准；使用 publish.mode=update 可原地替换', 'the document has an older section, so approval was blocked; use publish.mode=update to replace it'),
       })
     }
     const replaceArgs = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'str_replace', '--doc-format', 'markdown', '--pattern', existing, '--content', markdown]

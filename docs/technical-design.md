@@ -23,7 +23,7 @@
 | 回写 | src/publish.ts | 接口契约渲染、追加/原地替换、读回校验 |
 | 隔离 | src/isolation.ts、src/integration.ts | Worktree、交付分支、apply/rebase/冲突修复/回滚 |
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
-| 存储 | src/run-store.ts、src/records.ts | SQLite 运行快照 + 会话卡片回放 |
+| 存储 | src/run-store.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）+ 会话卡片回放 |
 | 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览 |
 
 子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：需求/设计/评审只读，开发可写文件并执行 Shell，测试可执行 Shell 且只读文件。
@@ -41,6 +41,7 @@ requirements → design → [人工批准] → development → review → testin
 - `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
 - 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
 - 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `met`；证据跨仓合并并标注来源。
+- 多仓返回相同接口或决策表时去重；定义不一致直接阻塞，不能按仓库顺序选择第一份契约。
 
 ## 4. 数据模型（RunSnapshot）
 
@@ -109,12 +110,13 @@ requirements → design → [人工批准] → development → review → testin
 - 必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
-- 有接口文档时：设计必须返回 `interfaces`；按 `publish.mode` 预览、追加或原地替换；失败阻塞设计。
-- 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。
+- 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
+- 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。追加模式发现旧契约段也会阻止批准，必须显式使用 `update`。
 
 ### 评审与测试
 
 - 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。
+- 开发完成后先采集真实变更清单，再进入评审；清单缺失、读取失败或截断会阻塞评审，不能静默跳过交叉核对。
 - 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding（不阻塞）；其他仓库的文件不能抵消本仓矛盾。
 - 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据。
 

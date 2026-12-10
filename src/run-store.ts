@@ -30,6 +30,13 @@ const appendRecord = hostAppendPluginRecord()
 let recordWarningShown = false
 const staleHeartbeatMs = 120_000
 
+export class RunConflictError extends Error {
+  constructor(runId: string) {
+    super(`Run ${runId} changed in another Helios process. Reload it before retrying the action.`)
+    this.name = 'RunConflictError'
+  }
+}
+
 // Card replay is a derived view: keep it small enough that a long run cannot
 // append megabytes per save. The full snapshot still lives in SQLite.
 const cardTaskLimit = 20_000
@@ -187,6 +194,7 @@ export class RunStore {
   private readonly ownerId = `${process.pid}-${randomUUID().slice(0, 8)}`
   private readonly warnedBadRows = new Set<string>()
   private readonly lastRecord = new Map<string, { at: number; status: string; stage: string }>()
+  private readonly versions = new WeakMap<RunSnapshot, number>()
   private database: DatabaseSync | undefined
   private recovered = false
   private disposed = false
@@ -224,7 +232,8 @@ export class RunStore {
         attention_kind TEXT,
         owner TEXT,
         heartbeat_at TEXT,
-        profile TEXT
+        profile TEXT,
+        write_version INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS runs_session_idx ON runs(session_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS runs_status_idx ON runs(status, updated_at DESC);
@@ -241,6 +250,7 @@ export class RunStore {
     for (const column of ['error', 'summary', 'attention_kind', 'owner', 'heartbeat_at', 'profile']) {
       if (!columns.has(column)) database.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`)
     }
+    if (!columns.has('write_version')) database.exec('ALTER TABLE runs ADD COLUMN write_version INTEGER NOT NULL DEFAULT 0')
     database.exec('CREATE INDEX IF NOT EXISTS runs_profile_idx ON runs(profile, updated_at DESC)')
     this.database = database
     this.recoverGlobal()
@@ -289,7 +299,7 @@ export class RunStore {
     if (!database) return
     let rows: unknown[]
     try {
-      rows = database.prepare(`SELECT snapshot FROM runs WHERE owner = ? AND status = 'queued'`).all(this.ownerId)
+      rows = database.prepare(`SELECT snapshot, write_version FROM runs WHERE owner = ? AND status = 'queued'`).all(this.ownerId)
     } catch {
       return
     }
@@ -312,10 +322,12 @@ export class RunStore {
   }
 
   private parseRow(row: unknown): RunSnapshot | undefined {
-    const value = row as { snapshot?: unknown } | null | undefined
+    const value = row as { snapshot?: unknown; write_version?: unknown } | null | undefined
     if (!value || typeof value.snapshot !== 'string') return undefined
     try {
-      return this.parse(JSON.parse(value.snapshot))
+      const run = this.parse(JSON.parse(value.snapshot))
+      this.versions.set(run, typeof value.write_version === 'number' ? value.write_version : 0)
+      return run
     } catch (error) {
       this.warnBadRow(value.snapshot, error)
       return undefined
@@ -360,7 +372,7 @@ export class RunStore {
   private recoverGlobal(): void {
     if (this.recovered || !this.database) return
     const rows = this.database
-      .prepare(`SELECT snapshot, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued') AND (profile IS NULL OR profile = ?)`)
+      .prepare(`SELECT snapshot, write_version, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued') AND (profile IS NULL OR profile = ?)`)
       .all(this.profile) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>
     for (const row of rows) {
       // Another live DSH process owns this run: never touch it from here.
@@ -379,15 +391,22 @@ export class RunStore {
     this.recovered = true
   }
 
-  private upsert(run: RunSnapshot, owner: string | null, profile: string | null = this.profile, serialized = JSON.stringify(run)): void {
+  private upsert(
+    run: RunSnapshot,
+    owner: string | null,
+    profile: string | null = this.profile,
+    serialized = JSON.stringify(run),
+    expectedVersion = this.versions.get(run) ?? 0,
+  ): void {
     const database = this.ensureOpen()
     const currentOutput = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
+    const nextVersion = expectedVersion + 1
     database.exec('BEGIN IMMEDIATE')
     const heartbeatAt = owner ? new Date().toISOString() : null
     try {
-      database.prepare(`
-        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at, profile)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      const result = database.prepare(`
+        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at, profile, write_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           session_id = excluded.session_id,
           task = excluded.task,
@@ -405,7 +424,9 @@ export class RunStore {
           attention_kind = excluded.attention_kind,
           owner = excluded.owner,
           heartbeat_at = excluded.heartbeat_at,
-          profile = COALESCE(runs.profile, excluded.profile)
+          profile = COALESCE(runs.profile, excluded.profile),
+          write_version = excluded.write_version
+        WHERE runs.write_version = excluded.write_version - 1
       `).run(
         run.id,
         run.sessionId,
@@ -425,11 +446,14 @@ export class RunStore {
         owner,
         heartbeatAt,
         profile,
+        nextVersion,
       )
+      if (!result.changes) throw new RunConflictError(run.id)
       database.prepare('DELETE FROM run_repositories WHERE run_id = ?').run(run.id)
       const insertRepository = database.prepare('INSERT INTO run_repositories (run_id, source_path) VALUES (?, ?)')
       for (const target of run.repositoryTargets) insertRepository.run(run.id, target.sourcePath)
       database.exec('COMMIT')
+      this.versions.set(run, nextVersion)
     } catch (error) {
       database.exec('ROLLBACK')
       throw error
@@ -455,15 +479,16 @@ export class RunStore {
       updatedAt: string
       owner: string | null
       heartbeatAt: string | null
+      version: number
     }
     const stored = new Map<string, StoredRun>()
-    for (const row of database.prepare('SELECT snapshot, owner, heartbeat_at FROM runs WHERE session_id = ?').all(sessionId) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>) {
+    for (const row of database.prepare('SELECT snapshot, write_version, owner, heartbeat_at FROM runs WHERE session_id = ?').all(sessionId) as Array<{ snapshot: string; write_version: number; owner: string | null; heartbeat_at: string | null }>) {
       const run = this.parseRow(row)
       if (!run) continue
       runs.set(run.id, run)
-      stored.set(run.id, { updatedAt: run.updatedAt, owner: row.owner, heartbeatAt: row.heartbeat_at })
+      stored.set(run.id, { updatedAt: run.updatedAt, owner: row.owner, heartbeatAt: row.heartbeat_at, version: row.write_version })
     }
-    const rowById = database.prepare('SELECT snapshot, owner, heartbeat_at, updated_at, session_id FROM runs WHERE id = ?')
+    const rowById = database.prepare('SELECT snapshot, write_version, owner, heartbeat_at, updated_at, session_id FROM runs WHERE id = ?')
     const imported = new Set<string>()
     for (const event of agent.session.snapshotEvents()) {
       const data = runRecordOf(event) as { version?: unknown; id?: unknown; updatedAt?: unknown; sessionId?: unknown } | undefined
@@ -473,7 +498,7 @@ export class RunStore {
       // session is read-only history: importing it would let a fork overwrite
       // or pause the parent run in the shared database.
       if (data.sessionId !== sessionId) continue
-      const row = rowById.get(data.id) as { snapshot: string; owner: string | null; heartbeat_at: string | null; updated_at: string; session_id: string } | undefined
+      const row = rowById.get(data.id) as { snapshot: string; write_version: number; owner: string | null; heartbeat_at: string | null; updated_at: string; session_id: string } | undefined
       if (row && row.session_id !== sessionId) continue
       if (row && this.parseRow(row)?.deletedAt) continue
       const previous = stored.get(data.id)
@@ -491,10 +516,13 @@ export class RunStore {
       }
       if (parsed.data.deletedAt) continue
       runs.set(parsed.data.id, parsed.data)
+      const version = row?.write_version ?? previous?.version ?? 0
+      this.versions.set(parsed.data, version)
       stored.set(parsed.data.id, {
         updatedAt: parsed.data.updatedAt,
         owner: row?.owner ?? previous?.owner ?? null,
         heartbeatAt: row?.heartbeat_at ?? previous?.heartbeatAt ?? null,
+        version,
       })
       imported.add(parsed.data.id)
     }
@@ -521,8 +549,15 @@ export class RunStore {
 
   get(sessionId: string, runId: string): RunSnapshot | undefined {
     this.touch(sessionId)
-    const run = this.sessions.get(sessionId)?.get(runId)
-    return run?.deletedAt ? undefined : run
+    const runs = this.sessions.get(sessionId)
+    const cached = runs?.get(runId)
+    const row = this.database?.prepare('SELECT snapshot, write_version FROM runs WHERE id = ? AND session_id = ? AND (profile IS NULL OR profile = ?)').get(runId, sessionId, this.profile)
+    const fresh = this.parseRow(row)
+    if (fresh && (!cached || (this.versions.get(fresh) ?? 0) > (this.versions.get(cached) ?? 0))) {
+      runs?.set(runId, fresh)
+      return fresh.deletedAt ? undefined : fresh
+    }
+    return cached?.deletedAt ? undefined : cached ?? (fresh?.deletedAt ? undefined : fresh)
   }
 
   latest(sessionId: string): RunSnapshot | undefined {
@@ -563,7 +598,7 @@ export class RunStore {
 
   listAll(query: RunQuery = {}): RunSnapshot[] {
     const { where, parameters } = this.whereClause(query)
-    const rows = this.ensureOpen().prepare(`SELECT runs.snapshot FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500`).all(...parameters)
+    const rows = this.ensureOpen().prepare(`SELECT runs.snapshot, runs.write_version FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500`).all(...parameters)
     const runs: RunSnapshot[] = []
     for (const row of rows) {
       const run = this.parseRow(row)
@@ -600,7 +635,7 @@ export class RunStore {
   }
 
   getGlobal(runId: string): RunSnapshot | undefined {
-    const row = this.ensureOpen().prepare(`SELECT snapshot FROM runs WHERE id = ? AND (profile IS NULL OR profile = ?) AND json_valid(snapshot) AND (CASE WHEN json_valid(snapshot) THEN json_extract(snapshot, '$.deletedAt') END) IS NULL`).get(runId, this.profile)
+    const row = this.ensureOpen().prepare(`SELECT snapshot, write_version FROM runs WHERE id = ? AND (profile IS NULL OR profile = ?) AND json_valid(snapshot) AND (CASE WHEN json_valid(snapshot) THEN json_extract(snapshot, '$.deletedAt') END) IS NULL`).get(runId, this.profile)
     return row ? this.parseRow(row) : undefined
   }
 
@@ -617,7 +652,9 @@ export class RunStore {
     // The run is a plain JSON snapshot; parsing it directly avoids a second
     // deep clone, and the serialized form is reused by the SQLite upsert.
     const snapshot = runSnapshotSchema.parse(run)
-    this.upsert(snapshot, this.ownerId, this.profile, JSON.stringify(snapshot))
+    const expectedVersion = this.versions.get(run) ?? 0
+    this.upsert(snapshot, this.ownerId, this.profile, JSON.stringify(snapshot), expectedVersion)
+    this.versions.set(run, expectedVersion + 1)
     this.sessions.get(String(agent.session.id))?.set(run.id, run)
     this.touch(String(agent.session.id))
     if (checkpoint === 'journal') return

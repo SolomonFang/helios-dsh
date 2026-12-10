@@ -129,7 +129,7 @@ describe('contract in stage output', () => {
   })
 })
 describe('contract aggregation', () => {
-  it('keeps the first contract and warns on duplicates', async () => {
+  it('deduplicates identical contracts and warns on duplicates', async () => {
     const { aggregateRepositoryOutputs } = await import('../src/aggregate.js')
     const contract = table([row('cn', 'ledger')])
     const execution = (sourcePath: string, withContract: boolean) => ({

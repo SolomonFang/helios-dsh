@@ -138,4 +138,29 @@ describe('aggregateRepositoryOutputs', () => {
       execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', acceptanceCriteria: [{ ...criterion('AC-001', 'pending'), text: 'changed' }] }),
     ])).toThrow(/inconsistent text/)
   })
+
+  it('deduplicates identical interfaces but rejects conflicting definitions', () => {
+    const endpoint = { name: 'invoice', method: 'POST', path: '/api/invoice', response: [{ name: 'code', type: 'string' }] }
+    const rows = [
+      execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', interfaces: [endpoint] }),
+      execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', interfaces: [endpoint] }),
+    ]
+    const identical = aggregateRepositoryOutputs(rows)
+    expect(identical.output.interfaces).toHaveLength(1)
+    expect(() => aggregateRepositoryOutputs([
+      rows[0]!,
+      execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', interfaces: [{ ...endpoint, response: [{ name: 'code', type: 'number' }] }] }),
+    ])).toThrow(/Conflicting interface contract POST \/api\/invoice/)
+  })
+
+  it('rejects conflicting decision-table contracts instead of picking one', () => {
+    const contract = {
+      dimensions: [{ id: 'locale', name: 'Locale', values: ['cn', 'global'] }],
+      rows: [{ when: { locale: 'cn' }, then: 'show' }, { when: { locale: 'global' }, then: 'show' }],
+    }
+    expect(() => aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', contract }),
+      execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', contract: { ...contract, rows: [{ when: { locale: 'cn' }, then: 'hide' }, { when: { locale: 'global' }, then: 'show' }] } }),
+    ])).toThrow(/conflicting decision-table contracts/)
+  })
 })

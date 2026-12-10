@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Session, SessionId, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
-import { RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
+import { RunConflictError, RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
 import { makeRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
 
@@ -71,6 +71,84 @@ describe('ownerIsAlive', () => {
     expect(ownerIsAlive('4242-abc', '2026-12-01T00:00:00.000Z', now, () => true)).toBe(true)
     expect(ownerIsAlive('4242-abc', '2026-12-01T00:00:00.000Z', now, () => false)).toBe(false)
     expect(ownerIsAlive('4242-abc', '2026-11-30T23:50:00.000Z', now, () => true)).toBe(false)
+  })
+})
+
+describe('RunStore optimistic concurrency', () => {
+  it('rejects a stale writer and reloads the newer snapshot', async () => {
+    const path = tempDatabase()
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const agent = { session: Session.create(SessionId(run.sessionId)) } as Agent
+    const first = new RunStore(path)
+    const second = new RunStore(path)
+    try {
+      await first.ensureLoaded(agent)
+      first.save(agent, run)
+      await second.ensureLoaded(agent)
+      const current = first.get(run.sessionId, run.id)!
+      const stale = second.get(run.sessionId, run.id)!
+      current.error = 'newest write'
+      first.save(agent, current)
+      stale.error = 'stale overwrite'
+      expect(() => second.save(agent, stale)).toThrow(RunConflictError)
+      expect(first.getGlobal(run.id)?.error).toBe('newest write')
+      const refreshed = second.get(run.sessionId, run.id)!
+      expect(refreshed.error).toBe('newest write')
+      refreshed.error = 'accepted after reload'
+      second.save(agent, refreshed)
+      expect(first.getGlobal(run.id)?.error).toBe('accepted after reload')
+    } finally {
+      first.close()
+      second.close()
+    }
+  })
+})
+
+describe('RunStore schema upgrades', () => {
+  it('adds optimistic versioning to an existing database without losing runs', async () => {
+    const path = tempDatabase()
+    const database = new DatabaseSync(path)
+    database.exec(`
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        task TEXT NOT NULL,
+        status TEXT NOT NULL,
+        current_stage TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        delivery_state TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        snapshot TEXT NOT NULL,
+        error TEXT,
+        summary TEXT,
+        attention_kind TEXT,
+        owner TEXT,
+        heartbeat_at TEXT,
+        profile TEXT
+      )
+    `)
+    database.close()
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    seed(path, run, null, null)
+    const store = new RunStore(path)
+    try {
+      expect(store.getGlobal(run.id)?.id).toBe(run.id)
+      const agent = { session: Session.create(SessionId(run.sessionId)) } as Agent
+      await store.ensureLoaded(agent)
+      store.save(agent, store.get(run.sessionId, run.id)!)
+      const upgraded = new DatabaseSync(path)
+      try {
+        const row = upgraded.prepare('SELECT write_version FROM runs WHERE id = ?').get(run.id) as { write_version: number }
+        expect(row.write_version).toBe(1)
+      } finally {
+        upgraded.close()
+      }
+    } finally {
+      store.close()
+    }
   })
 })
 

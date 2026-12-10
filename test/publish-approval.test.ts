@@ -1,0 +1,146 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { REQUIRED_ENDS } from '../src/coverage.js'
+import { HeliosService } from '../src/runner.js'
+
+const criterion = { id: 'AC-001', text: 'the interface works', status: 'pending', evidence: [] }
+const endpoint = {
+  name: 'Invoice',
+  method: 'POST',
+  path: '/api/invoice',
+  request: [{ name: 'id', type: 'string', required: true }],
+  response: [{ name: 'code', type: 'string' }],
+}
+
+interface FakeDocumentState {
+  content: string
+  revision: number
+  updates: number
+  failUpdate: boolean
+}
+
+describe('design approval publishing', () => {
+  let root = ''
+  let workspace = ''
+  let statePath = ''
+  let previousHome: string | undefined
+  let service: HeliosService
+  let agent: Agent
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'helios-publish-approval-'))
+    workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+    statePath = join(root, 'state.json')
+    const initial: FakeDocumentState = { content: '# Interface document', revision: 1, updates: 0, failUpdate: false }
+    writeFileSync(statePath, JSON.stringify(initial))
+    const cli = join(root, 'fake-cli')
+    writeFileSync(join(root, 'fake.mjs'), [
+      'import fs from "node:fs"',
+      'const args = process.argv.slice(2)',
+      'const statePath = process.env.FAKE_STATE',
+      'const read = () => JSON.parse(fs.readFileSync(statePath, "utf8"))',
+      'const write = value => fs.writeFileSync(statePath, JSON.stringify(value))',
+      'const emit = value => console.log(JSON.stringify(value))',
+      'if (args[0] === "docs" && args[1] === "+fetch") {',
+      '  const state = read()',
+      '  const url = args[args.indexOf("--doc") + 1]',
+      '  if (String(url).includes("iface")) emit({ ok: true, data: { document: { content: state.content, revision_id: state.revision } } })',
+      '  else emit({ ok: true, data: { document: { content: "# PRD\\n\\n接口设计：https://example.feishu.cn/docx/iface", revision_id: 10 } } })',
+      '} else if (args[0] === "docs" && args[1] === "+update") {',
+      '  const state = read()',
+      '  if (state.failUpdate) { emit({ ok: false, message: "write rejected" }); process.exit(1) }',
+      '  state.content += "\\n" + args[args.indexOf("--content") + 1]',
+      '  state.revision += 1',
+      '  state.updates += 1',
+      '  write(state)',
+      '  emit({ ok: true, data: { document: { revision_id: state.revision } } })',
+      '} else { emit({ ok: false, message: "unknown command" }) }',
+    ].join('\n'))
+    writeFileSync(cli, '#!/bin/sh\nexec "' + process.execPath + '" "' + join(root, 'fake.mjs') + '" "$@"\n')
+    chmodSync(cli, 0o755)
+    process.env.FAKE_STATE = statePath
+    writeFileSync(join(workspace, '.helios.yml'), [
+      'spec:',
+      '  enabled: true',
+      '  cli: ' + cli,
+      'publish:',
+      '  mode: append',
+      '  cli: ' + cli,
+    ].join('\n'))
+    agent = { session: { id: 'publish-approval-session', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
+    const ctx = new Context()
+    ctx.provide('subagents', {
+      rootOf: () => agent,
+      startActivation: async (options: { label: string }) => {
+        const stage = options.label.split(':')[0]
+        const structured = stage === 'requirements'
+          ? { outcome: 'completed', summary: 'requirements', artifact: '# requirements', acceptanceCriteria: [criterion] }
+          : stage === 'design'
+            ? {
+                outcome: 'completed', summary: 'design', artifact: '# design', acceptanceCriteria: [criterion],
+                coverage: { cells: REQUIRED_ENDS.map(end => ({ end, decision: 'not-applicable', reason: 'no change in this test' })) },
+                interfaces: [endpoint],
+              }
+            : { outcome: 'needs_clarification', summary: 'pause', artifact: 'pause after approval', acceptanceCriteria: [criterion] }
+        return { childId: `child-${stage}`, result: Promise.resolve({ stopReason: 'completed', structured }), dispose: async () => {} }
+      },
+    } as unknown as Context['subagents'])
+    service = new HeliosService(ctx, { isolationEnabled: () => false })
+  })
+
+  afterEach(() => {
+    service.store.close()
+    delete process.env.FAKE_STATE
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  function state(): FakeDocumentState {
+    return JSON.parse(readFileSync(statePath, 'utf8')) as FakeDocumentState
+  }
+
+  async function waitForDesign(runId: string) {
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      const run = await service.get(agent, runId)
+      if (run.status === 'waiting_approval' && run.currentStage === 'design') return run
+      if (run.status === 'paused' || run.status === 'failed') throw new Error(run.error)
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('Timed out waiting for design approval')
+  }
+
+  it.skipIf(process.platform === 'win32')('writes only after approval and freezes the published revision', async () => {
+    const started = await service.start(agent, '需求：https://example.feishu.cn/docx/prd')
+    const waiting = await waitForDesign(started.id)
+    expect(waiting.publish?.status).toBe('preview')
+    expect(state().updates).toBe(0)
+
+    const approved = await service.approve(agent, started.id)
+    expect(approved.publish?.status).toBe('written')
+    expect(approved.publish?.revisionAfter).toBe('2')
+    expect(approved.contractFreeze?.revision).toBe('2')
+    expect(approved.approvalHistory.map(decision => decision.stage)).toEqual(['design'])
+    expect(state().updates).toBe(1)
+    expect(state().content).toContain('/api/invoice')
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps approval open when the write fails', async () => {
+    const started = await service.start(agent, '需求：https://example.feishu.cn/docx/prd')
+    await waitForDesign(started.id)
+    writeFileSync(statePath, JSON.stringify({ ...state(), failUpdate: true }))
+    await expect(service.approve(agent, started.id)).rejects.toThrow(/接口文档回写失败/)
+    const waiting = await service.get(agent, started.id)
+    expect(waiting.status).toBe('waiting_approval')
+    expect(waiting.publish?.status).toBe('failed')
+    expect(waiting.approvalHistory).toEqual([])
+    expect(waiting.contractFreeze).toBeUndefined()
+  })
+})
