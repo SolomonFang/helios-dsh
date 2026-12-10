@@ -110,7 +110,10 @@ export const deliveryStyles = `
 .helios-diff-line[data-kind='add'] { background: color-mix(in srgb, var(--helios-success-text) 13%, transparent); }
 .helios-diff-line[data-kind='del'] { background: color-mix(in srgb, var(--helios-error-text) 13%, transparent); }
 .helios-diff-line[data-kind='hunk'] { color: var(--helios-business-text); }
-@media (max-width: 560px) { .helios-diff-drawer { width: 100%; } }
+@media (max-width: 560px) {
+  .helios-diff-drawer { width: 100%; }
+  .helios-diff-header button { min-width: 44px; min-height: 44px; }
+}
 .helios-change-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .helios-change-item {
   width: 100%;

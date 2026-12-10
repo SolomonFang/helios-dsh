@@ -663,7 +663,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
-  /* Keep the approval controls reachable while the artifact and evidence scroll. */
+  /* Keep the decision controls visible once their natural position is reached. */
   position: sticky;
   z-index: 3;
   bottom: 0;

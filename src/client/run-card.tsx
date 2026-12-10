@@ -5,7 +5,7 @@ import { runSnapshotSchema, type RunSnapshot, type RunStageState, type StageExec
 import { contractSummary } from '../contract.js'
 import { endLabel } from '../coverage.js'
 import { commandWithRunId } from '../format.js'
-import { actionLabel, formatDateTime, formatDuration, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
+import { actionLabel, formatDateTime, formatDuration, getActiveLocale, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import type { CardKey } from './locales/card.js'
 import { Icon } from './icons.js'
 import { DeliveryIntegration } from './integration.js'
@@ -663,7 +663,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                   <ul className="helios-check-list">
                     {output.coverage.cells.map((cell, index) => (
                       <li key={`${index}-${cell.end}`} className="helios-check-item" data-status={cell.decision === 'change' ? 'passed' : 'skipped'}>
-                        <div className="helios-check-heading"><strong>{endLabel(cell.end, 'zh')}</strong><span>{t(`card.output.coverage.${cell.decision}`)}</span></div>
+                        <div className="helios-check-heading"><strong>{endLabel(cell.end, getActiveLocale().startsWith('zh') ? 'zh' : 'en')}</strong><span>{t(`card.output.coverage.${cell.decision}`)}</span></div>
                         <div>{cell.reason}</div>
                       </li>
                     ))}
@@ -756,10 +756,11 @@ interface ApprovalNoticeProps {
   currentOutput: StageExecution['output']
   selectedStageId: string
   basisVisible: boolean
+  onGoToActions: () => void
   t: HeliosTranslate
 }
 
-const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, currentOutput, selectedStageId, basisVisible, t }: ApprovalNoticeProps) {
+const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, currentOutput, selectedStageId, basisVisible, onGoToActions, t }: ApprovalNoticeProps) {
   const freshness = useMemo(() => currentDefinition.finalCheck
     ? [...currentDefinition.freshStages, run.currentStage].map(id => ({ id, revision: latestRevision(run, id) }))
     : [], [currentDefinition, run])
@@ -770,6 +771,7 @@ const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, cu
     <section className="helios-notice" style={{ display: 'block', borderColor: tone(theme.warning, 25), background: `linear-gradient(120deg, ${tone(theme.warning, 10)}, ${tone(theme.warning, 4)})`, color: theme.secondary }}>
       <div className="helios-icon-label" style={{ color: theme.warning, fontWeight: 650 }}><Icon name="alert" size={16} />{t('card.approval.title')} · {stageLabel(t, run.currentStage)}</div>
       <div style={{ marginTop: 5, paddingLeft: 25 }}>{t('card.approval.basis', { outcome: currentOutput ? outcomeText(t, currentOutput.outcome) : t('card.approval.noOutcome') })}</div>
+      {basisVisible ? <button type="button" className="helios-link-button" style={{ marginLeft: 25 }} onClick={onGoToActions}>{t('card.approval.goToActions')}<Icon name="arrow" size={13} /></button> : null}
       {!basisVisible ? <div style={{ marginTop: 3, paddingLeft: 25 }}>{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
       {currentDefinition.finalCheck ? (
         <details className="helios-details" style={{ marginTop: 6, marginLeft: 25 }}>
@@ -880,6 +882,8 @@ export interface HeliosRunCardContentProps {
   run: RunSnapshot
   execute: RunCommandExecutor
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
+  initialFeedback?: string | undefined
+  onFeedbackChange?: ((value: string) => void) | undefined
   t: HeliosTranslate
 }
 
@@ -892,12 +896,12 @@ export function HeliosRunCard({ node, execute, loadFileDiff, t }: RunCardProps &
   return createElement(HeliosRunCardContent, { run: node.data, execute, loadFileDiff, t })
 }
 
-export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRunCardContentProps) {
+export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedback, onFeedbackChange, t }: HeliosRunCardContentProps) {
   const getHistoricalDiff = useCallback((sourcePath: string, path: string) => {
     if (!loadFileDiff) throw new Error(t('center.error.remoteUnavailable'))
     return loadFileDiff(run.sessionId, run.id, sourcePath, path)
   }, [loadFileDiff, run.sessionId, run.id, t])
-  const [feedback, setFeedback] = useState('')
+  const [feedback, setFeedback] = useState(initialFeedback ?? '')
   const [taskExpanded, setTaskExpanded] = useState(false)
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -907,12 +911,17 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
   const [selectionPinned, setSelectionPinned] = useState(false)
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const feedbackId = useId()
+  const feedbackRef = useRef<HTMLTextAreaElement>(null)
   const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => notificationsSupported ? Notification.permission : 'denied')
   const [notificationBusy, setNotificationBusy] = useState(false)
   const [notificationHint, setNotificationHint] = useState('')
   const previousNotificationState = useRef({ id: run.id, status: run.status })
   const previousStageId = useRef(run.currentStage)
+  const changeFeedback = useCallback((value: string) => {
+    setFeedback(value)
+    onFeedbackChange?.(value)
+  }, [onFeedbackChange])
 
   const current = run.stages[run.currentStage]
   const currentDefinition = run.workflow.stages[run.currentStage]
@@ -933,7 +942,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
     setSelectedStageId(defaultArtifactStage(run))
     setSelectedAttempt(null)
     setSelectionPinned(false)
-    setFeedback('')
+    setFeedback(initialFeedback ?? '')
     setTaskExpanded(false)
     setSummaryExpanded(false)
     setError('')
@@ -976,14 +985,14 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
     setError('')
     try {
       await execute(run.sessionId, commandWithRunId(command, run.id))
-      setFeedback('')
+      changeFeedback('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy(false)
       setConfirmingCancel(false)
     }
-  }, [execute, run.sessionId, run.id])
+  }, [changeFeedback, execute, run.sessionId, run.id])
 
   const enableNotifications = useCallback(async () => {
     if (!notificationsSupported || notificationBusy) return
@@ -1016,6 +1025,11 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
   const handleSelectAttempt = useCallback((attempt: number) => {
     setSelectedAttempt(attempt)
     setSelectionPinned(true)
+  }, [])
+
+  const handleGoToActions = useCallback(() => {
+    feedbackRef.current?.scrollIntoView({ block: 'center' })
+    feedbackRef.current?.focus({ preventScroll: true })
   }, [])
 
   const handleCancelRequest = useCallback(() => setConfirmingCancel(true), [])
@@ -1063,7 +1077,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
       <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
 
       {run.status === 'waiting_approval' && currentDefinition ? (
-        <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} basisVisible={isApprovalBasisVisible} t={t} />
+        <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} basisVisible={isApprovalBasisVisible} onGoToActions={handleGoToActions} t={t} />
       ) : null}
 
       <DeliverySummary run={run} t={t} />
@@ -1091,10 +1105,11 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
             {needsClarification ? t('card.feedback.requiredLabel') : run.status === 'failed' ? t('card.feedback.retryLabel') : run.status === 'waiting_approval' ? t('card.feedback.approvalLabel') : t('card.feedback.optionalLabel')}
           </label>
           <textarea
+            ref={feedbackRef}
             id={feedbackId}
             value={feedback}
             disabled={busy}
-            onChange={event => setFeedback(event.currentTarget.value)}
+            onChange={event => changeFeedback(event.currentTarget.value)}
             placeholder={needsClarification ? t('card.feedback.requiredPlaceholder') : run.status === 'waiting_approval' ? t('card.feedback.approvalPlaceholder') : run.status === 'failed' ? t('card.feedback.retryPlaceholder') : t('card.feedback.resumePlaceholder')}
             rows={2}
             style={{ width: '100%', resize: 'vertical', border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusMedium, padding: '10px 12px', font: 'inherit', fontSize: 13, lineHeight: 1.55, background: theme.input, color: theme.primary, transition: 'border-color .18s ease, box-shadow .18s ease' }}

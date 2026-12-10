@@ -73,7 +73,7 @@ describe('run center logic', () => {
     expect(quickCommandFor({ status: 'paused', attentionKind: 'clarification' })).toBeUndefined()
     expect(quickCommandFor({ status: 'failed' })).toBe('retry')
     expect(quickCommandFor({ status: 'paused', error: 'model failed' })).toBe('resume')
-    expect(quickCommandFor({ status: 'completed', deliveryState: 'pending' })).toBe('merge')
+    expect(quickCommandFor({ status: 'completed', deliveryState: 'pending' })).toBeUndefined()
   })
 
   it('surfaces clarification and delivery states instead of generic paused or completed labels', () => {

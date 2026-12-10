@@ -582,8 +582,9 @@ export const runCenterDetailStyles = `
     grid-template-columns: repeat(6, minmax(276px, 78vw));
     gap: 12px;
   }
-  .helios-run-center-card-actions button {
-    min-height: 38px;
+  .helios-run-center-card-actions button,
+  .helios-run-center-hero-actions button {
+    min-height: 44px;
     padding: 7px 10px;
     font-size: 11px;
   }
@@ -809,7 +810,9 @@ export const runCenterDetailStyles = `
   .helios-themed select,
   .helios-action-bar > button,
   .helios-changes-actions > button,
-  .helios-run-header-actions button {
+  .helios-run-header-actions button,
+  .helios-output-header button,
+  .helios-settings-discard {
     min-height: 44px !important;
   }
 }

@@ -45,10 +45,6 @@ export function runCenterItem(run: RunSnapshot) {
   const current = run.stages[run.currentStage]
   const output = current?.history.findLast(execution => execution.output)?.output
   const attentionKind = attentionKindOf(run)
-  const isolatedTargets = run.repositoryTargets.filter(target => target.isolated)
-  const checkpointed = isolatedTargets.some(target => target.checkpointed)
-  const legacy = isolatedTargets.some(target => !target.checkpointed)
-  const deliveryKind = checkpointed && legacy ? 'mixed' : checkpointed ? 'fastForward' : legacy ? 'patch' : undefined
   return {
     id: run.id,
     sessionId: run.sessionId,
@@ -60,7 +56,6 @@ export function runCenterItem(run: RunSnapshot) {
     workspace: run.preflight?.workspace ?? '',
     repositories: run.repositoryTargets.map(target => target.sourcePath),
     deliveryState: run.deliveryState,
-    ...(deliveryKind ? { deliveryKind } : {}),
     attentionKind,
     summary: output?.summary,
     error: run.error,

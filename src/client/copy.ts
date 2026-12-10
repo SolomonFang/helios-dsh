@@ -37,6 +37,7 @@ const MODE_KEYS: Record<DeliveryMode, HeliosKey> = {
 const ACTION_KEYS: Record<string, HeliosKey> = {
   approve: 'action.approve',
   reviewApproval: 'action.reviewApproval',
+  reviewDelivery: 'action.reviewDelivery',
   reject: 'action.reject',
   apply: 'action.apply',
   merge: 'action.merge',

@@ -46,10 +46,9 @@ export function canDeleteRun(run: RunCenterState): boolean {
   return ['completed', 'cancelled', 'failed'].includes(run.status) && run.deliveryState !== 'pending'
 }
 
-export function quickCommandFor(run: RunCenterState): 'retry' | 'resume' | 'merge' | undefined {
+export function quickCommandFor(run: RunCenterState): 'retry' | 'resume' | undefined {
   if (run.status === 'failed') return 'retry'
   if (run.status === 'paused' && run.error) return 'resume'
-  if (run.status === 'completed' && run.deliveryState === 'pending') return 'merge'
   return undefined
 }
 

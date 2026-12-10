@@ -11,43 +11,39 @@ interface InlineConfirmationProps {
   busy: boolean
   confirmIcon?: ReactNode
   returnFocusRef?: RefObject<HTMLElement | null>
+  fallbackFocusRef?: RefObject<HTMLElement | null>
   onConfirm: () => void
   onDismiss: () => void
 }
 
-export function InlineConfirmation({ label, description, confirmLabel, dismissLabel, kind, busy, confirmIcon, returnFocusRef, onConfirm, onDismiss }: InlineConfirmationProps) {
+export function InlineConfirmation({ label, description, confirmLabel, dismissLabel, kind, busy, confirmIcon, returnFocusRef, fallbackFocusRef, onConfirm, onDismiss }: InlineConfirmationProps) {
   const descriptionId = useId()
   const dismissRef = useRef<HTMLButtonElement>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
-  const restoreFocusRef = useRef(true)
 
   useEffect(() => {
     triggerRef.current = returnFocusRef?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     dismissRef.current?.focus()
     return () => {
       const trigger = triggerRef.current
-      if (!restoreFocusRef.current) return
-      // The trigger can be unmounted while the confirmation replaces the action
-      // bar; fall back to the card so focus never lands on document.body.
+      // The trigger can be unmounted or disabled after the command starts.
       const target = trigger?.isConnected && !trigger.matches(':disabled')
         ? trigger
-        : document.querySelector<HTMLElement>('.helios-run-card')
+        : fallbackFocusRef?.current ?? document.querySelector<HTMLElement>('.helios-run-card')
       target?.focus()
     }
   }, [])
 
   const dismiss = () => {
-    restoreFocusRef.current = true
     onDismiss()
   }
 
   return (
     <div
       className="helios-action-bar"
-      role="alertdialog"
+      role="group"
       aria-label={label}
       aria-describedby={descriptionId}
-      aria-modal="false"
       onKeyDown={event => {
         if (event.key !== 'Escape') return
         event.preventDefault()
@@ -61,10 +57,7 @@ export function InlineConfirmation({ label, description, confirmLabel, dismissLa
         type="button"
         style={buttonStyle(kind, busy)}
         disabled={busy}
-        onClick={() => {
-          restoreFocusRef.current = false
-          onConfirm()
-        }}
+        onClick={onConfirm}
       >{confirmIcon}{confirmLabel}</button>
       <button ref={dismissRef} type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={dismiss}>{dismissLabel}</button>
     </div>

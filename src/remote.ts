@@ -26,7 +26,6 @@ const runCenterItem = () => z.object({
   workspace: z.string(),
   repositories: z.array(z.string()),
   deliveryState: z.enum(deliveryStates).optional(),
-  deliveryKind: z.enum(['fastForward', 'patch', 'mixed']).optional(),
   attentionKind: z.enum(attentionKinds).optional(),
   summary: z.string().optional(),
   error: z.string().optional(),

@@ -40,7 +40,8 @@ export function DiffDrawer({ file, sourcePath, trigger, getHistoricalDiff, onClo
           onClose()
         } else if (event.key === 'Tab') {
           event.stopPropagation()
-          const last = content.current ?? close.current
+          const controls = [...dialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), pre[tabindex="0"]') ?? []]
+          const last = controls.at(-1) ?? close.current
           if (event.shiftKey && document.activeElement === close.current) { event.preventDefault(); last?.focus() }
           if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); close.current?.focus() }
         }
@@ -56,6 +57,7 @@ export function DiffDrawer({ file, sourcePath, trigger, getHistoricalDiff, onClo
 
 export function DiffBody({ file, sourcePath, getHistoricalDiff, t, content }: Pick<Props, 'file' | 'sourcePath' | 'getHistoricalDiff' | 't'> & { content?: React.RefObject<HTMLPreElement> }) {
   const [history, setHistory] = useState<string | null>()
+  const [reload, setReload] = useState(0)
   const preview = diffSource(file, !!getHistoricalDiff)
   const historical = preview.historical
 
@@ -68,7 +70,7 @@ export function DiffBody({ file, sourcePath, getHistoricalDiff, t, content }: Pi
       () => { if (active) setHistory(null) },
     )
     return () => { active = false }
-  }, [historical, getHistoricalDiff, sourcePath, file.path])
+  }, [historical, getHistoricalDiff, sourcePath, file.path, reload])
 
   const reason = preview.reason
   const text = historical ? history : preview.text
@@ -79,7 +81,10 @@ export function DiffBody({ file, sourcePath, getHistoricalDiff, t, content }: Pi
         {preview?.truncated && <p>{t('card.diff.truncated')}</p>}
         {text ? <pre tabIndex={0} ref={content}><code>{diffLines(text).map(({ line, kind }, index) => (
           <span className="helios-diff-line" key={index} data-kind={kind}>{line || '\u00a0'}</span>
-        ))}</code></pre> : <p role="status">{loading ? t('card.diff.loading') : text === '' ? t('card.diff.empty') : t(`card.diff.${reason ?? 'unavailable'}`)}</p>}
+        ))}</code></pre> : history === null ? <div role="alert" className="helios-diff-error">
+          <p>{t('card.diff.loadFailed')}</p>
+          <button type="button" className="helios-link-button" onClick={() => setReload(value => value + 1)}>{t('card.diff.retry')}</button>
+        </div> : <p role="status">{loading ? t('card.diff.loading') : text === '' ? t('card.diff.empty') : t(`card.diff.${reason ?? 'unavailable'}`)}</p>}
       </div>
   )
 }
