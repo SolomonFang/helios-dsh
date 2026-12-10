@@ -1,19 +1,10 @@
 # helios-dsh
 
-[中文 README](readme.md)
+[![npm](https://img.shields.io/npm/v/helios-dsh)](https://www.npmjs.com/package/helios-dsh) [![ci](https://github.com/SolomonFang/helios-dsh/actions/workflows/ci.yml/badge.svg)](https://github.com/SolomonFang/helios-dsh/actions/workflows/ci.yml)
 
-Helios-style multi-agent software delivery for DeepSeek Harness (DSH). Choose the **Helios delivery chain** mode when creating a task; the main agent acts as a read-only dispatcher, starts the workflow, and shows progress, artifacts, human gates, and the final change set in a conversation card.
+[简体中文](readme.md) | English
 
-## Highlights
-
-- **Helios delivery chain** mode (Agent preset) for new tasks; optional auto-dispatch can be enabled in settings.
-- Explicit `/helios run` for automation and manual control.
-- Three delivery modes (`fast`, `standard`, `strict`) for the built-in workflow; explicit Profile stage settings win over mode defaults.
-- Preflight shows whether the frozen workflow includes testing and final human approval. The delivery summary reports what actually ran.
-- Human approval gates, acceptance criteria, code/review/test evidence, and rework loops.
-- Isolated delivery branches with a local commit after successful development. Inspect the diff between the baseline and delivery commit, then apply it by fast-forwarding the source branch. Older runs retain patch-based integration.
-- Cross-session run center, localized run card, and settings page under **Settings → Helios delivery chain**.
-- Durable SQLite state plus compact session-card replay.
+Helios-style multi-agent software delivery for DeepSeek Harness (DSH). Pick the **Helios delivery chain** mode for a task; the main agent only dispatches and reports, while stage transitions, gates, retries and delivery are controlled by the plugin. Progress, approvals, interface contracts and the final change set live in the conversation card.
 
 ## Install
 
@@ -22,27 +13,114 @@ dsh plugin --profile web add helios-dsh
 dsh web --no-open --port 3081
 ```
 
-From a source checkout:
+From source:
 
 ```bash
 git clone https://github.com/SolomonFang/helios-dsh.git
-cd helios-dsh
-pnpm install
-pnpm build
+cd helios-dsh && pnpm install && pnpm build
 dsh plugin --profile web add "$PWD"
 ```
 
+Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.tgz`.
+
+## Quick start
+
+1. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
+2. Describe the delivery; include a requirement title such as `er-210857【270115】【APP】…` when available.
+3. Use the card to inspect artifacts, approve the design, resolve failures and apply the result.
+
+## What it does
+
+- **Five-stage pipeline**: requirements → design → approval → development → review (optional testing), with rework loops.
+- **Human gates**: approve, reject, pause, resume, retry and cancel are human-only; the model has no such tools.
+- **Three delivery modes**: `fast`, `standard`, `strict`.
+- **Isolated delivery**: clean repositories develop in a dedicated worktree; apply, rebase or discard afterwards.
+- **Requirement identity**: parses requirement/iteration/platform from the title, resolves the baseline branch and checks ancestry.
+- **Requirement card check**: an optional external command verifies the card against the task.
+- **Requirement package**: reads the PRD, interface document and embedded metadata; reports empty sections and contradictions.
+- **Decision-table contracts**: enumerates missing combinations and proposes the nearest defined behaviour as the default assumption.
+- **Impact map**: design declares twelve ends as change / no-change / n/a with rationale; lanes are derived and the interface contract is frozen on approval.
+- **Interface write-back**: renders the contract into the linked document (preview, append or in-place update).
+- **Review cross-check**: compares the declared impact map with the real diff.
+
+## Delivery modes
+
+| Mode | Use | Stages |
+|---|---|---|
+| `fast` | Low-risk, well-scoped edits | requirements → development → testing → acceptance |
+| `standard` | Regular feature delivery | follows YAML and profile settings |
+| `strict` | Permissions, security, data integrity, broad regressions | all five stages with human gates |
+
+Modes only adjust the built-in `default` workflow; custom workflows keep their YAML transitions.
+
+## Default flow
+
+```text
+requirements → design → [approval] → development → review → testing → [acceptance]
+                  ↑ reject              ↑ changes_requested  ↑ failed
+```
+
+- `maxVisits` exhaustion fails the run; `/helios retry` grants one more attempt.
+- Review and testing must match the current code revision; stale evidence is revalidated.
+- Disabled stages jump through `skipTo` without spawning an agent.
+
+## Run card
+
+- Stage progress, attempts, findings, checks, acceptance criteria and artifacts.
+- Preflight: repository scan, Git baseline, requirement identity, package status and warnings.
+- Assumed gaps from decision tables, interface write-back status and the final change set.
+
+## Isolated delivery
+
+- **Apply**: fast-forward the source branch to the delivery commit when it is still on the baseline.
+- **Rebase**: rerun and revalidate on the new baseline.
+- **Discard**: remove the worktree; delivery commits remain reachable by SHA.
+
 ## Configuration
 
-Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values override global values; `repositoryRoots` are additive.
+Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values win; `repositoryRoots` are additive.
 
-The five built-in agents use the `helios-requirements`, `helios-design`, `helios-development`, `helios-review`, and `helios-testing` presets. The development preset has file-write and shell tools; requirements, design, and review are read-only.
+```yaml
+identity:
+  require: false
+  cardCheck: { enabled: false, command: [] }
+spec:
+  enabled: false
+  cli: lark-cli
+publish:
+  mode: preview   # off | preview | append | update
+lanes:
+  owners: { frontend: Alice, service: Bob }
+checks:
+  enabled: true
+```
 
-With Worktree isolation enabled, you can require isolation in Settings. If a target is dirty or lacks a Git baseline, Helios pauses. Clean the repository and run `/helios resume --run <id>` to retry, or explicitly allow in-place work on the listed paths with `/helios resume --run <id> --allow-original <confirmation-id>` from the pause notice. Each confirmation ID is valid only for that pause.
+| Section | Purpose |
+|---|---|
+| `identity` | Requirement ids, baseline branch, card check |
+| `spec` | Requirement package reading and revision watching |
+| `publish` | Interface document write-back |
+| `lanes` | Lane owners (end first, repository path second) |
+| `checks` | Impact-map cross-check and per-end file patterns |
+| `agents` / `workflows` | Custom prompts, models and workflows |
 
-## Security boundary
+See the [technical design](docs/technical-design.md) for schemas and gate rules.
 
-Worktrees isolate working-tree files, **not** the whole machine. Child agents still receive the original repository path and may write to it through absolute paths; the plugin detects a dirty source repository but does not roll those writes back. Use the Host's filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` omits common environment, credential, key, and secret files.
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `/helios run <task>` | Start the default workflow (`--mode fast\|standard\|strict`) |
+| `/helios status [runId]` / `runs [--all]` | Inspect runs |
+| `/helios approve [feedback]` / `reject <feedback>` | Decide a human gate |
+| `/helios pause` / `resume` / `retry` / `cancel` | Control the run |
+| `/helios apply` / `rebase` / `discard` | Handle isolated delivery |
+| `/helios inspect <runId> [--json]` | Read a persisted run |
+| `/helios artifact [stage]` / `summary` | Print an artifact or the delivery summary |
+
+## Security
+
+Worktrees isolate the working tree, **not** the machine. Child agents still receive the original repository path. Use the Host filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` filters common environment, credential and key files.
 
 ## Development
 
@@ -50,7 +128,15 @@ Worktrees isolate working-tree files, **not** the whole machine. Child agents st
 pnpm typecheck
 pnpm build
 pnpm test
-pnpm market:check
+pnpm check
 ```
 
-See the [Chinese README](readme.md) for the complete workflow, commands, configuration reference, and troubleshooting.
+## Docs
+
+- [Technical design](docs/technical-design.md)
+- [Capability design and roadmap](docs/plugin-capability-design.md)
+- [CHANGELOG](CHANGELOG.md)
+
+## License
+
+[MIT](LICENSE)

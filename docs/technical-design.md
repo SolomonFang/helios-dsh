@@ -1,0 +1,153 @@
+# Helios 开发链插件 · 技术设计
+
+> 面向维护者。使用者文档见 [readme.md](../readme.md)，能力路线与设计取舍见 [plugin-capability-design.md](./plugin-capability-design.md)。
+
+## 1. 定位与边界
+
+- 运行在 DeepSeek Harness（DSH）Host 侧，流程推进、门禁、审批、持久化全部由插件代码控制，不依赖模型自觉遵守提示词。
+- 模型只负责阶段内的分析、设计与编码；每个阶段是独立的子 Agent 会话，返回结构化输出。
+- 审批、驳回、暂停、恢复、重试、取消、应用、丢弃等控制动作只通过人类 UI 或 Slash Command 触发，模型侧无对应工具。
+
+## 2. 总体架构
+
+| 层 | 模块 | 职责 |
+|---|---|---|
+| 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
+| 编排 | src/runner.ts | `HeliosService`：启动、阶段循环、审批、门禁、聚合、重试、恢复 |
+| 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
+| 身份 | src/identity.ts、src/identity-git.ts | 标题解析、分支候选、基线祖先校验 |
+| 需求包 | src/spec.ts、src/card-check.ts | 文档/表格读取、章节与空栏、外部需求卡命令 |
+| 契约 | src/contract.ts、src/clarify.ts | 决策表完备性、未定义组合、默认假设 |
+| 设计 | src/coverage.ts、src/lanes.ts | 改动面矩阵、泳道计划、契约冻结 |
+| 评审 | src/checks.ts、src/glob.ts | 改动面与 diff 交叉核对 |
+| 回写 | src/publish.ts | 接口契约渲染、追加/原地替换、读回校验 |
+| 隔离 | src/isolation.ts、src/integration.ts | Worktree、交付分支、apply/rebase/冲突修复/回滚 |
+| 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
+| 存储 | src/run-store.ts、src/records.ts | SQLite 运行快照 + 会话卡片回放 |
+| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览 |
+
+子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：需求/设计/评审只读，开发可写文件并执行 Shell，测试可执行 Shell 且只读文件。
+
+## 3. 运行状态机
+
+```
+requirements → design → [人工批准] → development → review → testing → [最终验收]
+                  ↑ rejectTo=design        ↑ changes_requested    ↑ failed
+```
+
+- 阶段定义：`agent`、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
+- 控制目标：`@complete`、`@pause`、`@fail` 或下一阶段 id。
+- `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试。
+- `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
+- 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
+- 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `met`；证据跨仓合并并标注来源。
+
+## 4. 数据模型（RunSnapshot）
+
+| 字段 | 说明 |
+|---|---|
+| id / sessionId / workflowId / mode / task | 运行标识与冻结的流程快照 |
+| status / currentStage | `queued/running/waiting_approval/paused/completed/cancelled/failed` |
+| identity | 需求号、迭代号、平台、基线分支、需求卡核验结果 |
+| spec | 需求包：资源三态、章节、空栏、元数据、决策表数量、findings |
+| specDrift | PRD revision 漂移记录（from/to/detectedAt） |
+| coverage | 设计输出的 12 端改动面（按仓库合并） |
+| lanes | 由改动面推导的泳道（仓库 + 端 + 负责人） |
+| contractFreeze | 批准设计时冻结的接口契约 hash、接口清单、文档 revision |
+| publish | 接口文档回写记录：状态、revision、hash、旧段、读回问题 |
+| clarifications | 决策表缺口的默认假设（问题、选项、默认值） |
+| stages | 每阶段的尝试历史、仓库执行、产物与证据 |
+| repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态 |
+| preflight | 仓库扫描、Git 基线、启动告警 |
+
+阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。
+
+## 5. 门禁与规则
+
+### G0 身份与需求卡
+
+- 标题解析（可配置正则，必须有 `req`/`iter` 命名分组）；缺失时按 `identity.require` 决定是否阻塞。
+- 需求卡校验：`identity.cardCheck.command` 为 argv 模板（`{reqId}`/`{project}` 替换），输出 JSON；命令为空、失败、超时均阻塞。
+- 基线分支：候选 pattern 替换 `{iter}`/`{reqId}` 后在真实仓库查找，唯一命中才采用；命中 0 个或多个按 `baseline` 处理。
+- 祖先校验：HEAD 不是基线分支后代时告警或阻塞。
+
+### 需求包（Intake）
+
+- 从任务文本与需求卡正文提取 PRD 链接；PRD 正文里的「接口设计：<url>」识别为接口文档。
+- 通过 CLI（默认 `lark-cli`）读取文档与嵌入表格：章节、未填写章节、元数据键值、决策表数量。
+- 确定性规则：出海但多语言为空、设计已就绪但交互/接口文档为空、老租户声明与正文矛盾。
+- `spec.onUnreadable` 控制 PRD 不可读时阻塞或告警；`spec.watchRevision` 控制阶段前 revision 重读。
+
+### G1 契约与决策表
+
+- 需求包检测到决策表（表头含情况/场景/条件/组合/配置等，且至少两行数据）时，需求阶段必须返回 `contract`。
+- `contract.dimensions` 定义取值域，`rows` 必须覆盖全部维度且只能引用已声明取值。
+- 主机展开笛卡尔积（上限 5000 格），列出未覆盖组合（上限 100 条），并生成带默认值的澄清假设。
+
+### 设计门禁
+
+- 必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。
+- `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
+- 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
+- 有接口文档时：设计必须返回 `interfaces`；按 `publish.mode` 预览、追加或原地替换；失败阻塞设计。
+- 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。
+
+### 评审与测试
+
+- 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。
+- 改动面与 diff 交叉核对：声明 `change` 但无匹配文件、声明不改但 diff 触及，均记 medium finding（不阻塞）。
+- 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据。
+
+## 6. 关键算法
+
+- 决策表：维度笛卡尔积 + 规则覆盖集合求差；`undefinedCells` 回写快照。
+- 覆盖矩阵：按 `end + repository` 去重，按端判断完整性；聚合时补仓库字段。
+- glob：`**`、`*`、`?`，大小写不敏感，POSIX 分隔符。
+- 回写：从文档中提取 Helios 标记段（到下一个二级标题），比较 hash；`update` 模式用 `str_replace` 替换整段，读回要求段唯一、hash 最新、接口路径齐全。
+- 需求包：标题层级切分章节、父标题不算空栏；模板接口文档以占位符 `/api/xxxxxxx` 判空。
+
+## 7. 配置模型
+
+```yaml
+repositoryRoots: []
+identity: { require, titlePattern, branchPatterns, baseline, cardCheck }
+spec:     { enabled, cli, timeoutMs, onUnreadable, maxChars, watchRevision }
+publish:  { mode, cli, timeoutMs }
+lanes:    { owners }
+checks:   { enabled, endPatterns }
+agents:   { <id>: { description, instructions, preset, backend, provider, model, reasoningEffort, maxTokens, timeoutMs } }
+workflows:{ <id>: { entry, stages } }
+```
+
+- 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加。
+- 用户覆盖不物化 schema 默认值，只写显式字段。
+- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认模式、隔离策略、并发数。
+
+## 8. 隔离与交付
+
+- 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；开发成功后 Host 提交并记录 SHA。
+- 评审与测试记录各自检查的版本；最终验收要求版本仍然新鲜。
+- 应用：源分支仍在基线且工作区干净时，快进到交付提交。
+- 基线前进：支持基于新基线重新运行（rebase），冲突时可在 Worktree 内启动修复 Agent。
+- 回滚：写前记录恢复点，合并失败可回滚；丢弃 Worktree 不影响已创建的交付提交。
+
+## 9. 安全边界
+
+- Worktree 只隔离工作树，不是安全边界；子 Agent 仍可拿到原仓库绝对路径。
+- 需要强隔离时同时启用 Host 的文件系统/Shell 沙箱与审批策略。
+- `helios_git_diff` 过滤常见环境变量、凭据、密钥文件（按路径名尽力而为）。
+- 审批与交付动作仅人类可触发；模型无审批/重试工具。
+
+## 10. 测试与质量门
+
+- `pnpm check`：typecheck → build → test → market 索引校验 → 打包校验。
+- 测试使用 fake subagents、fake CLI、真实 git 临时仓库；覆盖状态机、门禁、契约、覆盖矩阵、回写、隔离与合并恢复。
+- 两个产物契约测试防止安装回归：客户端包只允许浏览器基座依赖；Host 产物不得 import `@deepseek-ai/*`。
+
+## 11. 已知限制与路线图
+
+- 泳道目前只做计划与可见性，执行仍是单宿主顺序；并行调度与联调门禁未实现。
+- 接口回写 `update` 为整段替换，依赖文档 round-trip 稳定；旧段留档可手工回滚，未做自动回滚。
+- PRD 正文不回写；需求变更只能通过 revision 漂移暂停提示。
+- 需求卡校验不内置任何外部协议，由使用方配置命令。
+- 后续方向：并行泳道、联调门禁、PRD 正文写回、回写自动回滚。
