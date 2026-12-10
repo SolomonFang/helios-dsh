@@ -35,6 +35,15 @@ function applicableCriteria(status: 'met' | 'pending' | 'not_applicable' = 'met'
   }))
 }
 
+function failureOf(run: () => void): string {
+  try {
+    run()
+    return ''
+  } catch (caught) {
+    return (caught as Error).message
+  }
+}
+
 describe('acceptance evidence invariants', () => {
   it('requires completed requirements to define acceptance criteria', () => {
     const run = makeRun()
@@ -62,6 +71,68 @@ describe('acceptance evidence invariants', () => {
       outcome: 'completed',
       acceptanceCriteria: [{ ...baseline.acceptanceCriteria[0]!, text: 'rewritten' }, baseline.acceptanceCriteria[1]],
     }))).toThrow(/text must not change/)
+  })
+
+  it('names the baseline and the returned text when a criterion is rewritten', () => {
+    const run = makeRun()
+    const baseline = withRequirements(run)
+    const message = failureOf(() => validateEvidence(run, 'design', 'helios-design', output({
+      outcome: 'completed',
+      acceptanceCriteria: [{ ...baseline.acceptanceCriteria[0]!, text: '登录可用' }, baseline.acceptanceCriteria[1]],
+    })))
+    expect(message).toContain('AC-001')
+    expect(message).toContain('baseline: login works')
+    expect(message).toContain('returned: 登录可用')
+    expect(message).toContain('verbatim')
+  })
+
+  it('shows the dropped criterion text in the missing list', () => {
+    const run = makeRun()
+    const baseline = withRequirements(run)
+    const message = failureOf(() => validateEvidence(run, 'design', 'helios-design', output({
+      outcome: 'completed',
+      acceptanceCriteria: baseline.acceptanceCriteria.slice(0, 1),
+    })))
+    expect(message).toContain('missing: AC-002 (invalid credentials are rejected)')
+  })
+
+  it('reports the failure in Chinese for a Chinese run', () => {
+    const run = makeRun()
+    const baseline = withRequirements(run)
+    const message = failureOf(() => validateEvidence(run, 'design', 'helios-design', output({
+      outcome: 'completed',
+      acceptanceCriteria: baseline.acceptanceCriteria.slice(0, 1),
+    }), 'zh'))
+    expect(message).toContain('验收标准必须沿用需求基线')
+    expect(message).toContain('AC-002')
+  })
+
+  it('names the missing evidence kinds per criterion', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria()
+    criteria[0]!.evidence = criteria[0]!.evidence.filter(item => item.kind === 'code')
+    const message = failureOf(() => validateEvidence(run, 'review', 'helios-review', output({ acceptanceCriteria: criteria })))
+    expect(message).toContain('AC-001 (missing review)')
+  })
+
+  it('names the failed validation checks', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria().map(criterion => ({
+      ...criterion,
+      evidence: [...criterion.evidence, { kind: 'test' as const, detail: 'ran', reference: 'pnpm test' }],
+    }))
+    const message = failureOf(() => validateEvidence(run, 'testing', 'helios-testing', output({
+      outcome: 'passed',
+      acceptanceCriteria: criteria,
+      checks: [
+        { name: 'unit', status: 'failed', command: 'pnpm test', output: '1 failed' },
+        { name: 'lint', status: 'passed', command: 'pnpm lint' },
+      ],
+    })))
+    expect(message).toContain('1 failed validation check')
+    expect(message).toContain('unit')
   })
 
   it('requires every applicable criterion to be met with evidence', () => {
