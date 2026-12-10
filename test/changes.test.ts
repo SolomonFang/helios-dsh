@@ -103,6 +103,12 @@ describe('buildChangeFiles', () => {
     expect(built.truncated).toBe(true)
     expect(built.warnings.join(' ')).toMatch(/Only the first 200 of 300/)
   })
+
+  it('marks omitted overlong paths as an incomplete listing', () => {
+    const built = buildChangeFiles([{ status: 'M', path: 'x'.repeat(1001) }], [], [])
+    expect(built.files).toEqual([])
+    expect(built.truncated).toBe(true)
+  })
 })
 
 describe('collectRepositoryChanges', () => {
@@ -143,6 +149,14 @@ describe('collectRepositoryChanges', () => {
     expect(set.files.map(file => file.path)).toEqual(['app.txt', 'untracked.txt'])
     expect(set.files[0]).toMatchObject({ changeType: 'modified', additions: 1, deletions: 1 })
     expect(set.files[1]).toMatchObject({ changeType: 'added', additions: 1 })
+  })
+
+  it('marks untracked discovery beyond 200 files as truncated', async () => {
+    for (let index = 0; index < 201; index += 1) writeFileSync(join(repo, `new-${index}.txt`), '')
+    const set = await collectRepositoryChanges({ sourcePath: repo, path: repo, isolated: false })
+    expect(set.files).toHaveLength(200)
+    expect(set.truncated).toBe(true)
+    expect(set.warnings.join(' ')).toMatch(/discovery stopped at 200/)
   })
 
   it('excludes Helios internal artifacts from the listing', async () => {

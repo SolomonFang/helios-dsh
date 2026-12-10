@@ -251,6 +251,10 @@ export const validationCheckSchema = z.object({
   command: z.string().min(1).max(2000).optional(),
   output: z.string().min(1).max(12000).optional(),
   repository: z.string().min(1).optional(),
+  verification: z.object({
+    callId: z.string().min(1).max(200),
+    tool: z.string().min(1).max(200),
+  }).optional(),
 })
 
 export const acceptanceEvidenceSchema = z.object({
@@ -314,7 +318,7 @@ export const interfaceEndpointSchema = z.object({
 })
 
 export const publishRecordSchema = z.object({
-  status: z.enum(['preview', 'written', 'already-written', 'failed', 'skipped']),
+  status: z.enum(['preview', 'publishing', 'written', 'already-written', 'failed', 'skipped']),
   target: z.string().max(2000).default(''),
   revisionBefore: z.string().max(100).default(''),
   revisionAfter: z.string().max(100).default(''),

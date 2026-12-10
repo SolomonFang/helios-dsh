@@ -547,6 +547,22 @@ export class RunStore {
     }
   }
 
+  private refreshSession(sessionId: string): void {
+    const runs = this.sessions.get(sessionId)
+    if (!runs || !this.database) return
+    const rows = this.database.prepare('SELECT id, write_version FROM runs WHERE session_id = ? AND (profile IS NULL OR profile = ?)').all(sessionId, this.profile) as Array<{ id: string; write_version: number }>
+    const changed = rows.filter(row => {
+      const cached = runs.get(row.id)
+      return !cached || row.write_version > (this.versions.get(cached) ?? 0)
+    })
+    if (!changed.length) return
+    const load = this.database.prepare('SELECT snapshot, write_version FROM runs WHERE id = ?')
+    for (const row of changed) {
+      const fresh = this.parseRow(load.get(row.id))
+      if (fresh) runs.set(row.id, fresh)
+    }
+  }
+
   get(sessionId: string, runId: string): RunSnapshot | undefined {
     this.touch(sessionId)
     const runs = this.sessions.get(sessionId)
@@ -565,6 +581,7 @@ export class RunStore {
   }
 
   list(sessionId: string): RunSnapshot[] {
+    this.refreshSession(sessionId)
     this.touch(sessionId)
     return [...(this.sessions.get(sessionId)?.values() ?? [])]
       .filter(run => !run.deletedAt)

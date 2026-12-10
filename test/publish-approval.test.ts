@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -21,6 +21,7 @@ interface FakeDocumentState {
   revision: number
   updates: number
   failUpdate: boolean
+  deferUpdate?: boolean
 }
 
 describe('design approval publishing', () => {
@@ -56,6 +57,7 @@ describe('design approval publishing', () => {
       '} else if (args[0] === "docs" && args[1] === "+update") {',
       '  const state = read()',
       '  if (state.failUpdate) { emit({ ok: false, message: "write rejected" }); process.exit(1) }',
+      '  if (state.deferUpdate) { fs.writeFileSync(process.env.FAKE_STARTED, "started"); while (!fs.existsSync(process.env.FAKE_RELEASE)) await new Promise(resolve => setTimeout(resolve, 10)) }',
       '  state.content += "\\n" + args[args.indexOf("--content") + 1]',
       '  state.revision += 1',
       '  state.updates += 1',
@@ -66,6 +68,8 @@ describe('design approval publishing', () => {
     writeFileSync(cli, '#!/bin/sh\nexec "' + process.execPath + '" "' + join(root, 'fake.mjs') + '" "$@"\n')
     chmodSync(cli, 0o755)
     process.env.FAKE_STATE = statePath
+    process.env.FAKE_STARTED = join(root, 'publish-started')
+    process.env.FAKE_RELEASE = join(root, 'publish-release')
     writeFileSync(join(workspace, '.helios.yml'), [
       'spec:',
       '  enabled: true',
@@ -98,6 +102,8 @@ describe('design approval publishing', () => {
   afterEach(() => {
     service.store.close()
     delete process.env.FAKE_STATE
+    delete process.env.FAKE_STARTED
+    delete process.env.FAKE_RELEASE
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
     rmSync(root, { recursive: true, force: true })
@@ -142,5 +148,32 @@ describe('design approval publishing', () => {
     expect(waiting.publish?.status).toBe('failed')
     expect(waiting.approvalHistory).toEqual([])
     expect(waiting.contractFreeze).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('blocks competing controls until publishing and approval commit together', async () => {
+    const started = await service.start(agent, '需求：https://example.feishu.cn/docx/prd')
+    await waitForDesign(started.id)
+    writeFileSync(statePath, JSON.stringify({ ...state(), deferUpdate: true }))
+    const peerContext = new Context()
+    peerContext.provide('subagents', { rootOf: () => agent } as unknown as Context['subagents'])
+    const peer = new HeliosService(peerContext, { isolationEnabled: () => false })
+    const approval = service.approve(agent, started.id)
+    try {
+      for (let attempt = 0; attempt < 1000 && !existsSync(process.env.FAKE_STARTED!); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      expect(existsSync(process.env.FAKE_STARTED!)).toBe(true)
+      expect((await peer.get(agent, started.id)).publish?.status).toBe('publishing')
+      await expect(peer.reject(agent, 'competing rejection', started.id)).rejects.toThrow(/publishing is in progress/)
+      await expect(peer.cancel(agent, started.id)).rejects.toThrow(/publishing is in progress/)
+      writeFileSync(process.env.FAKE_RELEASE!, 'release')
+      const approved = await approval
+      expect(approved.approvalHistory.map(decision => decision.stage)).toEqual(['design'])
+      expect(approved.publish?.status).toBe('written')
+    } finally {
+      writeFileSync(process.env.FAKE_RELEASE!, 'release')
+      await approval
+      peer.store.close()
+    }
   })
 })

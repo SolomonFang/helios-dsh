@@ -92,6 +92,16 @@ describe('HeliosService workflow contracts', () => {
       },
     } as unknown as Agent
     const ctx = new Context()
+    ctx.provide('agents', {
+      get: () => ({
+        session: {
+          snapshotEvents: () => [
+            { type: 'tool/call', data: { callId: 'call-test', name: 'bash', arguments: JSON.stringify({ command: 'pnpm test' }) } },
+            { type: 'tool/result', data: { message: { toolCallId: 'call-test', isError: false, content: [] } } },
+          ],
+        },
+      }),
+    } as unknown as Context['agents'])
     const subagents = {
       rootOf: () => agent,
       startActivation: async (options: { label: string } & Record<string, unknown>) => {
@@ -141,6 +151,7 @@ describe('HeliosService workflow contracts', () => {
     expect(testing.stages.development?.visits).toBe(2)
     expect(testing.stages.review?.visits).toBe(2)
     expect(testing.stages.testing?.history.at(-1)?.output?.outcome).toBe('passed')
+    expect(testing.stages.testing?.history.at(-1)?.output?.checks[0]?.verification).toEqual({ callId: 'call-test', tool: 'bash' })
 
     await service!.approve(agent, testing.id, 'delivery accepted')
     const completedRun = await waitFor(started.id, run => run.status === 'completed')

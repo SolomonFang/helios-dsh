@@ -46,7 +46,7 @@ const defaultAgents: Record<string, AgentDefinition> = {
   testing: agentDefinitionSchema.parse({
     description: '测试验证：识别并执行项目相关检查，报告真实结果',
     preset: 'helios-testing',
-    instructions: '识别项目标准测试命令并执行相关检查。不要修改产品代码或测试来掩盖失败。checks 必须逐项记录真实检查的 name、status、实际 command 和关键 output；全部通过返回 passed，否则返回 failed。passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；passed 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。',
+    instructions: '识别项目标准测试命令并执行相关检查。不要修改产品代码或测试来掩盖失败。checks 必须逐项记录真实检查的 name、status、实际 command 和关键 output；passed 检查的 command 必须与本次会话中成功的 Shell 工具调用完全一致，宿主会核验调用记录，不能只填写结果文本。全部通过返回 passed，否则返回 failed。passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；passed 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。',
   }),
   // Conflict fix is not a workflow stage: it is spawned on demand inside an
   // isolated worktree and defaults to the development preset.
@@ -76,7 +76,7 @@ const englishAgents: Record<string, { description: string; instructions: string 
   },
   testing: {
     description: 'Testing: identify and run the relevant project checks and report real results',
-    instructions: 'Identify the project standard test commands and run the relevant checks. Do not modify product code or tests to hide failures. Record the real name, status, command and key output of every check in checks; return passed only when all checks pass, otherwise failed. passed requires at least one passed check, no failed check, and every applicable acceptance criterion met with both code and test evidence whose reference is the real command or test file. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable.',
+    instructions: 'Identify the project standard test commands and run the relevant checks. Do not modify product code or tests to hide failures. Record the real name, status, command and key output of every check in checks. For every passed check, command must exactly match a successful Shell tool call in this session; the host verifies that call record, so result text alone is insufficient. Return passed only when all checks pass, otherwise failed. passed requires at least one passed check, no failed check, and every applicable acceptance criterion met with both code and test evidence whose reference is the real command or test file. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable.',
   },
   'conflict-fix': {
     description: 'Conflict repair: resolve rebase conflicts inside the isolated worktree',

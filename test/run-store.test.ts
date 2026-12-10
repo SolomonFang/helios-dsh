@@ -102,6 +102,33 @@ describe('RunStore optimistic concurrency', () => {
       second.close()
     }
   })
+
+  it('refreshes latest and list when another store creates a run', async () => {
+    const path = tempDatabase()
+    const older = makeRun({ status: 'completed', currentStage: 'testing', createdAt: '2026-12-01T00:00:00.000Z' })
+    const agent = { session: Session.create(SessionId(older.sessionId)) } as Agent
+    const first = new RunStore(path)
+    const second = new RunStore(path)
+    try {
+      await first.ensureLoaded(agent)
+      first.save(agent, older)
+      await second.ensureLoaded(agent)
+      expect(first.latest(older.sessionId)?.id).toBe(older.id)
+      const newer = makeRun({
+        id: '00000000-0000-4000-8000-0000000000ee',
+        sessionId: older.sessionId,
+        status: 'completed',
+        currentStage: 'testing',
+        createdAt: '2026-12-02T00:00:00.000Z',
+      })
+      second.save(agent, newer)
+      expect(first.latest(older.sessionId)?.id).toBe(newer.id)
+      expect(first.list(older.sessionId).map(run => run.id)).toEqual([newer.id, older.id])
+    } finally {
+      first.close()
+      second.close()
+    }
+  })
 })
 
 describe('RunStore schema upgrades', () => {

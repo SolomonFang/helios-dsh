@@ -18,7 +18,7 @@ export function formatFinding(finding: StageFinding | string, language: HeliosLa
 }
 
 export function formatValidationCheck(check: ValidationCheck): string {
-  return `${check.repository ? `${check.repository} ` : ''}${check.name} [${check.status}]${check.command ? ` · ${check.command}` : ''}${check.output ? `\n${check.output}` : ''}`
+  return `${check.repository ? `${check.repository} ` : ''}${check.name} [${check.status}]${check.command ? ` · ${check.command}` : ''}${check.verification ? ` · host:${check.verification.callId}` : ''}${check.output ? `\n${check.output}` : ''}`
 }
 
 export function commandWithRunId(command: string, runId: string): string {

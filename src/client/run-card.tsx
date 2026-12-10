@@ -828,6 +828,7 @@ interface ActionBarProps {
 const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const active = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
+  const publishing = run.publish?.status === 'publishing'
 
   if (confirmingCancel) {
     return (
@@ -849,8 +850,8 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
   return (
     <div className="helios-action-bar">
       {run.status === 'waiting_approval' ? <>
-        <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
-        <button type="button" style={buttonStyle('secondary', busy || !feedback.trim())} disabled={busy || !feedback.trim()} title={!feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
+        <button type="button" style={buttonStyle('primary', busy || publishing)} disabled={busy || publishing} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
+        <button type="button" style={buttonStyle('secondary', busy || publishing || !feedback.trim())} disabled={busy || publishing || !feedback.trim()} title={!feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
       </> : null}
       {run.status === 'running' ? <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => onSend('/helios pause')}><Icon name="pause" size={14} />{actionLabel(t, 'pause')}</button> : null}
       {run.status === 'paused' && !isolationBlocked(run) ? <button type="button" style={buttonStyle('primary', busy || (requiresFeedback && !feedback.trim()))} disabled={busy || (requiresFeedback && !feedback.trim())} onClick={() => onSend(buildCommand('resume', feedback))}><Icon name="play" size={14} />{run.error ? t('card.action.retryContinue') : requiresFeedback ? t('card.action.submitContinue') : actionLabel(t, 'resume')}</button> : null}
@@ -858,7 +859,7 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
         <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => onSend(buildCommand('retry', feedback))}><Icon name="refresh" size={14} />{t('card.action.retryStage')}</button>
         <span style={{ fontSize: 11, lineHeight: 1.5, color: theme.tertiary }}>{t('card.action.retryStageHint')}</span>
       </> : null}
-      {active ? <button ref={cancelRef} type="button" style={buttonStyle('danger', busy)} disabled={busy} onClick={onCancelRequest}><Icon name="x" size={14} />{t('card.action.cancelRun')}</button> : null}
+      {active ? <button ref={cancelRef} type="button" style={buttonStyle('danger', busy || publishing)} disabled={busy || publishing} onClick={onCancelRequest}><Icon name="x" size={14} />{t('card.action.cancelRun')}</button> : null}
       {busy ? <span role="status" className="helios-icon-label" style={{ fontSize: 12, color: theme.tertiary }}><span className="helios-spinner" />{t('card.action.submitting')}</span> : null}
     </div>
   )

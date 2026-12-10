@@ -167,8 +167,8 @@ export function buildChangeFiles(
   // would otherwise make `store.save` reject the whole snapshot.
   const displayable = files.filter(file => file.path.length <= 1000 && (file.fromPath?.length ?? 0) <= 1000)
   if (displayable.length !== files.length) warnings.push(`${files.length - displayable.length} file(s) with overlong paths were omitted.`)
-  const truncated = displayable.length > perRepository
-  if (truncated) warnings.push(`Only the first ${perRepository} of ${displayable.length} changed files are listed.`)
+  const truncated = displayable.length !== files.length || displayable.length > perRepository
+  if (displayable.length > perRepository) warnings.push(`Only the first ${perRepository} of ${displayable.length} changed files are listed.`)
   if (binaryFiles) warnings.push(`${binaryFiles} binary file(s) have no line statistics.`)
   // Keep the count and the +/- totals describing the real change set; `files`
   // alone is capped for display, so a truncated list must not claim fewer files.
@@ -351,9 +351,10 @@ async function listRepositoryChanges(target: RepositoryTarget, untrackedSet: Set
       !isHeliosInternalFile(cwd, entry.path) && (!entry.fromPath || !isHeliosInternalFile(cwd, entry.fromPath)),
     )
     const numstat = parseNumstatZ(numstatOut)
-    const untrackedPaths = untrackedOut.split('\0')
+    const allUntrackedPaths = untrackedOut.split('\0')
       .filter(path => path && !isHeliosInternalFile(cwd, path))
-      .slice(0, MAX_UNTRACKED_FILES)
+    const untrackedPaths = allUntrackedPaths.slice(0, MAX_UNTRACKED_FILES)
+    const untrackedTruncated = allUntrackedPaths.length > MAX_UNTRACKED_FILES
     const root = await realpath(cwd)
     const untracked = await mapLimit(untrackedPaths, 8, async path => {
       untrackedSet.add(path)
@@ -368,7 +369,7 @@ async function listRepositoryChanges(target: RepositoryTarget, untrackedSet: Set
     })
     const built = buildChangeFiles(nameStatus, numstat, untracked)
     const warnings = [...baseWarnings, ...built.warnings]
-    if (untrackedPaths.length >= MAX_UNTRACKED_FILES) warnings.push(`Untracked file discovery stopped at ${MAX_UNTRACKED_FILES} files.`)
+    if (untrackedTruncated) warnings.push(`Untracked file discovery stopped at ${MAX_UNTRACKED_FILES} files.`)
     return {
       sourcePath: target.sourcePath,
       path: target.isolated ? target.path : cwd,
@@ -380,7 +381,7 @@ async function listRepositoryChanges(target: RepositoryTarget, untrackedSet: Set
       additions: built.additions,
       deletions: built.deletions,
       binaryFiles: built.binaryFiles,
-      truncated: built.truncated,
+      truncated: built.truncated || untrackedTruncated,
       warnings,
     }
   } catch (error) {

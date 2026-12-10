@@ -9,7 +9,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, clipText } from './aggregate.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
+import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type PublishRecord, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
 import { formatAcceptanceCriterion, formatFinding, formatValidationCheck, latestOutput, type RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseRequirementIdentity } from './identity.js'
@@ -19,6 +19,7 @@ import { collectSpec, fetchDoc } from './spec.js'
 import { guessPlatform, runCrossEndSignal } from './cross-end.js'
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
+import { bindPassedChecksToHost } from './execution-evidence.js'
 import { buildClarifications } from './clarify.js'
 import { evaluateCoverage, endLabel, REQUIRED_ENDS } from './coverage.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
@@ -697,9 +698,31 @@ export class HeliosService extends TypertRemoteService {
     const run = runId ? this.store.get(String(agent.session.id), runId) : this.store.latest(String(agent.session.id))
     if (!run) throw new Error(runId ? `Unknown run: ${runId}` : 'No Helios run in this session.')
     this.parents.set(run.id, agent)
+    this.recoverInterruptedPublish(agent, run)
     if (reconcileInterruptedIntegration(run, this.fixes.has(run.id))) this.store.save(agent, run)
     this.pump()
     return run
+  }
+
+  private recoverInterruptedPublish(agent: Agent, run: RunSnapshot): void {
+    const publish = run.publish
+    if (publish?.status !== 'publishing') return
+    const startedAt = Date.parse(publish.checkedAt)
+    const timeoutMs = this.config(agent).publish.timeoutMs
+    if (Number.isFinite(startedAt) && Date.now() - startedAt <= timeoutMs * 4 + 5000) return
+    run.publish = {
+      ...publish,
+      status: 'failed',
+      reason: 'Interface publishing was interrupted. Verify the target document and approve again; an already-written matching contract will be reused.',
+      checkedAt: new Date().toISOString(),
+    }
+    this.store.save(agent, run)
+  }
+
+  private assertPublishingSettled(run: RunSnapshot): void {
+    if (run.publish?.status === 'publishing') {
+      throw new Error('Interface publishing is in progress; wait for it to finish before changing the approval or run state.')
+    }
   }
 
   async get(agent: Agent, runId?: string): Promise<RunSnapshot> {
@@ -1043,6 +1066,7 @@ export class HeliosService extends TypertRemoteService {
   async pause(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
+      this.assertPublishingSettled(run)
       if (run.status !== 'running' && run.status !== 'waiting_approval') throw new Error(`Cannot pause a ${run.status} run.`)
       run.status = 'paused'
       delete run.error
@@ -1059,6 +1083,7 @@ export class HeliosService extends TypertRemoteService {
   async cancel(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
+      this.assertPublishingSettled(run)
       if (['completed', 'cancelled', 'failed'].includes(run.status)) throw new Error(`Cannot cancel a ${run.status} run.`)
       run.status = 'cancelled'
       const active = this.active.get(run.id)
@@ -1157,6 +1182,7 @@ export class HeliosService extends TypertRemoteService {
   async reject(agent: Agent, feedback: string, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
+      this.assertPublishingSettled(run)
       if (run.status !== 'waiting_approval') throw new Error(`Cannot reject a ${run.status} run.`)
       const definition = run.workflow.stages[run.currentStage]
       if (!definition?.rejectTo) throw new Error('This stage has no rejection target.')
@@ -1184,9 +1210,54 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
+  private async publishForApproval(agent: Agent, run: RunSnapshot, output: StageOutput): Promise<void> {
+    const interfaceSource = run.spec?.sources.find(source => source.kind === 'interface-doc')
+    if (!interfaceSource || !output.interfaces?.length) return
+    const previous = run.publish
+    run.publish = {
+      status: 'publishing',
+      target: interfaceSource.ref,
+      revisionBefore: previous?.revisionBefore ?? '',
+      revisionAfter: '',
+      hash: hashInterfaces(output.interfaces),
+      endpoints: output.interfaces.length,
+      markdown: previous?.markdown ?? '',
+      previous: previous?.previous ?? '',
+      replaced: false,
+      reason: '',
+      checkedAt: new Date().toISOString(),
+    }
+    this.store.save(agent, run)
+    let published: PublishRecord
+    try {
+      published = await publishInterfaces({
+        endpoints: output.interfaces,
+        target: interfaceSource.ref,
+        ...(run.identity ? { identity: run.identity } : {}),
+        settings: this.config(agent).publish,
+        language: this.language(),
+      })
+    } catch (error) {
+      run.publish = {
+        ...run.publish,
+        status: 'failed',
+        reason: error instanceof Error ? error.message : String(error),
+        checkedAt: new Date().toISOString(),
+      }
+      this.store.save(agent, run)
+      throw error
+    }
+    run.publish = published
+    if (published.status === 'failed') {
+      this.store.save(agent, run)
+      throw new Error('接口文档回写失败：' + published.reason)
+    }
+  }
+
   async approve(agent: Agent, runId?: string, feedback?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
+      this.assertPublishingSettled(run)
       if (run.status !== 'waiting_approval') throw new Error(`Cannot approve a ${run.status} run.`)
       const stageId = run.currentStage
       const definition = run.workflow.stages[stageId]
@@ -1214,19 +1285,7 @@ export class HeliosService extends TypertRemoteService {
       const preset = run.agents[definition.agent]?.preset
       const designApproval = stageId === 'design' || preset === 'helios-design'
       if (designApproval && output.interfaces?.length) {
-        const interfaceSource = run.spec?.sources.find(source => source.kind === 'interface-doc')
-        if (interfaceSource) {
-          const publish = await publishInterfaces({
-            endpoints: output.interfaces,
-            target: interfaceSource.ref,
-            ...(run.identity ? { identity: run.identity } : {}),
-            settings: this.config(agent).publish,
-            language: this.language(),
-          })
-          run.publish = publish
-          this.store.save(agent, run)
-          if (publish.status === 'failed') throw new Error('接口文档回写失败：' + publish.reason)
-        }
+        await this.publishForApproval(agent, run, output)
         const hash = hashInterfaces(output.interfaces)
         if (run.publish && run.publish.status !== 'skipped' && run.publish.hash && run.publish.hash !== hash) {
           throw new Error('The interface contract changed after it was published; rerun design and republish before approval.')
@@ -1578,6 +1637,7 @@ export class HeliosService extends TypertRemoteService {
       if (reviewLike && run.coverage) {
         const settings = this.config(agent).checks
         if (settings.enabled) {
+          await refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true })
           const problem = reviewChangeSetProblem(run.changes, this.language())
           if (problem) throw new Error(problem)
           const files = run.changes!.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
@@ -1729,6 +1789,9 @@ export class HeliosService extends TypertRemoteService {
         throw new Error(`Agent stopped with ${result.stopReason}${detail ? `: ${detail}` : ''}`)
       }
       const output = parseOutput(result.structured, definition.outcomes)
+      if ((stageId === 'testing' || profile.preset === 'helios-testing') && output.outcome === 'passed') {
+        bindPassedChecksToHost(output, this.childSessionEvents(activation.childId))
+      }
       validateEvidence(run, stageId, profile.preset, output, this.language())
       repositoryExecution.output = output
       repositoryExecution.status = 'completed'
@@ -1755,15 +1818,24 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
+  private childSessionEvents(childId?: string | number): ReadonlyArray<{ type?: unknown; data?: unknown }> {
+    if (childId === undefined) return []
+    try {
+      return this.ctx.agents.get(String(childId) as never)?.session.snapshotEvents() ?? []
+    } catch {
+      return []
+    }
+  }
+
   /** Last provider error recorded on a child session, if one is readable. */
   private childFailureDetail(childId?: string | number): string | undefined {
     if (childId === undefined) return undefined
     try {
-      const child = this.ctx.agents.get(String(childId) as never)
-      const events = child?.session.snapshotEvents() ?? []
+      const events = this.childSessionEvents(childId)
       for (const event of [...events].reverse()) {
         if (event.type !== 'turn/end') continue
-        const reason = event.data.reason as { kind?: string; error?: { message?: unknown; code?: unknown } } | undefined
+        const data = event.data as { reason?: { kind?: string; error?: { message?: unknown; code?: unknown } } }
+        const reason = data.reason
         if (reason?.kind !== 'error') return undefined
         const code = typeof reason.error?.code === 'string' ? reason.error.code : ''
         const message = typeof reason.error?.message === 'string' ? reason.error.message : ''

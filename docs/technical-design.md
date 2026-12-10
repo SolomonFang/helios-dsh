@@ -111,6 +111,7 @@ requirements → design → [人工批准] → development → review → testin
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
 - 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
+- 批准开始先持久化 `publishing`，期间拒绝其他控制动作；回写结果、契约冻结与审批历史同次落库。崩溃遗留的发布状态超时转为可重试失败，重试复用相同契约的幂等读回。
 - 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。追加模式发现旧契约段也会阻止批准，必须显式使用 `update`。
 
 ### 评审与测试
@@ -119,6 +120,7 @@ requirements → design → [人工批准] → development → review → testin
 - 开发完成后先采集真实变更清单，再进入评审；清单缺失、读取失败或截断会阻塞评审，不能静默跳过交叉核对。
 - 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding（不阻塞）；其他仓库的文件不能抵消本仓矛盾。
 - 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据。
+- 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool`，模型仅填写成功文本不能通过。
 
 ## 6. 关键算法
 
