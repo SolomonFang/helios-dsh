@@ -610,6 +610,8 @@ export const specFindingSchema = z.object({
 
 export const specBundleSchema = z.object({
   sources: z.array(specSourceSchema).max(20).default([]),
+  content: z.string().max(1000000).optional(),
+  interfaceContent: z.string().max(1000000).optional(),
   metadata: z.record(z.string().max(200), z.string().max(500)).default({}),
   sections: z.array(z.string().max(300)).max(200).default([]),
   blankSections: z.array(z.string().max(300)).max(100).default([]),

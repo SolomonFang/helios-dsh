@@ -33,6 +33,7 @@ const reasonKeys: Record<IntegrationBlockReason, CardKey> = {
   operationInProgress: 'card.integration.reason.operationInProgress',
   recoveryRequired: 'card.integration.reason.recoveryRequired',
   resolveConflictFirst: 'card.integration.reason.resolveConflictFirst',
+  reapprovalRequired: 'card.integration.reason.reapprovalRequired',
   noActiveOperation: 'card.integration.reason.noActiveOperation',
   fixLimitReached: 'card.integration.reason.fixLimitReached',
 }

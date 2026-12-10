@@ -93,6 +93,20 @@ describe('contract evaluation', () => {
     const result = evaluateContract(contract)
     expect(result.undefinedCells).toHaveLength(100)
     expect(result.truncated).toBe(true)
+    expect(result.domainTruncated).toBe(false)
+  })
+
+  it('marks a Cartesian domain above the verification cap as incomplete', () => {
+    const values = Array.from({ length: 30 }, (_, index) => 'v' + index)
+    const contract = contractSchema.parse({
+      dimensions: [
+        { id: 'a', name: 'A', values },
+        { id: 'b', name: 'B', values },
+        { id: 'c', name: 'C', values },
+      ],
+      rows: [],
+    })
+    expect(evaluateContract(contract).domainTruncated).toBe(true)
   })
 
   it('summarises dimensions, rows and gaps', () => {
@@ -209,6 +223,70 @@ describe('contract at run time', () => {
     }
   })
 })
+describe('contract gate failures', () => {
+  it.skipIf(process.platform === 'win32')('pauses instead of accepting a rule with an unassigned dimension', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { HeliosService } = await import('../src/runner.js')
+    const root = mkdtempSync(join(tmpdir(), 'helios-contract-invalid-'))
+    const workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+    writeFileSync(join(workspace, '.helios.yml'), [
+      'workflows:',
+      '  one-shot:',
+      '    entry: requirements',
+      '    stages:',
+      '      requirements:',
+      '        agent: requirements',
+      '        outcomes: [completed]',
+      '        on: { completed: "@complete" }',
+    ].join('\n'))
+    const agent = { session: { id: 'session-contract-invalid', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
+    const ctx = new Context()
+    ctx.provide('subagents', {
+      rootOf: () => agent,
+      startActivation: async () => ({
+        childId: 'child-contract-invalid',
+        result: Promise.resolve({
+          stopReason: 'completed',
+          structured: {
+            outcome: 'completed', summary: '需求完成', artifact: '# 需求',
+            acceptanceCriteria: [{ id: 'AC-001', text: '按入口显示 tab', status: 'pending' }],
+            contract: {
+              dimensions: [
+                { id: 'entry', name: '入口', values: ['cn', 'intl'] },
+                { id: 'page', name: '页面', values: ['ledger', 'bill'] },
+              ],
+              rows: [{ when: { entry: 'cn' }, then: '显示国内 tab' }],
+            },
+          },
+        }),
+        dispose: async () => {},
+      }),
+    } as unknown as Context['subagents'])
+    const service = new HeliosService(ctx, { isolationEnabled: () => false })
+    try {
+      const started = await service.start(agent, '按入口显示 tab', 'one-shot')
+      let run = await service.get(agent, started.id)
+      for (let attempt = 0; attempt < 200 && run.status === 'running'; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        run = await service.get(agent, started.id)
+      }
+      expect(run.status).toBe('paused')
+      expect(run.error).toContain('决策表契约无效')
+      expect(run.error).toContain('未覆盖维度')
+    } finally {
+      service.store.close()
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('clarifications', () => {
   it('proposes the nearest defined behaviour as the default', async () => {
     const { buildClarifications } = await import('../src/clarify.js')

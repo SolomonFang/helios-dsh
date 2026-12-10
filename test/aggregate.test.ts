@@ -94,6 +94,14 @@ describe('aggregateRepositoryOutputs', () => {
     expect(warnings.join('\n')).toMatch(/聚合产物超过 200000/)
   })
 
+  it('preserves repository exclusions through aggregation', () => {
+    const exclusion = { path: '/repo/app', reason: 'APP 消费同一 showValue，缺陷仅涉及 PC 展示层拼接' }
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/pc', { outcome: 'completed', summary: 's', artifact: 'a', repositoryExclusions: [exclusion] }),
+    ])
+    expect(output.repositoryExclusions).toEqual([exclusion])
+  })
+
   it('annotates findings and checks with their repository', () => {
     const { output } = aggregateRepositoryOutputs([
       execution('/repo/a', {

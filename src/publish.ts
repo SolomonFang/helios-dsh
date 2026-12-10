@@ -187,7 +187,7 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
     }
     const afterReplace = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
     const problems = verify(afterReplace, input.endpoints, hash)
-    return record('written', input, {
+    return record(problems.length ? 'failed' : 'written', input, {
       markdown,
       previous: existing,
       replaced: true,
@@ -206,10 +206,11 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
     })
   }
   const after = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
-  return record('written', input, {
+  const problems = verify(after, input.endpoints, hash)
+  return record(problems.length ? 'failed' : 'written', input, {
     markdown,
     revisionBefore: before.revision,
     revisionAfter: after.revision,
-    reason: verify(after, input.endpoints, hash).join('；'),
+    reason: problems.join('；'),
   })
 }

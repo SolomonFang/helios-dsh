@@ -32,20 +32,25 @@ function patternsFor(end: string, overrides: Record<string, string[]>): string[]
  *
  * A declared-change end with no matching file, and a no-change end with a
  * matching file, are both contradictions between the plan and the delivery.
+ * Repository-scoped cells only match files from the same repository.
  */
 export function crossCheckCoverage(
   coverage: Coverage,
-  files: string[],
+  files: Array<string | { path: string; repository?: string }>,
   overrides: Record<string, string[]> = {},
   language: HeliosLanguage = 'zh',
 ): CheckFinding[] {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const findings: CheckFinding[] = []
-  const uniqueFiles = [...new Set(files)]
+  const uniqueFiles = files.map(file => typeof file === 'string' ? { path: file } : file)
+    .filter((file, index, all) => all.findIndex(candidate => candidate.path === file.path && candidate.repository === file.repository) === index)
   for (const cell of coverage.cells) {
     const patterns = patternsFor(cell.end, overrides)
     if (!patterns.length) continue
-    const touched = uniqueFiles.filter(file => matchesAny(file, patterns))
+    const touched = uniqueFiles
+      .filter(file => !cell.repository || file.repository === cell.repository)
+      .map(file => file.path)
+      .filter(file => matchesAny(file, patterns))
     if (cell.decision === 'change' && !touched.length) {
       findings.push({
         severity: 'medium',

@@ -62,7 +62,7 @@ const HELP = `Helios commands:
   /helios delete                     Delete a terminal run from the run center
   /helios apply                      Apply isolated changes to source repositories
   /helios discard                    Discard isolated changes and remove worktrees
-  /helios rebase                     Rebase isolated changes onto the source repository HEAD
+  /helios rebase                     Rebase legacy uncheckpointed changes onto the source repository HEAD
   /helios merge                      Fast-forward the source branch to the delivery commit (legacy runs apply a patch)
   /helios fix                        Resolve a rebase conflict with a child agent
   /helios abort                      Cancel the current rebase/merge and keep the changes

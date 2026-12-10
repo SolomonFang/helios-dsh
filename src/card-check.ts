@@ -51,7 +51,7 @@ export async function checkRequirementCard(
     resolved?: { project?: { projectCode?: unknown } }
     detail?: { issueNumber?: unknown; summary?: unknown; title?: unknown; status?: unknown; priority?: unknown; body?: unknown; textContent?: unknown }
   }
-  if (record.ok !== true) {
+  if (!outcome.ok || record.ok !== true) {
     const message = typeof record.message === 'string' ? record.message : outcome.stderr.trim() || 'card check rejected the lookup'
     return { ok: false, error: message }
   }

@@ -100,6 +100,8 @@ describe('spec intake', () => {
     expect(intake.bundle.sources.map(source => source.kind)).toEqual(['prd', 'interface-doc', 'meta-sheet'])
     expect(intake.bundle.sources.find(source => source.kind === 'interface-doc')?.status).toBe('empty')
     expect(intake.bundle.metadata['是否出海/国际化']).toBe('是')
+    expect(intake.bundle.content).toBe(PRD)
+    expect(intake.bundle.interfaceContent).toBe('<title>接口设计</title>')
     expect(intake.bundle.blankSections).toEqual(['多语言翻译', '交互', '配置迁移'])
     const codes = intake.bundle.findings.map(finding => finding.code)
     expect(codes).toContain('spec.i18n.blank')
@@ -122,6 +124,61 @@ describe('spec intake', () => {
     expect(intake.bundle.findings[0]?.code).toBe('spec.no-prd')
   })
 })
+describe('spec prompt injection', () => {
+  it.skipIf(process.platform === 'win32')('gives the read-only requirements agent the PRD and metadata', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'helios-spec-prompt-'))
+    const previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+    const workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const cli = join(root, 'fake-cli')
+    writeFileSync(join(root, 'fake.mjs'), [
+      'const args = process.argv.slice(2)',
+      'const emit = value => console.log(JSON.stringify(value))',
+      'if (args[0] === "docs") {',
+      '  const url = args[args.indexOf("--doc") + 1]',
+      '  if (String(url).includes("iface")) emit({ ok: true, data: { document: { content: "POST /api/existing", revision_id: 1 } } })',
+      '  else emit({ ok: true, data: { document: { content: process.env.FAKE_PRD, revision_id: 490 } } })',
+      '} else if (args[0] === "sheets") {',
+      '  emit({ ok: true, data: { annotated_csv: "[row=1] 是否出海/国际化,是\\n" } })',
+      '} else emit({ ok: false, message: "unknown command" })',
+    ].join('\n'))
+    writeFileSync(cli, '#!/bin/sh\nexec "' + process.execPath + '" "' + join(root, 'fake.mjs') + '" "$@"\n')
+    chmodSync(cli, 0o755)
+    process.env.FAKE_PRD = PRD
+    writeFileSync(join(workspace, '.helios.yml'), ['spec:', '  enabled: true', '  cli: ' + cli].join('\n'))
+    const agent = { session: { id: 'session-spec-prompt', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
+    const ctx = new Context()
+    const prompts: string[] = []
+    ctx.provide('subagents', {
+      rootOf: () => agent,
+      startActivation: async (options: { prompt: Array<{ text: string }> }) => {
+        prompts.push(options.prompt.map(part => part.text).join('\n'))
+        return {
+          childId: 'child-spec',
+          result: Promise.resolve({ stopReason: 'completed', structured: { outcome: 'needs_clarification', summary: 'confirm', artifact: 'confirm' } }),
+          dispose: async () => {},
+        }
+      },
+    } as unknown as Context['subagents'])
+    const service = new HeliosService(ctx, { isolationEnabled: () => false })
+    try {
+      await service.start(agent, '需求：https://a.feishu.cn/docx/prd')
+      for (let attempt = 0; attempt < 1000 && !prompts.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(prompts[0]).toContain('老账本的消费账单挂在国内 tab 下')
+      expect(prompts[0]).toContain('| 仅国内入口 | 不显示 tab |')
+      expect(prompts[0]).toContain('是否出海/国际化：是')
+      expect(prompts[0]).toContain('POST /api/existing')
+    } finally {
+      service.store.close()
+      delete process.env.FAKE_PRD
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('spec start gate', () => {
   it.skipIf(process.platform === 'win32')('blocks the run when the PRD cannot be read', async () => {
     const root = mkdtempSync(join(tmpdir(), 'helios-spec-start-'))

@@ -15,6 +15,7 @@ export type IntegrationBlockReason =
   | 'operationInProgress'
   | 'resolveConflictFirst'
   | 'recoveryRequired'
+  | 'reapprovalRequired'
   | 'noActiveOperation'
   | 'fixLimitReached'
 
@@ -72,6 +73,7 @@ export function rebaseAvailability(run: RunSnapshot): Availability {
   if (run.integration?.resumePoints?.some(point => point.action === 'merge')) return { enabled: false, reason: 'recoveryRequired' }
   if (run.integration?.status === 'conflict') return { enabled: false, reason: 'resolveConflictFirst' }
   if (!hasIsolatedTargets(run)) return { enabled: false, reason: 'noIsolation' }
+  if (isolatedTargets(run).some(target => target.checkpointed)) return { enabled: false, reason: 'reapprovalRequired' }
   const pending = pendingBlock(run)
   if (pending) return { enabled: false, reason: pending }
   return { enabled: true }
@@ -162,6 +164,7 @@ export function integrationBlockMessage(reason: IntegrationBlockReason | undefin
     case 'noIsolation': return `Cannot ${action}: this run has no isolated worktree, so there is nothing safe to rebase or merge.`
     case 'operationInProgress': return `Cannot ${action}: another integration operation is still running. Wait for it to finish.`
     case 'recoveryRequired': return `Cancel the interrupted merge before starting another ${action}.`
+    case 'reapprovalRequired': return 'Cannot rebase checkpointed delivery commits; start a new run on the current source HEAD and re-approve the delivery.'
     case 'resolveConflictFirst': return `Cannot ${action}: the rebase is still conflicted. Resolve it with AI fix or cancel the edit first.`
     case 'noActiveOperation': return `Cannot ${action}: there is no conflicted or failed rebase/merge to recover.`
     case 'fixLimitReached': return `Cannot ${action}: the conflict fix reached its ${MAX_FIX_ATTEMPTS}-attempt limit. Cancel the edit and retry.`

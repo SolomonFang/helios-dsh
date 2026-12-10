@@ -34,7 +34,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Five-stage pipeline**: requirements → design → approval → development → review (optional testing), with rework loops.
 - **Human gates**: approve, reject, pause, resume, retry and cancel are human-only; the model has no such tools.
 - **Three delivery modes**: `fast`, `standard`, `strict`.
-- **Isolated delivery**: clean repositories develop in a dedicated worktree; apply, rebase or discard afterwards.
+- **Isolated delivery**: clean repositories develop in a dedicated worktree; apply or discard afterwards, and start a fresh run when the baseline advances.
 - **Requirement identity**: parses requirement/iteration/platform from the title, resolves the baseline branch and checks ancestry.
 - **Requirement card check**: an optional external command verifies the card against the task.
 - **Requirement package**: reads the PRD, interface document and embedded metadata; reports empty sections and contradictions.
@@ -74,7 +74,7 @@ requirements → design → [approval] → development → review → testing �
 ## Isolated delivery
 
 - **Apply**: fast-forward the source branch to the delivery commit when it is still on the baseline.
-- **Rebase**: rerun and revalidate on the new baseline.
+- **Advanced baseline**: checkpointed delivery commits are immutable. Start a new run on the current source HEAD and approve the new delivery; `/helios rebase` is retained only for legacy uncheckpointed runs.
 - **Discard**: remove the worktree; delivery commits remain reachable by SHA.
 
 ## Configuration
@@ -120,7 +120,7 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 | `/helios status [runId]` / `runs [--all]` | Inspect runs |
 | `/helios approve [feedback]` / `reject <feedback>` | Decide a human gate |
 | `/helios pause` / `resume` / `retry` / `cancel` | Control the run |
-| `/helios apply` / `rebase` / `discard` | Handle isolated delivery |
+| `/helios apply` / `rebase` / `discard` | Handle isolated delivery (`rebase` is legacy-only) |
 | `/helios inspect <runId> [--json]` | Read a persisted run |
 | `/helios artifact [stage]` / `summary` | Print an artifact or the delivery summary |
 

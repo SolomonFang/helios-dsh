@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { crossEndSignal, guessPlatform } from '../src/cross-end.js'
 import { stageOutputSchema } from '../src/domain.js'
+import { aggregateRepositoryOutputs } from '../src/aggregate.js'
 import { validateEvidence } from '../src/runner.js'
 import { makeRun } from './helpers.js'
 
@@ -63,6 +64,17 @@ describe('cross-platform completion gate', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
       repositoryExclusions: [{ path: '/repo/app', reason: 'APP 消费同一 showValue，缺陷仅涉及 PC 展示层拼接' }],
     }))).not.toThrow()
+  })
+
+  it('accepts a verifiable exclusion after repository output aggregation', () => {
+    const excluded = output({
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 消费同一 showValue，缺陷仅涉及 PC 展示层拼接' }],
+    })
+    const aggregated = aggregateRepositoryOutputs([{
+      sourcePath: '/repo/pc', path: '/repo/pc', isolated: false, status: 'completed', output: excluded,
+      startedAt: '2026-12-01T00:00:00.000Z',
+    }]).output
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', aggregated)).not.toThrow()
   })
 
   it('rejects a generic exclusion reason', () => {

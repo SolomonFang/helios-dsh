@@ -59,8 +59,10 @@ describe('external context rendering', () => {
   it('caps the text and says it was truncated', () => {
     const long = 'x'.repeat(500)
     const text = renderExternalContext({ detail: { textContent: long } }, 'zh', 100)
-    expect(text.length).toBeLessThan(200)
+    expect(text.length).toBeLessThanOrEqual(100)
     expect(text).toContain('已截断')
+    const maximal = renderExternalContext({ detail: { textContent: 'x'.repeat(200100) } }, 'zh', 200000)
+    expect(maximal.length).toBe(200000)
   })
 
   it('follows the run language for labels', () => {
@@ -102,6 +104,13 @@ describe('external context lookup', () => {
     const result = await fetchExternalContext('er-1', settings({ command: [process.execPath, script] }), 'zh')
     expect(result.status).toBe('failed')
     expect(result.reason).toMatch(/non-JSON|不是 JSON/)
+  })
+
+  it('fails a non-zero command even when stdout contains valid JSON', async () => {
+    const script = writeScript("console.log(JSON.stringify({ ok: true, detail: { summary: 'partial' } })); process.exit(7)")
+    const result = await fetchExternalContext('er-1', settings({ command: [process.execPath, script] }), 'zh')
+    expect(result.status).toBe('failed')
+    expect(result.text).toBe('')
   })
 
   it('reports ok=false with the remote message', async () => {

@@ -285,7 +285,7 @@ describe('HeliosService workflow contracts', () => {
     const target = finished.repositoryTargets[0]!
     expect(target.checkpointed).toBe(true)
     if (!valid) {
-      expect(finished.error).toMatch(/requirements baseline/)
+      expect(finished.error).toMatch(/验收标准必须沿用需求基线/)
       expect(git(target.path, 'rev-parse', 'HEAD')).toBe(target.baseHead)
       return
     }
@@ -530,7 +530,7 @@ workflows:
     await service!.approve(agent, started.id)
 
     const blocked = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'review')
-    expect(blocked.error).toMatch(/preserve the requirements baseline/)
+    expect(blocked.error).toMatch(/验收标准必须沿用需求基线/)
     expect(calls).toEqual(['requirements', 'design', 'development', 'review'])
     expect(blocked.stages.testing?.visits).toBe(0)
   })

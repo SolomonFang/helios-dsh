@@ -40,6 +40,12 @@ describe('button availability', () => {
     expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
   })
 
+  it('requires a fresh approval instead of rebasing checkpointed deliveries', () => {
+    const run = completedRun({ repositoryTargets: [{ ...target, checkpointed: true }] })
+    expect(rebaseAvailability(run)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+    expect(integrationBlockMessage('reapprovalRequired', 'rebase')).toContain('new run')
+  })
+
   it('blocks everything until the run completes', () => {
     const run = makeRun({ status: 'running', repositoryTargets: [target] })
     expect(rebaseAvailability(run).reason).toBe('runNotCompleted')

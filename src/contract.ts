@@ -11,6 +11,7 @@ export interface ContractEvaluation {
   undefinedCombos: Array<Record<string, string>>
   findings: ContractFinding[]
   truncated: boolean
+  domainTruncated: boolean
 }
 
 const CELL_LIMIT = 5000
@@ -70,6 +71,8 @@ export function evaluateContract(contract: Contract): ContractEvaluation {
   }
   const combos = cartesian(contract)
   const totalCells = combos.length
+  const domainCells = contract.dimensions.reduce((total, dimension) => total * dimension.values.length, 1)
+  const domainTruncated = domainCells > CELL_LIMIT
   const undefinedCells: string[] = []
   const undefinedCombos: Array<Record<string, string>> = []
   let truncated = false
@@ -80,14 +83,14 @@ export function evaluateContract(contract: Contract): ContractEvaluation {
     undefinedCells.push(cellLabel(contract, combo))
     undefinedCombos.push(combo)
   }
-  if (totalCells > CELL_LIMIT) truncated = true
+  if (domainTruncated) truncated = true
   if (undefinedCells.length) {
     findings.push({
       severity: 'medium',
       message: '决策表有 ' + undefinedCells.length + ' 个未定义组合，需要澄清或显式标记为假设。',
     })
   }
-  return { totalCells, undefinedCells, undefinedCombos, findings, truncated }
+  return { totalCells, undefinedCells, undefinedCombos, findings, truncated, domainTruncated }
 }
 
 function keyOf(contract: Contract, row: Pick<ContractRow, 'when'>): string {

@@ -97,7 +97,9 @@ export function renderExternalContext(payload: unknown, language: HeliosLanguage
 
   const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
   if (text.length <= limit) return text
-  return text.slice(0, limit) + '\n' + L(`…（已截断，原文 ${text.length} 字）`, `… (truncated, ${text.length} characters)`)
+  const suffix = '\n' + L(`…（已截断，原文 ${text.length} 字）`, `… (truncated, ${text.length} characters)`)
+  if (suffix.length >= limit) return suffix.slice(0, limit)
+  return text.slice(0, limit - suffix.length) + suffix
 }
 
 function expand(command: string[], variables: { reqId: string; project: string; workspace: string }): string[] {
@@ -147,6 +149,7 @@ export async function fetchExternalContext(
     const message = typeof payload.message === 'string' ? payload.message : typeof payload.error === 'object' && payload.error ? String((payload.error as { message?: unknown }).message ?? '') : ''
     return fail(rendered, message || L('外部查询返回 ok=false', 'the lookup returned ok=false'))
   }
+  if (!outcome.ok) return fail(rendered, (outcome.error ? outcome.error + ': ' : '') + (outcome.stderr.trim() || L('命令执行失败', 'command failed')))
   const text = renderExternalContext(payload, language, settings.maxChars)
   if (!text) return fail(rendered, L('查询结果为空', 'the lookup returned no content'))
   return { command: rendered, status: 'ok', reason: '', text, fetchedAt }

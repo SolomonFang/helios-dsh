@@ -52,7 +52,7 @@ describe('publishing', () => {
       'if (args[0] === "docs" && args[1] === "+fetch") {',
       '  const state = read()',
       '  if (state.fetchFails) { console.log(JSON.stringify({ ok: false, message: "denied" })); process.exit(1) }',
-      '  console.log(JSON.stringify({ ok: true, data: { document: { content: state.content, revision_id: state.revision } } }))',
+      '  console.log(JSON.stringify({ ok: true, data: { document: { content: state.corruptReadback ? "# wrong readback" : state.content, revision_id: state.revision } } }))',
       '} else if (args[0] === "docs" && args[1] === "+update") {',
       '  const state = read()',
       '  if (state.updateFails) { console.log(JSON.stringify({ ok: false, message: "revision conflict" })); process.exit(1) }',
@@ -66,6 +66,7 @@ describe('publishing', () => {
       '    state.content = state.content + "\\n" + args[contentIndex + 1]',
       '  }',
       '  state.revision += 1',
+      '  if (state.corruptAfterUpdate) state.corruptReadback = true',
       '  write(state)',
       '  console.log(JSON.stringify({ ok: true, data: { document: { revision_id: state.revision }, result: "success" } }))',
       '} else { console.log(JSON.stringify({ ok: false, message: "unknown command" })) }',
@@ -113,6 +114,14 @@ describe('publishing', () => {
     expect((await publishInterfaces(input('append'))).status).toBe('failed')
   })
 
+
+  it.skipIf(process.platform === 'win32')('fails when the read-back does not contain the written contract', async () => {
+    writeFileSync(statePath, JSON.stringify({ content: '# 接口设计', revision: 1, updateFails: false, fetchFails: false, corruptAfterUpdate: true }))
+    const result = await publishInterfaces(input('append'))
+    expect(result.status).toBe('failed')
+    expect(result.reason).toContain('读回文档中找不到契约段')
+    expect(result.reason).toContain('/api/invoice/settlement/push')
+  })
 
   it.skipIf(process.platform === 'win32')('replaces an older section in place', async () => {
     const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })

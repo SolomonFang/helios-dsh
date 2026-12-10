@@ -60,6 +60,8 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   const allFindings = executions.flatMap(item => item.output?.findings.map(finding => ({ ...finding, repository: item.sourcePath })) ?? [])
   const allChecks = executions.flatMap(item => item.output?.checks.map(check => ({ ...check, repository: item.sourcePath })) ?? [])
   const repositoryPaths = [...new Set(outputs.flatMap(output => output.repositoryPaths))]
+  const repositoryExclusions = outputs.flatMap(output => output.repositoryExclusions ?? [])
+    .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reason === entry.reason) === index)
   const contracts = outputs.flatMap(output => output.contract ? [output.contract] : [])
   const contract = contracts[0]
   const coverageCells: CoverageCell[] = []
@@ -92,6 +94,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   if (allFindings.length > 50) warnings.push(`聚合 findings 共 ${allFindings.length} 条，仅保留前 50 条。`)
   if (allChecks.length > 50) warnings.push(`聚合验证证据共 ${allChecks.length} 条，仅保留前 50 条。`)
   if (repositoryPaths.length > 50) warnings.push(`聚合仓库路径共 ${repositoryPaths.length} 条，仅保留前 50 条。`)
+  if (repositoryExclusions.length > 50) warnings.push(`聚合仓库排除理由共 ${repositoryExclusions.length} 条，仅保留前 50 条。`)
   if (contracts.length > 1) warnings.push('多个仓库返回了决策表，仅保留第一份；请确认契约唯一。')
   return {
     output: {
@@ -101,6 +104,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       findings: allFindings.slice(0, 50),
       checks: allChecks.slice(0, 50),
       repositoryPaths: repositoryPaths.slice(0, 50),
+      ...(repositoryExclusions.length ? { repositoryExclusions: repositoryExclusions.slice(0, 50) } : {}),
       acceptanceCriteria: [...criteria.values()],
       ...(contract ? { contract } : {}),
       ...(coverage ? { coverage } : {}),

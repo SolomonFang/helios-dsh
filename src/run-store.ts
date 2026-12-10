@@ -124,6 +124,13 @@ export function cardRecordOf(run: RunSnapshot): RunSnapshot {
       },
     } : {}),
     ...(run.preflight ? { preflight: { ...run.preflight, warnings: run.preflight.warnings.slice(0, 20) } } : {}),
+    ...(run.spec ? {
+      spec: {
+        ...run.spec,
+        ...(run.spec.content ? { content: clipCardText(run.spec.content, cardArtifactLimit) } : {}),
+        ...(run.spec.interfaceContent ? { interfaceContent: clipCardText(run.spec.interfaceContent, cardArtifactLimit) } : {}),
+      },
+    } : {}),
   }
   return runSnapshotSchema.parse(card)
 }

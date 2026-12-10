@@ -307,6 +307,7 @@ export const en = {
   'card.integration.reason.operationInProgress': 'Another integration operation is still running.',
   'card.integration.reason.recoveryRequired': 'Cancel the interrupted merge to recover the source repositories before retrying.',
   'card.integration.reason.resolveConflictFirst': 'Resolve the rebase conflict with AI fix or cancel the edit first.',
+  'card.integration.reason.reapprovalRequired': 'Checkpointed delivery commits are immutable. Start a new run on the current source HEAD and approve the new delivery instead of rebasing.',
   'card.integration.reason.noActiveOperation': 'There is no conflicted or failed rebase or apply operation to recover.',
   'card.integration.reason.fixLimitReached': 'The conflict fix reached its attempt limit; cancel the edit and retry.',
 } as const
@@ -621,6 +622,7 @@ export const zh: Record<CardKey, string> = {
   'card.integration.reason.operationInProgress': '另一个集成操作仍在进行中。',
   'card.integration.reason.recoveryRequired': '请先取消中断的合并，完成源仓库恢复后再重试。',
   'card.integration.reason.resolveConflictFirst': '请先使用 AI 修复或取消编辑处理变基冲突。',
+  'card.integration.reason.reapprovalRequired': '已批准的交付提交不可变基；请基于当前源 HEAD 新建运行并重新批准，不要直接变基。',
   'card.integration.reason.noActiveOperation': '当前没有可恢复的冲突或失败的变基或应用操作。',
   'card.integration.reason.fixLimitReached': '冲突修复已达次数上限，请取消编辑后重试。',
 }

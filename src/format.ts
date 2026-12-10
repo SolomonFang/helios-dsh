@@ -86,7 +86,7 @@ export function publicRun(run: RunSnapshot) {
     workflow: run.workflowId,
     mode: run.mode,
     identity: run.identity ? identityJson(run.identity) : null,
-    ...(run.spec ? { spec: run.spec } : {}),
+    ...(run.spec ? { spec: { ...run.spec, content: run.spec.content ?? null, interfaceContent: run.spec.interfaceContent ?? null } } : {}),
     status: run.status,
     currentStage: run.currentStage,
     visits: stage?.visits ?? 0,
@@ -284,7 +284,12 @@ export function renderRun(run: RunSnapshot): string {
   if (run.status === 'failed') lines.push('Next: /helios retry [feedback] or start a new run')
   if (run.integration?.status === 'conflict') lines.push('Next: /helios fix to resolve the conflict with AI, or /helios abort to cancel the edit.')
   else if (run.integration?.status === 'failed') lines.push('Next: /helios abort to roll back, then retry the operation.')
-  if (run.deliveryState === 'pending') lines.push('Next: /helios rebase to rebase isolated changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.')
+  if (run.deliveryState === 'pending') {
+    const legacyRebase = run.repositoryTargets.some(target => target.isolated && !target.checkpointed)
+    lines.push(legacyRebase
+      ? 'Next: /helios rebase to rebase legacy changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.'
+      : 'Next: /helios merge to fast-forward the approved delivery, or /helios discard to remove it. If the source baseline advanced, start a new run and re-approve it.')
+  }
   else if (run.status === 'completed') lines.push('Next: /helios summary to view the delivery summary.')
   return lines.join('\n')
 }

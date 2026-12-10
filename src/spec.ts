@@ -50,11 +50,12 @@ function firstTitle(content: string): string {
 export async function fetchDoc(settings: Pick<SpecConfig, 'cli' | 'timeoutMs'>, url: string): Promise<FetchedDoc> {
   const outcome = await runProcess(settings.cli, ['docs', '+fetch', '--api-version', 'v2', '--doc', url, '--doc-format', 'markdown'], settings.timeoutMs)
   const fail = (reason: string): FetchedDoc => ({ status: 'unreadable', content: '', revision: '', title: '', reason })
-  if (!outcome.stdout.trim()) return fail(outcome.error ? outcome.error + ': ' + outcome.stderr.trim() : outcome.stderr.trim() || 'empty output')
+  if (!outcome.ok && !outcome.stdout.trim()) return fail(outcome.error ? outcome.error + ': ' + outcome.stderr.trim() : outcome.stderr.trim() || 'document fetch failed')
+  if (!outcome.stdout.trim()) return fail('empty output')
   let payload: unknown
   try { payload = JSON.parse(outcome.stdout) } catch { return fail('non-JSON output: ' + outcome.stdout.slice(0, 200)) }
   const record = payload as { ok?: unknown; message?: unknown; error?: { message?: unknown }; data?: { document?: { content?: unknown; revision_id?: unknown } } }
-  if (record.ok !== true) {
+  if (!outcome.ok || record.ok !== true) {
     const message = record.error?.message ?? record.message
     return fail(typeof message === 'string' ? message : 'document fetch failed')
   }
@@ -88,11 +89,12 @@ interface SheetResult { status: 'ok' | 'unreadable'; rows: string[][]; reason: s
 async function fetchSheet(settings: SpecConfig, token: string, sheetId: string): Promise<SheetResult> {
   const outcome = await runProcess(settings.cli, ['sheets', '+csv-get', '--spreadsheet-token', token, '--sheet-id', sheetId, '--format', 'csv'], settings.timeoutMs)
   const fail = (reason: string): SheetResult => ({ status: 'unreadable', rows: [], reason })
-  if (!outcome.stdout.trim()) return fail(outcome.error ? outcome.error + ': ' + outcome.stderr.trim() : 'empty output')
+  if (!outcome.ok && !outcome.stdout.trim()) return fail(outcome.error ? outcome.error + ': ' + outcome.stderr.trim() : outcome.stderr.trim() || 'sheet fetch failed')
+  if (!outcome.stdout.trim()) return fail('empty output')
   let payload: unknown
   try { payload = JSON.parse(outcome.stdout) } catch { return fail('non-JSON output') }
   const record = payload as { ok?: unknown; message?: unknown; data?: { annotated_csv?: unknown } }
-  if (record.ok !== true) return fail(typeof record.message === 'string' ? record.message : 'sheet fetch failed')
+  if (!outcome.ok || record.ok !== true) return fail(typeof record.message === 'string' ? record.message : outcome.stderr.trim() || 'sheet fetch failed')
   const csv = typeof record.data?.annotated_csv === 'string' ? record.data.annotated_csv : ''
   const rows: string[][] = []
   for (const line of csv.split('\n')) {
@@ -266,6 +268,7 @@ export async function collectSpec(input: SpecIntakeInput): Promise<SpecIntake> {
   const insideLinks = extractRequirementLinks(content)
   const interfaceUrl = links.interfaceDoc ?? insideLinks.interfaceDoc
   let interfaceStatus: FindingInput['interfaceStatus'] = 'absent'
+  let interfaceContent: string | undefined
   if (interfaceUrl) {
     const doc = await fetchDoc(input.settings, interfaceUrl)
     if (doc.status !== 'ok') {
@@ -274,6 +277,7 @@ export async function collectSpec(input: SpecIntakeInput): Promise<SpecIntake> {
     } else {
       const empty = looksEmptyInterfaceDocument(doc.content)
       interfaceStatus = empty ? 'empty' : 'ok'
+      interfaceContent = doc.content.slice(0, input.settings.maxChars)
       sources.push({ kind: 'interface-doc', ref: interfaceUrl, title: doc.title, status: empty ? 'empty' : 'ok', reason: '', revision: doc.revision })
     }
   }
@@ -302,6 +306,8 @@ export async function collectSpec(input: SpecIntakeInput): Promise<SpecIntake> {
   return {
     bundle: {
       sources,
+      content,
+      ...(interfaceContent !== undefined ? { interfaceContent } : {}),
       metadata,
       sections: parsed.sections,
       blankSections: parsed.blankSections,

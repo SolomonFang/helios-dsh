@@ -74,7 +74,7 @@ requirements → design → [人工批准] → development → review → testin
 ### 需求包（Intake）
 
 - 从任务文本与需求卡正文提取 PRD 链接；PRD 正文里的「接口设计：<url>」识别为接口文档。
-- 通过 CLI（默认 `lark-cli`）读取文档与嵌入表格：章节、未填写章节、元数据键值、决策表数量。
+- 通过 CLI（默认 `lark-cli`）读取文档与嵌入表格：PRD/接口文档正文、章节、未填写章节、元数据键值、决策表数量；正文和元数据注入所有阶段，卡片回放只保留截断副本。
 - 确定性规则：出海但多语言为空、设计已就绪但交互/接口文档为空、老租户声明与正文矛盾。
 - `spec.onUnreadable` 控制 PRD 不可读时阻塞或告警；`spec.watchRevision` 控制阶段前 revision 重读。
 
@@ -100,9 +100,9 @@ requirements → design → [人工批准] → development → review → testin
 ### G1 契约与决策表
 
 - 需求包检测到决策表（表头含情况/场景/条件/组合/配置等，且至少两行数据）时，需求阶段必须返回 `contract`。
-- `contract.dimensions` 定义取值域，`rows` 必须覆盖全部维度且只能引用已声明取值。
+- `contract.dimensions` 定义取值域，`rows` 必须覆盖全部维度且只能引用已声明取值；缺维度、未声明取值或重复维度 id 会阻塞阶段。
 - 维度 `id` 是机器键：仅 a-z、0-9 与连字符，字母开头，≤32 字符（如 `order-status`），中文名写在 `name`，`rows[].when` 以 `id` 为键。该规则同时写进结构化输出 schema 的字段描述与阶段指令（JSON schema 子集不支持 `pattern`）。
-- 主机展开笛卡尔积（上限 5000 格），列出未覆盖组合（上限 100 条），并生成带默认值的澄清假设。
+- 主机展开笛卡尔积（上限 5000 格），列出未覆盖组合（上限 100 条），并生成带默认值的澄清假设；完整取值域超过 5000 格时阻塞，不能把截断结果当作完整校验。
 
 ### 设计门禁
 
@@ -115,7 +115,7 @@ requirements → design → [人工批准] → development → review → testin
 ### 评审与测试
 
 - 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。
-- 改动面与 diff 交叉核对：声明 `change` 但无匹配文件、声明不改但 diff 触及，均记 medium finding（不阻塞）。
+- 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding（不阻塞）；其他仓库的文件不能抵消本仓矛盾。
 - 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据。
 
 ## 6. 关键算法
@@ -148,7 +148,7 @@ workflows:{ <id>: { entry, stages } }
 - 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；开发成功后 Host 提交并记录 SHA。
 - 评审与测试记录各自检查的版本；最终验收要求版本仍然新鲜。
 - 应用：源分支仍在基线且工作区干净时，快进到交付提交。
-- 基线前进：支持基于新基线重新运行（rebase），冲突时可在 Worktree 内启动修复 Agent。
+- 基线前进：当前运行使用 checkpoint 交付提交，提交不可变基；必须基于新源 HEAD 新建运行并重新验收。`/helios rebase` 与 Worktree 内冲突修复 Agent 仅兼容旧版未 checkpoint 的交付。
 - 回滚：写前记录恢复点，合并失败可回滚；丢弃 Worktree 不影响已创建的交付提交。
 
 ## 9. 安全边界

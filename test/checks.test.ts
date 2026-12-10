@@ -44,6 +44,17 @@ describe('coverage cross-check', () => {
     expect(findings.some(finding => finding.message.includes('service'))).toBe(false)
   })
 
+  it('matches changed files within the same repository only', () => {
+    const multiRepository = coverageSchema.parse({ cells: [
+      { end: 'frontend', decision: 'change', reason: 'A 需要修改', repository: '/repo/a' },
+      { end: 'frontend', decision: 'no-change', reason: 'B 明确不改', repository: '/repo/b' },
+    ] })
+    const findings = crossCheckCoverage(multiRepository, [{ path: 'src/pages/only-b.tsx', repository: '/repo/b' }])
+    expect(findings).toHaveLength(2)
+    expect(findings.some(finding => finding.message.includes('需要改动'))).toBe(true)
+    expect(findings.some(finding => finding.message.includes('不改动'))).toBe(true)
+  })
+
   it('skips unknown ends and accepts pattern overrides', () => {
     const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', 'src/service/Order.java'], { config: ['src/app.yml'] }, 'zh')
     expect(findings.some(finding => finding.message.includes('custom'))).toBe(false)

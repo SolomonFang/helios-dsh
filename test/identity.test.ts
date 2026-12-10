@@ -203,6 +203,24 @@ describe('identity at run start', () => {
     await expect(service!.start(agent, title)).rejects.toThrow(/需求卡校验失败/)
   })
 
+  it('blocks when HEAD is not a descendant of the required baseline', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
+    git('init', '-q', '-b', 'main')
+    git('config', 'user.email', 'test@example.com')
+    git('config', 'user.name', 'test')
+    writeFileSync(join(workspace, 'base'), 'base')
+    git('add', 'base')
+    git('commit', '-qm', 'base')
+    git('checkout', '-qb', 'release/270115')
+    writeFileSync(join(workspace, 'release'), 'release')
+    git('add', 'release')
+    git('commit', '-qm', 'release advanced')
+    git('checkout', '-q', 'main')
+    writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  baseline: block', '  branchPatterns: ["release/{iter}"]'].join('\n'))
+    const agent = setup()
+    await expect(service!.start(agent, title)).rejects.toThrow(/不是基线分支 release\/270115 的后代/)
+  })
+
   it('blocks the run when identity is required but the title has no ids', async () => {
     writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  require: true'].join('\n'))
     const agent = setup()
@@ -289,6 +307,17 @@ describe('requirement card verification', () => {
     const result = await checkRequirementCard(identity!, settingsFor(script))
     expect(result.ok).toBe(false)
     expect(result.error).toContain('项目不存在')
+  })
+
+  it('rejects a non-zero command even when it prints ok=true JSON', async () => {
+    const script = fakeScript('exit.py', [
+      'import json, sys',
+      'print(json.dumps({"ok": True, "detail": {"title": "【270115】【APP】新老账本添加入口显示优化"}}))',
+      'sys.exit(7)',
+    ].join('\n'))
+    const identity = parseRequirementIdentity(title)
+    const result = await checkRequirementCard(identity!, settingsFor(script))
+    expect(result.ok).toBe(false)
   })
 
   it('reports an empty card-check command', async () => {
