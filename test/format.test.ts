@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attentionKindOf, buildDeliverySummary, commandWithRunId, publicRun, renderRun } from '../src/format.js'
+import { attentionKindOf, buildDeliverySummary, commandWithRunId, publicRun, renderRun, runCenterItem } from '../src/format.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 describe('commandWithRunId', () => {
@@ -85,6 +85,22 @@ describe('attentionKindOf', () => {
       history: [makeExecution(1, { output: { outcome: 'needs_clarification', summary: 's', artifact: 'a', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] } })],
     }
     expect(attentionKindOf(run)).toBe('clarification')
+  })
+})
+
+describe('runCenterItem', () => {
+  it('describes the actual delivery method used by each run', () => {
+    const run = makeRun()
+    expect(runCenterItem(run).deliveryKind).toBeUndefined()
+    run.repositoryTargets = [{ sourcePath: '/repo', path: '/worktree', isolated: true, checkpointed: true }]
+    expect(runCenterItem(run).deliveryKind).toBe('fastForward')
+    run.repositoryTargets = [{ sourcePath: '/repo', path: '/worktree', isolated: true }]
+    expect(runCenterItem(run).deliveryKind).toBe('patch')
+    run.repositoryTargets = [
+      { sourcePath: '/repo', path: '/worktree', isolated: true, checkpointed: true },
+      { sourcePath: '/legacy', path: '/legacy-worktree', isolated: true },
+    ]
+    expect(runCenterItem(run).deliveryKind).toBe('mixed')
   })
 })
 

@@ -15,7 +15,7 @@ import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
 import { InlineConfirmation } from './confirmation.js'
-import { defaultArtifactStage, followingArtifactStage } from './run-card-logic.js'
+import { approvalBasisVisible, defaultArtifactStage, followingArtifactStage } from './run-card-logic.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -565,12 +565,12 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-          {selectedStageId !== run.currentStage ? (
+          {selectedStageId !== run.currentStage || selectedAttempt !== null ? (
             <button
               type="button"
               style={{ ...buttonStyle('secondary'), minHeight: 30, padding: '4px 9px', fontSize: 11 }}
               onClick={onBackToCurrent}
-            >{t('card.output.backToCurrent')}</button>
+            >{t(selectedStageId !== run.currentStage ? 'card.output.backToCurrent' : 'card.output.backToLatest')}</button>
           ) : null}
           {selectedStage && selectedStage.history.length > 1 ? (
             <select
@@ -755,10 +755,11 @@ interface ApprovalNoticeProps {
   currentDefinition: WorkflowStage
   currentOutput: StageExecution['output']
   selectedStageId: string
+  basisVisible: boolean
   t: HeliosTranslate
 }
 
-const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, currentOutput, selectedStageId, t }: ApprovalNoticeProps) {
+const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, currentOutput, selectedStageId, basisVisible, t }: ApprovalNoticeProps) {
   const freshness = useMemo(() => currentDefinition.finalCheck
     ? [...currentDefinition.freshStages, run.currentStage].map(id => ({ id, revision: latestRevision(run, id) }))
     : [], [currentDefinition, run])
@@ -769,7 +770,7 @@ const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, cu
     <section className="helios-notice" style={{ display: 'block', borderColor: tone(theme.warning, 25), background: `linear-gradient(120deg, ${tone(theme.warning, 10)}, ${tone(theme.warning, 4)})`, color: theme.secondary }}>
       <div className="helios-icon-label" style={{ color: theme.warning, fontWeight: 650 }}><Icon name="alert" size={16} />{t('card.approval.title')} · {stageLabel(t, run.currentStage)}</div>
       <div style={{ marginTop: 5, paddingLeft: 25 }}>{t('card.approval.basis', { outcome: currentOutput ? outcomeText(t, currentOutput.outcome) : t('card.approval.noOutcome') })}</div>
-      {selectedStageId !== run.currentStage ? <div style={{ marginTop: 3, paddingLeft: 25 }}>{t('card.approval.otherStage')}</div> : null}
+      {!basisVisible ? <div style={{ marginTop: 3, paddingLeft: 25 }}>{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
       {currentDefinition.finalCheck ? (
         <details className="helios-details" style={{ marginTop: 6, marginLeft: 25 }}>
           <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.approval.consistency')}</summary>
@@ -818,6 +819,7 @@ interface ActionBarProps {
   confirmingCancel: boolean
   approvalLabel: string
   requiresFeedback: boolean
+  approvalBasisVisible: boolean
   onSend: (command: string) => void
   onCancelRequest: () => void
   onCancelConfirm: () => void
@@ -825,7 +827,7 @@ interface ActionBarProps {
   t: HeliosTranslate
 }
 
-const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
+const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, approvalBasisVisible, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const active = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
   const publishing = run.publish?.status === 'publishing'
@@ -850,8 +852,8 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
   return (
     <div className="helios-action-bar">
       {run.status === 'waiting_approval' ? <>
-        <button type="button" style={buttonStyle('primary', busy || publishing)} disabled={busy || publishing} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
-        <button type="button" style={buttonStyle('secondary', busy || publishing || !feedback.trim())} disabled={busy || publishing || !feedback.trim()} title={!feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
+        <button type="button" style={buttonStyle('primary', busy || publishing || !approvalBasisVisible)} disabled={busy || publishing || !approvalBasisVisible} title={!approvalBasisVisible ? t('card.action.reviewLatestRequired') : undefined} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
+        <button type="button" style={buttonStyle('secondary', busy || publishing || !approvalBasisVisible || !feedback.trim())} disabled={busy || publishing || !approvalBasisVisible || !feedback.trim()} title={!approvalBasisVisible ? t('card.action.reviewLatestRequired') : !feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
       </> : null}
       {run.status === 'running' ? <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => onSend('/helios pause')}><Icon name="pause" size={14} />{actionLabel(t, 'pause')}</button> : null}
       {run.status === 'paused' && !isolationBlocked(run) ? <button type="button" style={buttonStyle('primary', busy || (requiresFeedback && !feedback.trim()))} disabled={busy || (requiresFeedback && !feedback.trim())} onClick={() => onSend(buildCommand('resume', feedback))}><Icon name="play" size={14} />{run.error ? t('card.action.retryContinue') : requiresFeedback ? t('card.action.submitContinue') : actionLabel(t, 'resume')}</button> : null}
@@ -918,6 +920,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
   const currentOutput = current?.history.findLast(item => item.output)?.output
   const active = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
   const needsClarification = waitingForClarification(run)
+  const isApprovalBasisVisible = approvalBasisVisible(run, selectedStageId, selectedAttempt)
   const currentStatusColor = statusColor[statusTone(run)]
   const modelLabel = currentProfile?.provider && currentProfile.model ? `${currentProfile.provider}/${currentProfile.model}` : t('card.model.inherit')
   const approvalTarget = currentOutput ? currentDefinition?.on[currentOutput.outcome] : undefined
@@ -1060,7 +1063,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
       <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
 
       {run.status === 'waiting_approval' && currentDefinition ? (
-        <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} t={t} />
+        <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} basisVisible={isApprovalBasisVisible} t={t} />
       ) : null}
 
       <DeliverySummary run={run} t={t} />
@@ -1106,6 +1109,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, t }: HeliosRu
         confirmingCancel={confirmingCancel}
         approvalLabel={approvalLabel}
         requiresFeedback={needsClarification}
+        approvalBasisVisible={isApprovalBasisVisible}
         onSend={command => void send(command)}
         onCancelRequest={handleCancelRequest}
         onCancelConfirm={handleCancelConfirm}

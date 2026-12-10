@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunSnapshot, RunStageState, StageExecution } from '../src/domain.js'
-import { defaultArtifactStage, followingArtifactStage } from '../src/client/run-card-logic.js'
+import { approvalBasisVisible, defaultArtifactStage, followingArtifactStage } from '../src/client/run-card-logic.js'
 
 function execution(startedAt: string, withOutput = false): StageExecution {
   return {
@@ -41,5 +41,17 @@ describe('run card artifact following', () => {
 
   it('follows every later stage transition after back-to-current', () => {
     expect(followingArtifactStage(run('testing'), 'design', true)).toBe('testing')
+  })
+
+  it('allows approval only while the current stage and latest attempt are visible', () => {
+    const value = run('design')
+    value.stages.design = stage([
+      { ...execution('2026-01-01T00:01:00.000Z', true), attempt: 1 },
+      { ...execution('2026-01-01T00:02:00.000Z', true), attempt: 2 },
+    ])
+    expect(approvalBasisVisible(value, 'design', null)).toBe(true)
+    expect(approvalBasisVisible(value, 'design', 2)).toBe(true)
+    expect(approvalBasisVisible(value, 'design', 1)).toBe(false)
+    expect(approvalBasisVisible(value, 'requirements', null)).toBe(false)
   })
 })

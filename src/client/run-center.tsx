@@ -132,6 +132,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [loading, setLoading] = useState(true)
   const [manualRefreshing, setManualRefreshing] = useState(false)
   const [busy, setBusy] = useState('')
+  const [busyAction, setBusyAction] = useState('')
   const [confirmation, setConfirmation] = useState<{ item: CenterItem; action: 'merge' | 'discard' | 'cancel' | 'delete' } | undefined>()
   const [error, setError] = useState('')
   const [moveFeedback, setMoveFeedback] = useState('')
@@ -177,6 +178,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setDetailError('')
     setInspecting('')
     setBusy('')
+    setBusyAction('')
     setConfirmation(undefined)
     setError('')
     setMoveFeedback('')
@@ -383,19 +385,24 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   }, [driver, openDetail, sessionId, t])
 
   const performAction = async (item: CenterItem, action: string, feedback?: string) => {
+    const task = conciseTaskLabel(item.task)
+    const actionText = actionLabel(t, action)
     setBusy(item.id)
-    setMoveFeedback('')
+    setBusyAction(action)
+    setError('')
+    setMoveFeedback(t('center.actions.pending', { action: actionText, task }))
     try {
       await driver.execute(item.sessionId, commandWithRunId(`/helios ${action}${feedback ? ` ${feedback}` : ''}`, item.id))
       if (action === 'delete' && detailIdRef.current === item.id) closeDetail()
       await refresh()
       if (action !== 'delete' && detailIdRef.current === item.id) await inspect(item.id)
-      if (action === 'delete') setMoveFeedback(t('center.actions.deleted'))
-      else if (action === 'approve' || action === 'reject' || action === 'cancel') setMoveFeedback(t(`center.drag.${action === 'cancel' ? 'cancelled' : action}`))
+      setMoveFeedback(t('center.actions.succeeded', { action: actionText, task }))
     } catch (cause) {
-      setError(describeError(t, cause))
+      setMoveFeedback('')
+      setError(t('center.error.action', { action: actionText, task, message: describeError(t, cause) }))
     } finally {
       setBusy('')
+      setBusyAction('')
     }
   }
   const operate = async (item: CenterItem, action: string) => {
@@ -495,6 +502,17 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     return groups
   }, [runs])
   const activeCount = runs.filter(run => !['completed', 'cancelled', 'failed'].includes(run.status)).length
+  const confirmationTitleKey = !confirmation ? null
+    : confirmation.action === 'discard' ? 'center.confirm.discardTitle'
+      : confirmation.action === 'cancel' ? 'center.confirm.cancelTitle'
+        : confirmation.action === 'delete' ? 'center.confirm.deleteTitle'
+          : confirmation.item.deliveryKind === 'fastForward' ? 'center.confirm.fastForwardTitle' : 'center.confirm.mergeTitle'
+  const confirmationDescriptionKey = !confirmation ? null
+    : confirmation.action === 'discard' ? 'center.confirm.discard'
+      : confirmation.action === 'cancel' ? 'center.confirm.cancel'
+        : confirmation.action === 'delete' ? 'center.confirm.delete'
+          : confirmation.item.deliveryKind === 'fastForward' ? 'center.confirm.fastForward'
+            : confirmation.item.deliveryKind === 'mixed' ? 'center.confirm.mixed' : 'center.confirm.merge'
 
   return (
     <div className="helios-themed helios-run-center">
@@ -543,10 +561,10 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       {error ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.error, borderColor: tone(theme.error, 20), background: tone(theme.error, 6) }}><Icon name="alert" size={15} /><span>{error}</span></div> : null}
       {moveFeedback ? <div role="status" className="helios-notice helios-run-center-move-feedback"><Icon name="workflow" size={15} /><span>{moveFeedback}</span></div> : null}
       {detailError && !detail ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
-      {confirmation ? (
+      {confirmation && confirmationTitleKey && confirmationDescriptionKey ? (
         <InlineConfirmation
-          label={t(confirmation.action === 'discard' ? 'center.confirm.discardTitle' : confirmation.action === 'cancel' ? 'center.confirm.cancelTitle' : confirmation.action === 'delete' ? 'center.confirm.deleteTitle' : 'center.confirm.mergeTitle')}
-          description={t(confirmation.action === 'discard' ? 'center.confirm.discard' : confirmation.action === 'cancel' ? 'center.confirm.cancel' : confirmation.action === 'delete' ? 'center.confirm.delete' : 'center.confirm.merge')}
+          label={t(confirmationTitleKey)}
+          description={`${t('center.confirm.target', { task: conciseTaskLabel(confirmation.item.task) })} ${t(confirmationDescriptionKey)}`}
           confirmLabel={actionLabel(t, confirmation.action)}
           dismissLabel={t('card.cancel.dismiss')}
           kind={confirmation.action === 'merge' ? 'primary' : 'danger'}
@@ -609,6 +627,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                       data-attention={Boolean(run.attentionKind)}
                       data-dragging={draggedRun?.id === run.id}
                       aria-label={taskLabel}
+                      aria-busy={busy === run.id}
                       draggable={canDrag && busy !== run.id}
                       onDragStart={event => {
                         event.dataTransfer.setData('text/plain', run.id)
@@ -632,9 +651,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                       <div className="helios-run-center-card-workspace" title={run.workspace || undefined}><Icon name="file" size={13} /><span>{run.workspace || t('center.item.unknownWorkspace')}</span></div>
                       <div className="helios-run-center-card-meta"><span>{t('center.item.repositories', { count: run.repositories.length })}</span><time>{formatDateTime(t, run.updatedAt)}</time></div>
                       <div className="helios-run-center-card-actions">
-                        {action || needsApproval ? <button type="button" className="helios-primary-action" disabled={busy === run.id || inspecting !== ''} aria-busy={needsApproval && inspecting === run.id} aria-label={t('center.item.actionAria', { action: label, task: taskLabel })} onClick={event => needsApproval ? void inspect(run.id, event.currentTarget) : action ? void operate(run, action) : undefined}>{needsApproval && inspecting === run.id ? <span className="helios-spinner" /> : null}{label}</button> : null}
-                        {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-label={t('center.item.discardAria', { task: taskLabel })} onClick={() => void operate(run, 'discard')}>{actionLabel(t, 'discard')}</button> : null}
-                        <button type="button" disabled={inspecting !== ''} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <span className="helios-spinner" /> : <Icon name="chevron" size={13} />}{actionLabel(t, 'detail')}</button>
+                        {action || needsApproval ? <button type="button" className="helios-primary-action" disabled={busy === run.id || inspecting !== ''} aria-busy={(needsApproval && inspecting === run.id) || busy === run.id} aria-label={t('center.item.actionAria', { action: label, task: taskLabel })} onClick={event => needsApproval ? void inspect(run.id, event.currentTarget) : action ? void operate(run, action) : undefined}>{(needsApproval && inspecting === run.id) || busy === run.id ? <span className="helios-spinner" /> : null}{label}</button> : null}
+                        {run.deliveryState === 'pending' ? <button type="button" className="helios-danger-action" disabled={busy === run.id} aria-busy={busy === run.id && busyAction === 'discard'} aria-label={t('center.item.discardAria', { task: taskLabel })} onClick={() => void operate(run, 'discard')}>{busy === run.id && busyAction === 'discard' ? <span className="helios-spinner" /> : null}{actionLabel(t, 'discard')}</button> : null}
+                        <button type="button" disabled={inspecting !== '' || busy === run.id} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <span className="helios-spinner" /> : <Icon name="chevron" size={13} />}{actionLabel(t, 'detail')}</button>
                         {driver.openSession ? <button type="button" className="helios-run-center-card-open" aria-label={t('center.item.openSessionAria', { task: taskLabel })} onClick={() => driver.openSession?.(run.sessionId)}><Icon name="arrow" size={13} />{actionLabel(t, 'openSession')}</button> : null}
                         <button
                           type="button"
@@ -642,8 +661,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                           disabled={!deletable || busy === run.id}
                           title={deletable ? t('center.confirm.deleteTitle') : run.deliveryState === 'pending' ? t('center.item.deletePendingHint') : t('center.item.deleteActiveHint')}
                           aria-label={t('center.item.deleteAria', { task: taskLabel })}
+                          aria-busy={busy === run.id && busyAction === 'delete'}
                           onClick={() => void operate(run, 'delete')}
-                        ><Icon name="x" size={13} />{actionLabel(t, 'delete')}</button>
+                        >{busy === run.id && busyAction === 'delete' ? <span className="helios-spinner" /> : <Icon name="x" size={13} />}{actionLabel(t, 'delete')}</button>
                       </div>
                     </article>
                   )

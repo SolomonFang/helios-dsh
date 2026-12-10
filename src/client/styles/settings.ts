@@ -176,4 +176,15 @@ export const settingsStyles = `
 .helios-save-bar {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+}
+.helios-settings-discard {
+  min-height: 38px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  padding: 8px 14px;
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }`

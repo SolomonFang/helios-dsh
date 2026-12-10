@@ -4,7 +4,7 @@ import type { DeliveryMode } from '../domain.js'
 import { modeLabel, type HeliosTranslate } from './copy.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { invalidRepositoryRoots } from './settings-logic.js'
+import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, type SettingsDraftBaseline } from './settings-logic.js'
 
 export interface HeliosSettingsValue {
   autoDispatch: boolean
@@ -54,22 +54,23 @@ interface Notice {
   tab: SettingsTab | 'hero'
 }
 
-interface SettingsDraft {
-  prompts: Record<string, string>
+interface SettingsDraft extends SettingsDraftBaseline {
+  scope: string
+  baseline: SettingsDraftBaseline
   promptsDirty: boolean
-  repositoryRoots: string
   repositoryRootsDirty: boolean
 }
 
-const settingsDraftKey = 'helios-settings-draft-v1'
-
-function readSettingsDraft(): SettingsDraft | undefined {
+function readSettingsDraft(key: string, scope: string): SettingsDraft | undefined {
   if (typeof window === 'undefined') return undefined
   try {
-    const value = JSON.parse(window.sessionStorage.getItem(settingsDraftKey) ?? 'null') as Partial<SettingsDraft> | null
-    if (!value || typeof value !== 'object') return undefined
+    const value = JSON.parse(window.sessionStorage.getItem(key) ?? 'null') as Partial<SettingsDraft> | null
+    if (!value || typeof value !== 'object' || value.scope !== scope) return undefined
     if (!value.prompts || typeof value.prompts !== 'object' || typeof value.repositoryRoots !== 'string') return undefined
+    if (!value.baseline?.prompts || typeof value.baseline.prompts !== 'object' || typeof value.baseline.repositoryRoots !== 'string') return undefined
     return {
+      scope,
+      baseline: value.baseline,
       prompts: value.prompts,
       promptsDirty: value.promptsDirty === true,
       repositoryRoots: value.repositoryRoots,
@@ -80,9 +81,17 @@ function readSettingsDraft(): SettingsDraft | undefined {
   }
 }
 
+function promptValues(value: HeliosSettingsValue): Record<string, string> {
+  return Object.fromEntries(promptAgents.map(id => [id, id === 'conflict-fix' ? value.conflictFixPrompt ?? '' : value[`${id}Prompt`] ?? '']))
+}
+
 export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsValue>; t: HeliosTranslate }) {
   const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
-  const [initialDraft] = useState(readSettingsDraft)
+  const [scope] = useState(() => settingsDraftScope(typeof window === 'undefined' ? { pathname: '', search: '' } : window.location))
+  const [draftKey] = useState(() => settingsDraftKey(scope))
+  const [initialDraft] = useState(() => readSettingsDraft(draftKey, scope))
+  const [baseline, setBaseline] = useState<SettingsDraftBaseline>(() => initialDraft?.baseline ?? { prompts: {}, repositoryRoots: '' })
+  const [draftValidated, setDraftValidated] = useState(!initialDraft)
   const [prompts, setPrompts] = useState<Record<string, string>>(initialDraft?.prompts ?? {})
   const [promptsDirty, setPromptsDirty] = useState(initialDraft?.promptsDirty ?? false)
   const [savingPrompts, setSavingPrompts] = useState(false)
@@ -90,23 +99,38 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
   const [repositoryRootsDirty, setRepositoryRootsDirty] = useState(initialDraft?.repositoryRootsDirty ?? false)
   const [savingRepositoryRoots, setSavingRepositoryRoots] = useState(false)
   const [savingFields, setSavingFields] = useState<Set<string>>(() => new Set())
-  const [notice, setNotice] = useState<Notice>(() => initialDraft?.promptsDirty || initialDraft?.repositoryRootsDirty
-    ? { text: t('settings.notice.draftRestored'), error: false, tab: initialDraft.promptsDirty ? 'agents' : 'repositories' }
-    : { text: '', error: false, tab: 'hero' })
+  const [notice, setNotice] = useState<Notice>({ text: '', error: false, tab: 'hero' })
   const [tab, setTab] = useState<SettingsTab>('workflow')
   const tabIdPrefix = useId()
   const modeGroupName = `${tabIdPrefix}-delivery-mode`
 
   useEffect(() => {
+    if (!snapshot.value || draftValidated) return
+    const current = { prompts: promptValues(snapshot.value), repositoryRoots: snapshot.value.repositoryRoots ?? '' }
+    if (initialDraft && sameSettingsDraftBaseline(initialDraft.baseline, current)) {
+      setNotice({ text: t('settings.notice.draftRestored'), error: false, tab: initialDraft.promptsDirty ? 'agents' : 'repositories' })
+    } else {
+      setBaseline(current)
+      setPrompts(current.prompts)
+      setPromptsDirty(false)
+      setRepositoryRoots(current.repositoryRoots)
+      setRepositoryRootsDirty(false)
+      if (initialDraft) setNotice({ text: t('settings.notice.draftNotRestored'), error: true, tab: initialDraft.promptsDirty ? 'agents' : 'repositories' })
+    }
+    setDraftValidated(true)
+  }, [draftValidated, initialDraft, snapshot.value, t])
+
+  useEffect(() => {
+    if (!draftValidated) return
     try {
       if (!promptsDirty && !repositoryRootsDirty) {
-        window.sessionStorage.removeItem(settingsDraftKey)
+        window.sessionStorage.removeItem(draftKey)
         return
       }
-      const draft: SettingsDraft = { prompts, promptsDirty, repositoryRoots, repositoryRootsDirty }
-      window.sessionStorage.setItem(settingsDraftKey, JSON.stringify(draft))
+      const draft: SettingsDraft = { scope, baseline, prompts, promptsDirty, repositoryRoots, repositoryRootsDirty }
+      window.sessionStorage.setItem(draftKey, JSON.stringify(draft))
     } catch {}
-  }, [prompts, promptsDirty, repositoryRoots, repositoryRootsDirty])
+  }, [baseline, draftKey, draftValidated, prompts, promptsDirty, repositoryRoots, repositoryRootsDirty, scope])
 
   useEffect(() => {
     if (!promptsDirty && !repositoryRootsDirty) return
@@ -119,15 +143,18 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
   }, [promptsDirty, repositoryRootsDirty])
 
   useEffect(() => {
-    if (!snapshot.value || promptsDirty) return
-    const value = snapshot.value
-    setPrompts(Object.fromEntries(promptAgents.map(id => [id, id === 'conflict-fix' ? value.conflictFixPrompt ?? '' : value[`${id}Prompt`] ?? ''])))
-  }, [snapshot.value, promptsDirty])
+    if (!snapshot.value || !draftValidated || promptsDirty) return
+    const values = promptValues(snapshot.value)
+    setPrompts(values)
+    setBaseline(current => ({ ...current, prompts: values }))
+  }, [snapshot.value, draftValidated, promptsDirty])
 
   useEffect(() => {
-    if (!snapshot.value || repositoryRootsDirty) return
-    setRepositoryRoots(snapshot.value.repositoryRoots ?? '')
-  }, [snapshot.value, repositoryRootsDirty])
+    if (!snapshot.value || !draftValidated || repositoryRootsDirty) return
+    const value = snapshot.value.repositoryRoots ?? ''
+    setRepositoryRoots(value)
+    setBaseline(current => ({ ...current, repositoryRoots: value }))
+  }, [snapshot.value, draftValidated, repositoryRootsDirty])
 
   if (snapshot.status === 'loading') return <p role="status">{t('settings.loading')}</p>
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
@@ -161,11 +188,16 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
     setSavingPrompts(true)
     setNotice({ text: '', error: false, tab: 'agents' })
     try {
-      const operations = promptAgents.map(id => ({
+      const operations = promptAgents.filter(id => (prompts[id] ?? '') !== (baseline.prompts[id] ?? '')).map(id => ({
         op: 'set' as const,
         path: [promptField(id)],
         value: prompts[id] ?? '',
       }))
+      if (!operations.length) {
+        setPromptsDirty(false)
+        showNotice(t('settings.notice.noChanges'), false, 'agents')
+        return
+      }
       const ok = await form.mutate(operations)
       if (ok) setPromptsDirty(false)
       showNotice(ok ? t('settings.notice.promptsSaved') : t('settings.notice.draftKept'), !ok, 'agents')
@@ -193,6 +225,22 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
     } finally {
       setSavingRepositoryRoots(false)
     }
+  }
+
+  const discardPrompts = () => {
+    const values = promptValues(value)
+    setPrompts(values)
+    setBaseline(current => ({ ...current, prompts: values }))
+    setPromptsDirty(false)
+    showNotice(t('settings.notice.draftDiscarded'), false, 'agents')
+  }
+
+  const discardRepositoryRoots = () => {
+    const roots = value.repositoryRoots ?? ''
+    setRepositoryRoots(roots)
+    setBaseline(current => ({ ...current, repositoryRoots: roots }))
+    setRepositoryRootsDirty(false)
+    showNotice(t('settings.notice.draftDiscarded'), false, 'repositories')
   }
 
   const changeTab = (nextTab: SettingsTab) => {
@@ -425,6 +473,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
               {currentNotice?.text ? <span role={currentNotice.error ? 'alert' : 'status'} style={{ flex: 1, minWidth: 180, fontSize: 12, color: currentNotice.error ? theme.error : theme.success }}>{currentNotice.text}</span> : null}
+              {repositoryRootsDirty ? <button type="button" className="helios-settings-discard" disabled={savingRepositoryRoots} onClick={discardRepositoryRoots}>{t('settings.discardChanges')}</button> : null}
               <button
                 type="button"
                 disabled={!snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0}
@@ -482,6 +531,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
             <div className="helios-save-bar" style={{ position: 'sticky', zIndex: 2, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap', padding: '11px 12px', border: `1px solid ${theme.border}`, borderRadius: theme.radiusMedium, background: tone(theme.base, 88), boxShadow: `0 -6px 20px ${tone(theme.base, 65)}` }}>
               {promptsDirty && !agentNotice?.text ? <span role="status" style={{ fontSize: 12, color: theme.warning }}>{t('settings.prompts.unsaved')}</span> : null}
               {agentNotice?.text ? <span role={agentNotice.error ? 'alert' : 'status'} style={{ fontSize: 12, color: agentNotice.error ? theme.error : theme.success }}>{agentNotice.text}</span> : null}
+              {promptsDirty ? <button type="button" className="helios-settings-discard" disabled={savingPrompts} onClick={discardPrompts}>{t('settings.discardChanges')}</button> : null}
               <button
                 type="button"
                 disabled={!snapshot.writable || savingPrompts || !promptsDirty}

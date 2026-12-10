@@ -14,3 +14,9 @@ export function defaultArtifactStage(run: ArtifactRun): string {
 export function followingArtifactStage(run: ArtifactRun, selectedStageId: string, stageChanged: boolean): string {
   return stageChanged || selectedStageId === run.currentStage ? run.currentStage : defaultArtifactStage(run)
 }
+
+export function approvalBasisVisible(run: ArtifactRun, selectedStageId: string, selectedAttempt: number | null): boolean {
+  if (selectedStageId !== run.currentStage) return false
+  const latestAttempt = run.stages[run.currentStage]?.history.at(-1)?.attempt
+  return selectedAttempt === null || selectedAttempt === latestAttempt
+}
