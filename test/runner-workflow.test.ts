@@ -305,6 +305,74 @@ describe('HeliosService workflow contracts', () => {
     expect(finished.stages.implement!.history[0]?.repositoryRevisions[target.sourcePath]).toBe(git(target.path, 'rev-parse', 'HEAD'))
     const child = { session: { id: 'child', header: { cwd: target.path } } } as unknown as Agent
     expect(service!.reviewRange(child)).toEqual({ base: target.baseHead, head: target.deliveryHead })
+    // An isolated stage runs in a worktree while its session header still records
+    // the directory it was created in; only the working-directory projection has
+    // the delivery path, and without it reviewRange cannot find the target.
+    const projected = { session: { id: 'child-projected', header: { cwd: join(root, 'original') } } } as unknown as Agent
+    expect(service!.reviewRange(projected)).toBeUndefined()
+    const context = (service as unknown as { ctx: Context }).ctx
+    context.provide('workingDirectory', { get: (session: { id: string }) => session.id === 'child-projected' ? target.path : undefined })
+    expect(service!.reviewRange(projected)).toEqual({ base: target.baseHead, head: target.deliveryHead })
+  })
+
+  it('pauses for human approval when review defers a criterion, then completes', async () => {
+    const baseline = [
+      criterion('pending'),
+      { id: 'AC-002', text: 'browser smoke passes', status: 'pending' as const, evidence: [] },
+    ]
+    const reviewed = [
+      criterion('met', ['code', 'review']),
+      {
+        id: 'AC-002', text: 'browser smoke passes', status: 'deferred' as const,
+        evidence: [
+          { kind: 'code' as const, detail: 'the source change exists', reference: 'src/feature.ts' },
+          { kind: 'review' as const, detail: 'needs Dev login and backend data', reference: 'manual checklist' },
+        ],
+      },
+    ]
+    setup({
+      requirements: [completed(baseline)],
+      design: [completed(baseline)],
+      development: [completed(baseline)],
+      review: [{ outcome: 'approved', summary: 'approved with manual QA', artifact: '# approved', acceptanceCriteria: reviewed }],
+    })
+    const started = await service!.start(agent, 'defer a manual check')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const paused = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
+    expect(paused.stages.review?.status).toBe('waiting_approval')
+    const approved = await service!.approve(agent, paused.id)
+    expect(approved.status).toBe('completed')
+  })
+
+  it('routes a rejection at a deferred gate to the stage rework branch', async () => {
+    const baseline = [
+      criterion('pending'),
+      { id: 'AC-002', text: 'browser smoke passes', status: 'pending' as const, evidence: [] },
+    ]
+    const reviewed = [
+      criterion('met', ['code', 'review']),
+      {
+        id: 'AC-002', text: 'browser smoke passes', status: 'deferred' as const,
+        evidence: [
+          { kind: 'code' as const, detail: 'the source change exists', reference: 'src/feature.ts' },
+          { kind: 'review' as const, detail: 'needs Dev login and backend data', reference: 'manual checklist' },
+        ],
+      },
+    ]
+    setup({
+      requirements: [completed(baseline)],
+      design: [completed(baseline)],
+      development: [completed(baseline)],
+      review: [{ outcome: 'approved', summary: 'approved with manual QA', artifact: '# approved', acceptanceCriteria: reviewed }],
+    })
+    const started = await service!.start(agent, 'reject a deferred approval')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const paused = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
+    const rejected = await service!.reject(agent, 'manual check is not acceptable', paused.id)
+    expect(rejected.currentStage).toBe('development')
+    expect(rejected.approvalHistory.at(-1)).toMatchObject({ stage: 'review', action: 'rejected', target: 'development' })
   })
 
   it('pauses conflicting custom outcomes and reruns both repositories with feedback', async () => {

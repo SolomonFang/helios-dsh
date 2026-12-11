@@ -94,6 +94,7 @@ const criterionStatusKeys = {
   met: 'card.criterion.met',
   unmet: 'card.criterion.unmet',
   not_applicable: 'card.criterion.notApplicable',
+  deferred: 'card.criterion.deferred',
 } as const
 
 const evidenceKindKeys = {
@@ -804,11 +805,13 @@ const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, cu
     : [], [currentDefinition, run])
   const knownRevisions = freshness.flatMap(item => item.revision ? [item.revision] : [])
   const revisionsDiffer = new Set(knownRevisions).size > 1
+  const deferredCriteria = (currentOutput?.acceptanceCriteria ?? []).filter(criterion => criterion.status === 'deferred')
 
   return (
     <section className="helios-notice" style={{ display: 'block', borderColor: tone(theme.warning, 25), background: `linear-gradient(120deg, ${tone(theme.warning, 10)}, ${tone(theme.warning, 4)})`, color: theme.secondary }}>
       <div className="helios-icon-label" style={{ color: theme.warning, fontWeight: 650 }}><Icon name="alert" size={16} />{t('card.approval.title')} · {stageLabel(t, run.currentStage)}</div>
       <div style={{ marginTop: 5, paddingLeft: 25 }}>{t('card.approval.basis', { outcome: currentOutput ? outcomeText(t, currentOutput.outcome) : t('card.approval.noOutcome') })}</div>
+      {deferredCriteria.length ? <div style={{ marginTop: 3, paddingLeft: 25, color: theme.warning }}>{t('card.approval.deferred', { criteria: deferredCriteria.map(criterion => criterion.id).join(t('card.listSeparator')) })}</div> : null}
       {basisVisible ? <button type="button" className="helios-link-button" style={{ marginLeft: 25 }} onClick={onGoToActions}>{t('card.approval.goToActions')}<Icon name="arrow" size={13} /></button> : null}
       {!basisVisible ? <div style={{ marginTop: 3, paddingLeft: 25 }}>{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
       {currentDefinition.finalCheck ? (

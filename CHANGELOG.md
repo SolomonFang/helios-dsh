@@ -6,7 +6,13 @@
 
 - **Internal refactor, no behavior change**: stage prompts (`prompt.ts`), evidence gates (`evidence.ts`), delivery-mode mapping (`workflow-mode.ts`), artifact persistence (`artifacts.ts`), stage predicates (`stage-kind.ts`) and conflict verification (`conflicts.ts`) now live in dedicated modules instead of `runner.ts` / `isolation.ts`; `executeStage` gates are separate methods. Existing imports keep working through re-exports.
 
+### Fixed
+
+- **Empty diff in isolated review**: `helios_git_diff` and `reviewRange` now resolve the Session's effective working directory (the `workingDirectory` projection) instead of `session.header.cwd`, which records only the directory the subagent was created in. A stage spawned into an isolated worktree used to inspect the original workspace repository, so the tool returned an empty diff with `complete: true` while the development commit sat in the worktree.
+
 ### Added
+
+- **Deferred acceptance criteria (`deferred`)**: a review or testing stage can now mark a check it genuinely cannot run — browser smoke, a real device, an external account or backend data — as `deferred` instead of claiming `met` or abusing `not_applicable`. A deferred criterion still needs the stage's normal evidence kinds (code + review, or code + test), and an `approved`/`passed` result carrying one forces a human approval gate even when the workflow configures no `approval`; rejecting there follows the stage's rework branch (review/testing → development). The run card lists the deferred ids in the approval notice and renders the status as "Needs human verification" / 「待人工验收」.
 
 - **Shell and network on every stage**: requirements, design, review and testing now mount `tool-bash` (with the usual Windows `tool-pwsh` swap) and `tool-web`, so a stage can run a read-only query or reach an external system instead of stopping at "no command execution here". Only `helios-development` keeps `write` / `edit`; every other preset still has no file-writing tool, and their personas now permit read-only commands and network but forbid builds, dependency installs and anything that changes the workspace. The sandbox mode belongs to the Session and a delegated child inherits it, so a stage that shells out can still write on disk — the guard is the missing write tools, the read-only persona, the review cross-check and the human gates, not an OS-level boundary per stage.
 

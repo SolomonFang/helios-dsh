@@ -33,6 +33,7 @@ const CRITERION_KEYS: Record<string, HeliosKey> = {
   unmet: 'card.criterion.unmet',
   pending: 'card.criterion.pending',
   not_applicable: 'card.criterion.notApplicable',
+  deferred: 'card.criterion.deferred',
 }
 
 const EVIDENCE_KEYS: Record<string, HeliosKey> = {

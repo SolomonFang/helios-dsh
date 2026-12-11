@@ -622,6 +622,9 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-criterion[data-status='unmet'] {
   border-left-color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
 }
+.helios-criterion[data-status='deferred'] {
+  border-left-color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
+}
 .helios-criterion-heading {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

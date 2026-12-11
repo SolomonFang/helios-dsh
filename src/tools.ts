@@ -5,7 +5,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { publicRun } from './format.js'
-import { isRootAgent, type HeliosService } from './runner.js'
+import { isRootAgent, sessionCwd, type HeliosService } from './runner.js'
 import { captureWorkspaceDiff } from './revision.js'
 
 export interface ToolOptions {
@@ -71,11 +71,11 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
     output: objectOutput,
     async execute(_args, exec) {
       const agent = requireAgent(exec)
-      return json(await captureWorkspaceDiff(agent.session.header.cwd ?? process.cwd(), await service.reviewRange(agent)))
+      return json(await captureWorkspaceDiff(sessionCwd(ctx, agent), await service.reviewRange(agent)))
     },
   }), {
     when: ({ agent }) => {
-      const cwd = agent.session.header.cwd
+      const cwd = sessionCwd(ctx, agent)
       return isRootAgent(ctx, agent) || isHeliosStageAgent(ctx, agent) || isHeliosWorktree(cwd)
         || (cwd ? service.hasRunTarget(agent, cwd) : false)
     },

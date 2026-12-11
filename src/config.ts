@@ -41,12 +41,12 @@ const defaultAgents: Record<string, AgentDefinition> = {
   review: agentDefinitionSchema.parse({
     description: '代码评审：检查当前改动的正确性、回归风险和测试覆盖',
     preset: 'helios-review',
-    instructions: '只读评审，不修改文件。检查实际 diff 与需求设计的一致性。helios_git_diff 返回 complete=false 时必须明确未覆盖范围，不得把不完整差异描述为完整评审。无阻塞问题时 approved；需要修改时 changes_requested。findings 必须提供 severity、message，并尽量提供 file 和 line；approved 不得包含 critical 或 high 级别发现。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；approved 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=review 的证据。',
+    instructions: '只读评审，不修改文件。检查实际 diff 与需求设计的一致性。helios_git_diff 返回 complete=false 时必须明确未覆盖范围，不得把不完整差异描述为完整评审。无阻塞问题时 approved；需要修改时 changes_requested。findings 必须提供 severity、message，并尽量提供 file 和 line；approved 不得包含 critical 或 high 级别发现。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；approved 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=review 的证据。只读评审确实无法执行、必须由人工在真实环境验证的标准（浏览器、真机、外部账号、后端数据），使用 status=deferred 并在 evidence 中写清人工验收步骤；带 deferred 的 approved 会让宿主暂停等待人工确认，不得用它替代本可完成的验证，也不得谎报 met。',
   }),
   testing: agentDefinitionSchema.parse({
     description: '测试验证：识别并执行项目相关检查，报告真实结果',
     preset: 'helios-testing',
-    instructions: '识别项目标准测试命令并执行相关检查。不要修改产品代码或测试来掩盖失败。checks 必须逐项记录真实检查的 name、status、实际 command 和关键 output；passed 检查的 command 必须与本次会话中成功的 Shell 工具调用完全一致，宿主会核验调用记录，不能只填写结果文本。全部通过返回 passed，否则返回 failed。passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；passed 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。',
+    instructions: '识别项目标准测试命令并执行相关检查。不要修改产品代码或测试来掩盖失败。checks 必须逐项记录真实检查的 name、status、实际 command 和关键 output；passed 检查的 command 必须与本次会话中成功的 Shell 工具调用完全一致，宿主会核验调用记录，不能只填写结果文本。全部通过返回 passed，否则返回 failed。passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；passed 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。本会话无法执行、必须由人工在真实环境验收的标准使用 status=deferred，并在 evidence 中写清人工验收步骤；带 deferred 的 passed 会让宿主暂停等待人工确认。',
   }),
   // Conflict fix is not a workflow stage: it is spawned on demand inside an
   // isolated worktree and defaults to the development preset.
@@ -72,11 +72,11 @@ const englishAgents: Record<string, { description: string; instructions: string 
   },
   review: {
     description: 'Code review: correctness, regression risk and test coverage of the current changes',
-    instructions: 'Read-only review; do not modify files. Check the actual diff against the requirements and design. When helios_git_diff returns complete=false, disclose the uncovered scope; never describe an incomplete diff as a complete review. Return approved when there are no blocking issues, otherwise changes_requested. Findings must include severity and message and should include file and line; approved must not contain critical or high findings. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable; when approved, every applicable criterion must be met with both code and review evidence.',
+    instructions: 'Read-only review; do not modify files. Check the actual diff against the requirements and design. When helios_git_diff returns complete=false, disclose the uncovered scope; never describe an incomplete diff as a complete review. Return approved when there are no blocking issues, otherwise changes_requested. Findings must include severity and message and should include file and line; approved must not contain critical or high findings. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable; when approved, every applicable criterion must be met with both code and review evidence. A check this read-only review cannot run and a human must verify in the real environment (browser, device, external account, backend data) uses status=deferred with the human verification steps in evidence; an approved carrying deferred pauses for human confirmation, so never use it for verification you can complete and never claim met dishonestly.',
   },
   testing: {
     description: 'Testing: identify and run the relevant project checks and report real results',
-    instructions: 'Identify the project standard test commands and run the relevant checks. Do not modify product code or tests to hide failures. Record the real name, status, command and key output of every check in checks. For every passed check, command must exactly match a successful Shell tool call in this session; the host verifies that call record, so result text alone is insufficient. Return passed only when all checks pass, otherwise failed. passed requires at least one passed check, no failed check, and every applicable acceptance criterion met with both code and test evidence whose reference is the real command or test file. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable.',
+    instructions: 'Identify the project standard test commands and run the relevant checks. Do not modify product code or tests to hide failures. Record the real name, status, command and key output of every check in checks. For every passed check, command must exactly match a successful Shell tool call in this session; the host verifies that call record, so result text alone is insufficient. Return passed only when all checks pass, otherwise failed. passed requires at least one passed check, no failed check, and every applicable acceptance criterion met with both code and test evidence whose reference is the real command or test file. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable. A check this session cannot run and a human must verify in the real environment uses status=deferred with the human verification steps in evidence; a passed carrying deferred pauses for human confirmation.',
   },
   'conflict-fix': {
     description: 'Conflict repair: resolve rebase conflicts inside the isolated worktree',
@@ -401,7 +401,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
           properties: {
             id: { type: 'string', description: 'Stable criterion id such as AC-001; every later stage must reuse it verbatim.' },
             text: { type: 'string' },
-            status: { type: 'string', enum: ['pending', 'met', 'unmet', 'not_applicable'] },
+            status: { type: 'string', enum: ['pending', 'met', 'unmet', 'not_applicable', 'deferred'], description: 'pending until verified; met when this stage verified it; deferred when only a human can verify it in the real environment (forces a human approval gate); unmet when it failed; not_applicable when it does not apply to this repository.' },
             evidence: {
               type: 'array',
               items: {

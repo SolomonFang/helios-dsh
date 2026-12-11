@@ -42,7 +42,7 @@ requirements → design → [人工批准] → development → review → testin
 - `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试。
 - `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
 - 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
-- 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `met`；证据跨仓合并并标注来源。
+- 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `deferred` > `met`；证据跨仓合并并标注来源。
 - 多仓返回相同接口或决策表时去重；定义不一致直接阻塞，不能按仓库顺序选择第一份契约。
 
 ## 4. 数据模型（RunSnapshot）
@@ -118,10 +118,10 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 评审与测试
 
-- 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。
+- 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。只读环境无法执行、必须由人工在真实环境验证的标准标 `deferred`；带 `deferred` 的通过结论强制暂停为人工审批门禁（工作流未配置 approval 时也生效），人工拒绝按该阶段的重做分支（review→development、testing→development）回退。
 - 开发完成后先采集真实变更清单，再进入评审；清单缺失、读取失败或截断会阻塞评审，不能静默跳过交叉核对。
 - 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding（不阻塞）；其他仓库的文件不能抵消本仓矛盾。
-- 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据。
+- 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据；`deferred` 项同样强制人工确认后才完成。
 - 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool`，模型仅填写成功文本不能通过。
 
 ## 6. 关键算法

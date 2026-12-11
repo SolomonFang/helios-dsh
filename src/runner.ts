@@ -13,7 +13,7 @@ export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type PublishRecord, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition } from './domain.js'
+import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type PublishRecord, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition, type WorkflowStage } from './domain.js'
 import { formatAcceptanceCriterion, latestOutput, type RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseRequirementIdentity } from './identity.js'
@@ -36,9 +36,23 @@ import { assertDeliveryCheckpoint, checkpointDelivery, createRepositoryTarget, r
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
+import { approvalGateApplies } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 
 const maxStageHistory = 50
+
+/**
+ * Pick the rework target for an implicit gate raised by deferred criteria.
+ *
+ * Such a gate has no configured `rejectTo`, so a rejection follows the stage's
+ * non-approving transition: review `changes_requested` → development, testing
+ * `failed` → development.
+ */
+function reworkTarget(definition: WorkflowStage, outcome: string): string | undefined {
+  const approved = definition.on[outcome]
+  return Object.entries(definition.on)
+    .find(([candidate, target]) => candidate !== outcome && target !== approved && !target.startsWith('@'))?.[1]
+}
 
 /** Concatenate the assistant's text blocks; used to salvage a text-only reply. */
 function assistantText(blocks: ReadonlyArray<unknown>): string {
@@ -73,6 +87,27 @@ export interface HeliosRuntimeOptions {
 
 function cwdOf(agent: Agent): string {
   return agent.session.header.cwd ?? process.cwd()
+}
+
+/**
+ * Read the session's effective working directory.
+ *
+ * `header.cwd` only records the directory the session was created in. A
+ * subagent activation that starts elsewhere — an isolated Helios worktree —
+ * commits a `working-directory/change` event afterwards, and tools must follow
+ * that projection. Reading the header instead makes `helios_git_diff` inspect
+ * the original repository and report an empty diff as `complete: true` while
+ * the delivery sits in the worktree.
+ */
+export function sessionCwd(ctx: Context, agent: Agent): string {
+  try {
+    const workingDirectory = ctx.get('workingDirectory') as { get(session: unknown): string } | undefined
+    const current = workingDirectory?.get(agent.session)
+    if (current) return current
+  } catch {
+    // Sessions without a working-directory projection still have a header cwd.
+  }
+  return cwdOf(agent)
 }
 
 export function isRootAgent(ctx: Context, agent: Agent): boolean {
@@ -559,7 +594,7 @@ export class HeliosService extends TypertRemoteService {
 
   reviewRange(agent: Agent): { base: string; head: string } | undefined {
     const parent = this.ctx.subagents.rootOf(agent)
-    const cwd = cwdOf(agent)
+    const cwd = sessionCwd(this.ctx, agent)
     for (const run of this.store.list(String(parent.session.id))) {
       const stage = run.workflow.stages[run.currentStage]
       if (run.status === 'running' && isDevelopmentStage(run.currentStage, stage && run.agents[stage.agent]?.preset)) continue
@@ -977,10 +1012,14 @@ export class HeliosService extends TypertRemoteService {
       this.assertPublishingSettled(run)
       if (run.status !== 'waiting_approval') throw new Error(`Cannot reject a ${run.status} run.`)
       const definition = run.workflow.stages[run.currentStage]
-      if (!definition?.rejectTo) throw new Error('This stage has no rejection target.')
       const stage = run.stages[run.currentStage]
       const execution = stage?.history.findLast(item => item.output)
-      if (!stage || !execution?.output) throw new Error('Approval stage has no output.')
+      if (!definition || !stage || !execution?.output) throw new Error('Approval stage has no output.')
+      // An implicit deferred-criteria gate has no configured rejection target;
+      // send the rejection through the stage's rework transition instead.
+      const target = definition.rejectTo
+        ?? (approvalGateApplies(definition, execution.output.outcome) ? undefined : reworkTarget(definition, execution.output.outcome))
+      if (!target) throw new Error('This stage has no rejection target.')
       const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback ?? 'User requested changes.'
       const { repositoryRevisions, revision } = await this.decisionRevisions(agent, run, execution)
       stage.status = 'completed'
@@ -989,14 +1028,14 @@ export class HeliosService extends TypertRemoteService {
         attempt: execution.attempt,
         action: 'rejected',
         outcome: execution.output.outcome,
-        target: definition.rejectTo,
+        target,
         feedback: decisionFeedback,
         ...(revision ? { revision } : {}),
         repositoryRevisions,
         decidedAt: new Date().toISOString(),
       })
       run.feedback = decisionFeedback
-      this.applyTarget(agent, run, definition.rejectTo)
+      this.applyTarget(agent, run, target)
       this.drive(agent, run)
       return run
     })
@@ -1293,7 +1332,15 @@ export class HeliosService extends TypertRemoteService {
         if (!await this.prepareTargets(entry, run, output.repositoryPaths) || !this.canPrepareTargets(entry, run)) return
       }
       delete run.feedback
-      if (definition.approval && (!definition.approvalOn || definition.approvalOn.includes(output.outcome))) {
+      // A criterion the stage handed to a human (`deferred`) turns the stage's
+      // approving result into an approval gate even when the workflow did not
+      // configure one, so deferred verification can never slip into completion
+      // without a human decision.
+      const preset = run.agents[definition.agent]?.preset
+      const deferredGate = output.acceptanceCriteria.some(criterion => criterion.status === 'deferred')
+        && ((isReviewStage(stageId, preset) && output.outcome === 'approved')
+          || (isTestingStage(stageId, preset) && output.outcome === 'passed'))
+      if (deferredGate || approvalGateApplies(definition, output.outcome)) {
         stage.status = 'waiting_approval'
         run.status = 'waiting_approval'
         this.store.save(agent, run)

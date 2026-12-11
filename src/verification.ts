@@ -1,6 +1,11 @@
-import type { RunSnapshot } from './domain.js'
+import type { RunSnapshot, WorkflowStage } from './domain.js'
 
 export type VerificationPlan = 'planned' | 'conditional' | 'skipped'
+
+/** Whether this stage pauses for human approval when it produces `outcome`. */
+export function approvalGateApplies(definition: WorkflowStage, outcome: string): boolean {
+  return Boolean(definition.approval) && (!definition.approvalOn || definition.approvalOn.includes(outcome))
+}
 
 function isTestingStage(run: RunSnapshot, id: string): boolean {
   const agent = run.workflow.stages[id]?.agent
@@ -38,7 +43,7 @@ export function verificationPlan(run: RunSnapshot) {
     const includesTesting = tested || isTestingStage(run, id)
     reachableTesting ||= includesTesting
     for (const [outcome, next] of Object.entries(stage.on)) {
-      const gated = stage.approval && (!stage.approvalOn || stage.approvalOn.includes(outcome))
+      const gated = approvalGateApplies(stage, outcome)
       visit(next, includesTesting, gated)
       if (gated && stage.rejectTo) visit(stage.rejectTo, includesTesting, false)
     }

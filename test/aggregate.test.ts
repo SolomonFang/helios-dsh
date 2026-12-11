@@ -14,7 +14,7 @@ function execution(sourcePath: string, output: unknown): RepositoryExecution {
   }
 }
 
-const criterion = (id: string, status: 'met' | 'unmet' | 'pending' | 'not_applicable', kinds: Array<'code' | 'review' | 'test'> = []) => ({
+const criterion = (id: string, status: 'met' | 'unmet' | 'pending' | 'not_applicable' | 'deferred', kinds: Array<'code' | 'review' | 'test'> = []) => ({
   id,
   text: `criterion ${id}`,
   status,
@@ -30,6 +30,14 @@ describe('aggregateRepositoryOutputs', () => {
     expect(output.acceptanceCriteria).toHaveLength(1)
     expect(output.acceptanceCriteria[0]?.status).toBe('met')
     expect(output.acceptanceCriteria[0]?.evidence.map(item => item.repository)).toEqual(['/repo/a', '/repo/a', '/repo/b'])
+  })
+
+  it('lets a deferred repository dominate a met one until a human verifies it', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'approved', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'met', ['code', 'review'])] }),
+      execution('/repo/b', { outcome: 'approved', summary: 'b', artifact: 'B', acceptanceCriteria: [criterion('AC-001', 'deferred', ['code', 'review'])] }),
+    ])
+    expect(output.acceptanceCriteria[0]?.status).toBe('deferred')
   })
 
   it('lets unmet dominate met for the same criterion', () => {

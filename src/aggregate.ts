@@ -10,6 +10,22 @@ export function clipText(value: string, max = 24000): string {
 
 export class AmbiguousRepositoryOutcomes extends Error {}
 
+/** Strictest-wins order across repositories; a deferred check still needs a human. */
+const criterionStatusRank: Record<StageOutput['acceptanceCriteria'][number]['status'], number> = {
+  not_applicable: 0,
+  met: 1,
+  deferred: 2,
+  pending: 3,
+  unmet: 4,
+}
+
+function mergeCriterionStatus(
+  left: StageOutput['acceptanceCriteria'][number]['status'],
+  right: StageOutput['acceptanceCriteria'][number]['status'],
+): StageOutput['acceptanceCriteria'][number]['status'] {
+  return criterionStatusRank[left] >= criterionStatusRank[right] ? left : right
+}
+
 export interface AggregatedStageOutput {
   output: StageOutput
   warnings: string[]
@@ -21,8 +37,8 @@ export interface AggregatedStageOutput {
  * Outcome precedence is strictest-wins: any clarification request pauses the run,
  * any failure fails it, any requested change sends it back for rework. Acceptance
  * criteria are keyed by their stable id: `unmet` dominates, then `pending`,
- * then `met`; `not_applicable` never blocks completion. Evidence from every
- * repository is merged and tagged with its source.
+ * then `deferred`, then `met`; `not_applicable` never blocks completion. Evidence
+ * from every repository is merged and tagged with its source.
  */
 export function aggregateRepositoryOutputs(executions: RepositoryExecution[], language: HeliosLanguage = 'zh'): AggregatedStageOutput {
   const outputs = executions.flatMap(item => item.output ? [item.output] : [])
@@ -46,9 +62,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       if (previous.text !== criterion.text) {
         throw new Error(`Acceptance criterion ${criterion.id} has inconsistent text across repositories.`)
       }
-      previous.status = previous.status === 'unmet' || criterion.status === 'unmet' ? 'unmet'
-        : previous.status === 'pending' || criterion.status === 'pending' ? 'pending'
-          : previous.status === 'met' || criterion.status === 'met' ? 'met' : 'not_applicable'
+      previous.status = mergeCriterionStatus(previous.status, criterion.status)
       const known = new Set(previous.evidence.map(item => JSON.stringify(item)))
       previous.evidence.push(...evidence.filter(item => !known.has(JSON.stringify(item))))
       previous.evidence = previous.evidence.slice(0, 20)

@@ -23,7 +23,7 @@ function previewText(text: string, limit = 220): string {
 /** Which of the requested evidence kinds a criterion still lacks. */
 function missingKinds(criterion: StageOutput['acceptanceCriteria'][number], kinds: Array<'code' | 'review' | 'test'>): string {
   const missing = kinds.filter(kind => !criterion.evidence.some(evidence => evidence.kind === kind))
-  return [...missing, ...(criterion.status !== 'met' ? ['status=' + criterion.status] : [])].join(', ')
+  return [...missing, ...(criterion.status !== 'met' && criterion.status !== 'deferred' ? ['status=' + criterion.status] : [])].join(', ')
 }
 
 export function validateEvidence(run: RunSnapshot, stageId: string, preset: string, output: StageOutput, language: HeliosLanguage = 'en'): void {
@@ -96,8 +96,11 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     }
   }
   const applicable = output.acceptanceCriteria.filter(criterion => criterion.status !== 'not_applicable')
+  // `deferred` is a verification gap the stage hands to a human gate: the work
+  // and review evidence must still exist, but the stage cannot run the check.
   const incompleteCriteria = (kinds: Array<'code' | 'review' | 'test'>) => applicable
-    .filter(criterion => criterion.status !== 'met' || kinds.some(kind => !criterion.evidence.some(evidence => evidence.kind === kind)))
+    .filter(criterion => (criterion.status !== 'met' && criterion.status !== 'deferred')
+      || kinds.some(kind => !criterion.evidence.some(evidence => evidence.kind === kind)))
     .map(criterion => `${criterion.id}${language === 'zh' ? '（缺 ' : ' (missing '}${missingKinds(criterion, kinds)}${language === 'zh' ? '）' : ')'}`)
   if (isReviewStage(stageId, preset) && output.outcome === 'approved') {
     if (!output.acceptanceCriteria.length || !applicable.some(criterion => criterion.status === 'met')) {

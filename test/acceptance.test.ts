@@ -24,7 +24,7 @@ function withRequirements(run: RunSnapshot): StageOutput {
   return requirements
 }
 
-function applicableCriteria(status: 'met' | 'pending' | 'not_applicable' = 'met') {
+function applicableCriteria(status: 'met' | 'pending' | 'not_applicable' | 'deferred' = 'met') {
   return withRequirements(makeRun()).acceptanceCriteria.map(criterion => ({
     ...criterion,
     status,
@@ -156,5 +156,37 @@ describe('acceptance evidence invariants', () => {
     expect(() => validateEvidence(run, 'review', 'helios-review', output({
       acceptanceCriteria: applicableCriteria('not_applicable'),
     }))).toThrow(/at least one met applicable/)
+  })
+
+  it('accepts deferred criteria that still carry code and review evidence', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria()
+    criteria[1]!.status = 'deferred'
+    expect(() => validateEvidence(run, 'review', 'helios-review', output({ acceptanceCriteria: criteria }))).not.toThrow()
+  })
+
+  it('still requires evidence kinds on a deferred criterion', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria()
+    criteria[1]!.status = 'deferred'
+    criteria[1]!.evidence = criteria[1]!.evidence.filter(item => item.kind === 'code')
+    expect(() => validateEvidence(run, 'review', 'helios-review', output({ acceptanceCriteria: criteria }))).toThrow(/AC-002 \(missing review\)/)
+  })
+
+  it('accepts deferred criteria on testing with code and test evidence', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria().map(criterion => ({
+      ...criterion,
+      evidence: [...criterion.evidence, { kind: 'test' as const, detail: 'ran', reference: 'pnpm test' }],
+    }))
+    criteria[1]!.status = 'deferred'
+    expect(() => validateEvidence(run, 'testing', 'helios-testing', output({
+      outcome: 'passed',
+      acceptanceCriteria: criteria,
+      checks: [{ name: 'unit', status: 'passed', command: 'pnpm test' }],
+    }))).not.toThrow()
   })
 })
