@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope } from '../src/client/settings-logic.js'
+import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settingsGuideState } from '../src/client/settings-logic.js'
 
 describe('repository root validation', () => {
   it('accepts empty values and supported absolute path forms', () => {
@@ -13,6 +13,25 @@ describe('repository root validation', () => {
 
   it('trims entries and reports each invalid path once', () => {
     expect(invalidRepositoryRoots(' project \n\n/project\nproject')).toEqual(['project'])
+  })
+})
+
+describe('first-run configuration guide', () => {
+  const base = { defaultMode: 'strict', testingEnabled: undefined, worktreeIsolation: true, requireWorktreeIsolation: true } as const
+
+  it('recognizes enforced quality gates and isolation', () => {
+    expect(settingsGuideState(base)).toEqual({ quality: 'ready', isolation: 'ready' })
+  })
+
+  it('asks standard-mode users to verify YAML instead of assuming testing is disabled', () => {
+    expect(settingsGuideState({ ...base, defaultMode: 'standard' }).quality).toBe('check-yaml')
+    expect(settingsGuideState({ ...base, defaultMode: 'standard', testingEnabled: true }).quality).toBe('ready')
+  })
+
+  it('surfaces explicit testing bypass and unsafe isolation fallbacks', () => {
+    expect(settingsGuideState({ ...base, testingEnabled: false })).toEqual({ quality: 'attention', isolation: 'ready' })
+    expect(settingsGuideState({ ...base, requireWorktreeIsolation: false }).isolation).toBe('attention')
+    expect(settingsGuideState({ ...base, worktreeIsolation: false }).isolation).toBe('attention')
   })
 })
 

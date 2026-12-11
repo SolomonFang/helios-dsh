@@ -636,10 +636,10 @@ export const specConfigSchema = z.object({
 /**
  * Host-side external fact lookup.
  *
- * Read-only stages have no shell or network, so the facts they need (an RDC bug
- * body, a ticket, a CRM record) are fetched by the host once per run and injected
- * into every stage prompt. The command is an argv template; `{reqId}` and
- * `{project}` are substituted and it must print JSON.
+ * Facts needed by every stage (an RDC bug body, a ticket, a CRM record) are
+ * fetched by the host once per run and injected into every stage prompt instead
+ * of relying on repeated model-initiated lookups. The command is an argv
+ * template; `{reqId}` and `{project}` are substituted and it must print JSON.
  */
 export const contextConfigSchema = z.object({
   enabled: z.boolean().default(false),

@@ -1,12 +1,11 @@
 - insert:
     - id: helios
       name: helios-dsh
-    # Capability model: every preset reads files, runs read-only queries and
-    # reaches the network; only `helios-development` owns write/edit. The
-    # review cross-check and the delivery diff rely on the read-only stages not
-    # being able to write, and their personas keep shell usage read-only. The
-    # shell a stage gets is the Session's sandbox, so per-stage hardening is
-    # not a replacement for the human gates.
+    # Capability model: every preset reads files, runs queries and reaches the
+    # network; only `helios-development` owns write/edit. Read-only personas
+    # constrain shell usage, but shell commands can still write. The review
+    # cross-check, delivery diff and human gates expose unintended edits; the
+    # Session sandbox, not the per-stage persona, is the security boundary.
     #
     # The main-task mode: selecting this Agent preset routes delivery work to
     # Helios instead of letting the main Agent implement it directly.

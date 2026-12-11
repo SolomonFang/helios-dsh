@@ -52,6 +52,7 @@ describe('buildLocalizedSummary', () => {
     expect(summary).toContain('# summary.title')
     expect(summary).toContain('verification.testing: verification.performed')
     expect(summary).toContain('verification.finalApproval: verification.performed')
+    expect(summary).toContain('summary.acceptance: summary.acceptanceComplete')
     expect(summary).toContain('summary.outcome')
     expect(summary).toContain('card.outcome.passed')
     expect(summary).toContain('card.check.passed')
@@ -66,6 +67,12 @@ describe('buildLocalizedSummary', () => {
 
   it('leaves no Chinese labels behind', () => {
     expect(buildLocalizedSummary(completedRun(), t)).not.toMatch(/\p{Script=Han}/u)
+  })
+
+  it('lists missing acceptance evidence and pending isolated delivery', () => {
+    const run = makeRun({ status: 'completed', currentStage: 'review', deliveryState: 'pending' })
+    const summary = buildLocalizedSummary(run, t)
+    expect(summary).toContain('summary.acceptance: summary.gap.testingcard.listSeparatorsummary.gap.finalApprovalcard.listSeparatorsummary.gap.delivery')
   })
 
   it('marks disabled stages and missing artifacts', () => {

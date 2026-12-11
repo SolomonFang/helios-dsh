@@ -41,7 +41,7 @@ describe('external context rendering', () => {
     expect(text).toContain('正文：')
     expect(text).toContain('评论：')
     expect(text).toContain('- 测试用户A：这个中控还需要改造')
-    expect(text).toContain('附图 2 张（未下载')
+    expect(text).toContain('附图 2 张（宿主代查未下载）')
     expect(text).not.toContain('cdn.example.com')
   })
 

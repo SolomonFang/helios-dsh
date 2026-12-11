@@ -65,3 +65,14 @@ export function verificationResult(run: RunSnapshot) {
     decision.action === 'approved' && nextEnabled(run, decision.target) === '@complete')
   return { testing: testing ? 'performed' : 'skipped', finalApproval: finalApproval ? 'performed' : 'skipped' } as const
 }
+
+export type AcceptanceGap = 'testing' | 'finalApproval' | 'delivery'
+
+export function acceptanceGaps(run: RunSnapshot): AcceptanceGap[] {
+  const actual = verificationResult(run)
+  return [
+    ...(actual.testing === 'skipped' ? ['testing' as const] : []),
+    ...(actual.finalApproval === 'skipped' ? ['finalApproval' as const] : []),
+    ...(run.deliveryState === 'pending' ? ['delivery' as const] : []),
+  ]
+}

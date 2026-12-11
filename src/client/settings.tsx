@@ -4,7 +4,7 @@ import type { DeliveryMode } from '../domain.js'
 import { modeLabel, type HeliosTranslate } from './copy.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, type SettingsDraftBaseline } from './settings-logic.js'
+import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settingsGuideState, type SettingsDraftBaseline } from './settings-logic.js'
 
 export interface HeliosSettingsValue {
   autoDispatch: boolean
@@ -37,7 +37,7 @@ const promptField = (id: PromptAgent) => id === 'conflict-fix' ? 'conflictFixPro
 
 const deliveryModes = ['fast', 'standard', 'strict'] as const
 
-const settingsTabs = ['workflow', 'repositories', 'agents'] as const
+const settingsTabs = ['guide', 'workflow', 'repositories', 'agents'] as const
 type SettingsTab = typeof settingsTabs[number]
 
 const panelStyle: CSSProperties = {
@@ -102,7 +102,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
   const [savingRepositoryRoots, setSavingRepositoryRoots] = useState(false)
   const [savingFields, setSavingFields] = useState<Set<string>>(() => new Set())
   const [notice, setNotice] = useState<Notice>({ text: '', error: false, tab: 'hero' })
-  const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : initialDraft?.repositoryRootsDirty ? 'repositories' : 'workflow')
+  const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : initialDraft?.repositoryRootsDirty ? 'repositories' : 'guide')
   const tabIdPrefix = useId()
   const modeGroupName = `${tabIdPrefix}-delivery-mode`
 
@@ -165,6 +165,13 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
   const value = snapshot.value
   const invalidRoots = invalidRepositoryRoots(repositoryRoots)
+  const guide = settingsGuideState(value)
+  const guideRows = [
+    { id: 'quality', icon: 'check', title: t('settings.guide.quality.title'), description: t(`settings.guide.quality.${guide.quality}`), state: guide.quality, target: 'workflow' },
+    { id: 'repositories', icon: 'file', title: t('settings.guide.repositories.title'), description: t('settings.guide.repositories.description'), state: 'ready', target: 'repositories' },
+    { id: 'integrations', icon: 'sparkles', title: t('settings.guide.integrations.title'), description: t('settings.guide.integrations.description'), state: 'manual', target: undefined },
+    { id: 'safety', icon: 'alert', title: t('settings.guide.safety.title'), description: t(`settings.guide.safety.${guide.isolation}`), state: guide.isolation, target: 'workflow' },
+  ] as const
 
   const showNotice = (text: string, error: boolean, targetTab: SettingsTab | 'hero' = tab) => {
     setNotice({ text, error, tab: targetTab })
@@ -345,6 +352,7 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
           tabs[nextIndex]?.focus()
         }}
       >
+        <button className="helios-tab" id={`${tabIdPrefix}-guide-tab`} type="button" role="tab" aria-selected={tab === 'guide'} aria-controls={`${tabIdPrefix}-guide-panel`} tabIndex={tab === 'guide' ? 0 : -1} onClick={() => changeTab('guide')}><span className="helios-button-content"><Icon name="play" size={14} />{t('settings.tabs.guide')}</span></button>
         <button className="helios-tab" id={`${tabIdPrefix}-workflow-tab`} type="button" role="tab" aria-selected={tab === 'workflow'} aria-controls={`${tabIdPrefix}-workflow-panel`} tabIndex={tab === 'workflow' ? 0 : -1} onClick={() => changeTab('workflow')}><span className="helios-button-content"><Icon name="workflow" size={14} />{t('settings.tabs.workflow')}</span></button>
         <button className="helios-tab" id={`${tabIdPrefix}-repositories-tab`} type="button" role="tab" aria-selected={tab === 'repositories'} aria-controls={`${tabIdPrefix}-repositories-panel`} tabIndex={tab === 'repositories' ? 0 : -1} onClick={() => changeTab('repositories')}><span className="helios-button-content"><Icon name="file" size={14} />{t('settings.tabs.repositories')}{repositoryRootsDirty ? t('settings.tabs.unsavedSuffix') : ''}</span></button>
         <button className="helios-tab" id={`${tabIdPrefix}-agents-tab`} type="button" role="tab" aria-selected={tab === 'agents'} aria-controls={`${tabIdPrefix}-agents-panel`} tabIndex={tab === 'agents' ? 0 : -1} onClick={() => changeTab('agents')}><span className="helios-button-content"><Icon name="sparkles" size={14} />{t('settings.tabs.agents')}{promptsDirty ? t('settings.tabs.unsavedSuffix') : ''}</span></button>
@@ -363,7 +371,31 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
         </div>
       ) : null}
 
-      {tab === 'workflow' ? (
+      {tab === 'guide' ? (
+        <section className="helios-tab-panel" id={`${tabIdPrefix}-guide-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-guide-tab`} style={{ display: 'grid', gap: 12 }}>
+          <div style={{ padding: '0 2px' }}>
+            <h3 style={{ margin: '0 0 5px', fontSize: 15, fontWeight: 650 }}>{t('settings.guide.title')}</h3>
+            <p style={{ margin: 0, fontSize: 12, color: theme.tertiary, lineHeight: 1.65 }}>{t('settings.guide.description')}</p>
+          </div>
+          {guideRows.map(row => {
+            const attention = row.state !== 'ready'
+            return (
+              <section key={row.id} style={{ ...panelStyle, display: 'grid', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                  <span style={{ color: attention ? theme.warning : theme.success, flexShrink: 0, marginTop: 2 }}><Icon name={row.icon} size={17} /></span>
+                  <div style={{ flex: 1, minWidth: 220 }}>
+                    <strong style={{ fontSize: 14 }}>{row.title}</strong>
+                    <p style={{ margin: '5px 0 0', color: theme.secondary, fontSize: 12, lineHeight: 1.7 }}>{row.description}</p>
+                  </div>
+                  <span style={{ flexShrink: 0, borderRadius: 999, padding: '3px 8px', color: attention ? theme.warning : theme.success, background: tone(attention ? theme.warning : theme.success, 8), fontSize: 11 }}>{t(`settings.guide.state.${row.state}`)}</span>
+                </div>
+                {row.target ? <div><button type="button" className="helios-link-button" onClick={() => changeTab(row.target)}>{t('settings.guide.action')}<Icon name="arrow" size={13} /></button></div> : null}
+                {row.id === 'safety' ? <div role="note" style={{ padding: 10, borderRadius: theme.radiusSmall, color: theme.warning, background: tone(theme.warning, 6), fontSize: 11, lineHeight: 1.7 }}>{t('settings.guide.safety.shell')}</div> : null}
+              </section>
+            )
+          })}
+        </section>
+      ) : tab === 'workflow' ? (
         <section className="helios-tab-panel" id={`${tabIdPrefix}-workflow-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-workflow-tab`} style={{ display: 'grid', gap: 12 }}>
           <div style={{ padding: '0 2px' }}>
             <h3 style={{ margin: '0 0 5px', fontSize: 15, fontWeight: 650 }}>{t('settings.workflow.title')}</h3>

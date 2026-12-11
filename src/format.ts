@@ -2,7 +2,7 @@ import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot,
 
 import { contractSummary } from './contract.js'
 import { pick, type HeliosLanguage } from './language.js'
-import { verificationPlan, verificationResult } from './verification.js'
+import { acceptanceGaps, verificationPlan, verificationResult } from './verification.js'
 
 export function formatAcceptanceCriterion(criterion: AcceptanceCriterion, language: HeliosLanguage = 'zh'): string {
   const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
@@ -116,6 +116,10 @@ export function publicRun(run: RunSnapshot) {
 export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage = 'zh'): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const actual = verificationResult(run)
+  const gaps = acceptanceGaps(run).map(gap => L(
+    { testing: '未执行测试', finalApproval: '未最终人工验收', delivery: '隔离变更待应用' }[gap],
+    { testing: 'testing was not recorded', finalApproval: 'final human acceptance was not recorded', delivery: 'isolated changes await apply' }[gap],
+  ))
   const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
   const minutes = Math.floor(durationSeconds / 60)
   const duration = minutes
@@ -126,7 +130,7 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     .filter(execution => execution.revision)
     .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]?.revision
   const lines = [
-    L('# Helios 最终交付摘要', '# Helios final delivery summary'),
+    L('# Helios 运行结果摘要', '# Helios run result summary'),
     '',
     L(`- 任务：${run.task}`, `- Task: ${run.task}`),
     L(`- 工作流：${run.workflowId}`, `- Workflow: ${run.workflowId}`),
@@ -195,6 +199,7 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     L(`- 完成时间：${run.updatedAt}`, `- Completed at: ${run.updatedAt}`),
     L(`- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`, `- Testing stage: ${actual.testing === 'performed' ? 'executed' : 'skipped'}`),
     L(`- 最终人工验收：${actual.finalApproval === 'performed' ? '已执行' : '已跳过'}`, `- Final human acceptance: ${actual.finalApproval === 'performed' ? 'executed' : 'skipped'}`),
+    L(`- 验收缺口：${gaps.length ? gaps.join('、') : '无，测试和最终人工验收均已记录'}`, `- Acceptance gaps: ${gaps.length ? gaps.join(', ') : 'none; testing and final human acceptance are recorded'}`),
     L(`- 总耗时：${duration}`, `- Duration: ${duration}`),
     L(`- 最后记录代码版本：${revision ?? '无记录'}`, `- Last recorded code revision: ${revision ?? 'none'}`),
     L(`- 人工决策：${run.approvalHistory?.length ?? 0} 次`, `- Human decisions: ${run.approvalHistory?.length ?? 0}`),
@@ -290,7 +295,7 @@ export function renderRun(run: RunSnapshot): string {
       ? 'Next: /helios rebase to rebase legacy changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.'
       : 'Next: /helios merge to fast-forward the approved delivery, or /helios discard to remove it. If the source baseline advanced, start a new run and re-approve it.')
   }
-  else if (run.status === 'completed') lines.push('Next: /helios summary to view the delivery summary.')
+  else if (run.status === 'completed') lines.push('Next: /helios summary to view the run result summary.')
   return lines.join('\n')
 }
 

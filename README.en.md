@@ -6,6 +6,8 @@
 
 Helios-style multi-agent software delivery for DeepSeek Harness (DSH). Pick the **Helios delivery chain** mode for a task; the main agent only dispatches and reports, while stage transitions, gates, retries and delivery are controlled by the plugin. Progress, approvals, interface contracts and the final change set live in the conversation card.
 
+The current scope is **one operator driving multiple specialist agents**, not real-time multi-user collaboration: lane owners are planning metadata while one host schedules repository execution. “Workflow finished” does not mean “accepted delivery”; the result summary separately lists missing testing, missing final human acceptance and isolated changes awaiting apply.
+
 ## Install
 
 ```bash
@@ -25,9 +27,10 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 
 ## Quick start
 
-1. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
-2. Describe the delivery; include a requirement title such as `er-1002【260100】【APP】…` when available.
-3. Use the card to inspect artifacts, approve the design, resolve failures and apply the result.
+1. Open **Settings → Helios delivery chain → Quick start** and review quality gates, repository discovery, external integrations and isolation. Standard mode skips testing and final human acceptance by default; enable the testing node when you need the full quality loop.
+2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
+3. Describe the delivery; include a requirement title such as `er-1002【260100】【APP】…` when available.
+4. Use the card to inspect artifacts, approve the design, resolve failures and apply the result; review acceptance gaps in the run result summary.
 
 ## What it does
 
@@ -122,7 +125,7 @@ All six presets mount local skill discovery: drop a skill into one of the roots 
 
 A skill is a `<name>/SKILL.md` bundle or a flat `<name>.md` file with `name` and `description` frontmatter. DSH does not scan `.claude/skills`; link or copy into `.agents/skills` if your repository syncs there.
 
-A skill only supplies instructions, not execution: a script-backed skill such as an RDC query needs a shell. Every preset has `tool-bash` and network, but only `helios-development` has `write` / `edit` tooling, and each persona keeps commands read-only; delivery edits happen in development alone. Facts that every run needs, such as a defect detail, still belong in `context.command`: fetched once, injected everywhere, auditable, and independent of model diligence.
+A skill only supplies instructions, not execution: a script-backed skill such as an RDC query needs a shell. Every preset has `tool-bash` and network, but only `helios-development` has `write` / `edit` tooling, and each non-development persona keeps commands read-only; only development is intended to edit delivery files, but that is not a hard Shell restriction. Facts that every run needs, such as a defect detail, still belong in `context.command`: fetched once, injected everywhere, auditable, and independent of model diligence.
 
 See the [technical design](docs/technical-design.md) for schemas and gate rules.
 
@@ -136,11 +139,11 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 | `/helios pause` / `resume` / `retry` / `cancel` | Control the run |
 | `/helios apply` / `rebase` / `discard` | Handle isolated delivery (`rebase` is legacy-only) |
 | `/helios inspect <runId> [--json]` | Read a persisted run |
-| `/helios artifact [stage]` / `summary` | Print an artifact or the delivery summary |
+| `/helios artifact [stage]` / `summary` | Print an artifact or the run result summary |
 
 ## Security
 
-Worktrees isolate the working tree, **not** the machine. Child agents still receive the original repository path. Use the Host filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` filters common environment, credential and key files.
+Worktrees isolate the working tree, **not** the machine. Child agents still receive the original repository path. Requirements, design and review have no `write` / `edit` tools, but they do have Shell and network access; their read-only persona is not an OS boundary because Shell can still modify files. Use the Host filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` filters common environment, credential and key files.
 
 ## Development
 

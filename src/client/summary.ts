@@ -1,6 +1,6 @@
-/** Locale-aware delivery summary for the run card; the host command keeps its plain-text form. */
+/** Locale-aware run result summary; the host command keeps its plain-text form. */
 import type { AcceptanceCriterion, RunSnapshot } from '../domain.js'
-import { verificationResult } from '../verification.js'
+import { acceptanceGaps, verificationResult } from '../verification.js'
 import type { HeliosKey } from './locales/index.js'
 import { formatDateTime, formatDuration, stageLabel, type HeliosTranslate } from './copy.js'
 
@@ -62,6 +62,7 @@ function evidenceText(t: HeliosTranslate, criterion: AcceptanceCriterion): strin
 /** Markdown summary whose labels follow the active locale; run data is never translated. */
 export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): string {
   const actual = verificationResult(run)
+  const gaps = acceptanceGaps(run)
   const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
   const revision = Object.values(run.stages)
     .flatMap(stage => stage.history)
@@ -81,6 +82,7 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
     `- ${t('summary.completedAt')}: ${formatDateTime(t, run.updatedAt)}`,
     `- ${t('verification.testing')}: ${t(`verification.${actual.testing}`)}`,
     `- ${t('verification.finalApproval')}: ${t(`verification.${actual.finalApproval}`)}`,
+    `- ${t('summary.acceptance')}: ${gaps.length ? gaps.map(gap => t(`summary.gap.${gap}` as HeliosKey)).join(t('card.listSeparator')) : t('summary.acceptanceComplete')}`,
     `- ${t('summary.duration')}: ${formatDuration(t, durationSeconds)}`,
     `- ${t('summary.revision')}: ${revision ?? t('summary.noRecord')}`,
     `- ${t('summary.approvals')}: ${run.approvalHistory.length}`,

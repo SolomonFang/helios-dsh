@@ -10,7 +10,7 @@ import type { CardKey } from './locales/card.js'
 import { Icon } from './icons.js'
 import { DeliveryIntegration } from './integration.js'
 import { RUN_RECORD } from '../records.js'
-import { verificationPlan } from '../verification.js'
+import { acceptanceGaps, verificationPlan } from '../verification.js'
 import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
@@ -391,6 +391,7 @@ const ApprovalHistory = memo(function ApprovalHistory({ run, t }: { run: RunSnap
 const DeliverySummary = memo(function DeliverySummary({ run, t }: { run: RunSnapshot; t: HeliosTranslate }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const summary = useMemo(() => run.status === 'completed' ? buildLocalizedSummary(run, t) : '', [run, t])
+  const gaps = acceptanceGaps(run)
   useEffect(() => setCopyState('idle'), [run.id])
   useEffect(() => {
     if (copyState !== 'copied') return
@@ -416,6 +417,13 @@ const DeliverySummary = memo(function DeliverySummary({ run, t }: { run: RunSnap
         <button type="button" style={{ ...buttonStyle('secondary'), minHeight: 32, padding: '5px 10px', fontSize: 12 }} onClick={() => void copy()}>
           <Icon name={copyState === 'copied' ? 'check' : 'file'} size={14} />{copyState === 'copied' ? t('card.summary.copied') : t('card.summary.copy')}
         </button>
+      </div>
+      <div className="helios-notice" role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 8, borderColor: tone(gaps.length ? theme.warning : theme.success, 20), background: tone(gaps.length ? theme.warning : theme.success, 7), color: gaps.length ? theme.warning : theme.success }}>
+        <Icon name={gaps.length ? 'alert' : 'check'} size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+        <div>
+          <strong>{t(gaps.length ? 'card.summary.acceptancePending' : 'card.summary.acceptanceComplete')}</strong>
+          {gaps.length ? <div style={{ marginTop: 3 }}>{gaps.map(gap => t(`summary.gap.${gap}` as CardKey)).join(t('card.listSeparator'))}</div> : null}
+        </div>
       </div>
       <div className="helios-delivery-meta">
         <span>{t('card.summary.stageRuns', { count: Object.values(run.stages).reduce((total, stage) => total + stage.visits, 0) })}</span>

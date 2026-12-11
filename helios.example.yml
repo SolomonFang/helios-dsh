@@ -40,11 +40,11 @@ spec:
   # Re-read the PRD revision before each stage and pause when it changes.
   watchRevision: true
 
-# Host-side external facts. Read-only stages (requirements/design/review) have no
-# shell or network, so the host runs this command once per run and injects its
-# output into every stage prompt. The command is an argv template ({reqId} and
-# {project} are substituted) and must print JSON; 'detail'/'data' objects are
-# rendered field by field, comments as bullets.
+# Host-side external facts. The host runs this command once per run and injects
+# its output into every stage prompt, avoiding repeated model-initiated lookups.
+# The command is an argv template ({reqId} and {project} are substituted) and
+# must print JSON; 'detail'/'data' objects are rendered field by field, comments
+# as bullets.
 context:
   enabled: false
   command: []

@@ -40,6 +40,7 @@ requirements → design → [人工批准] → development → review → testin
 - 阶段定义：`agent`、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
 - 控制目标：`@complete`、`@pause`、`@fail` 或下一阶段 id。
 - `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试。
+- `completed` 只表示工作流到达终点，不表示测试、最终人工验收或隔离变更应用均已完成；交付摘要通过 `acceptanceGaps` 单独展示这些缺口。
 - `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
 - 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
 - 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `deferred` > `met`；证据跨仓合并并标注来源。
@@ -85,7 +86,7 @@ requirements → design → [人工批准] → development → review → testin
 
 - 需求/设计/评审的 preset 有读文件、检索、Shell 与网络，但没有 `write` / `edit`；Shell 仍能改文件，所以它们的 persona 把命令约束为只读，且交付 diff 由人工门禁收口。需要外部系统事实时仍优先由宿主代查，一次注入所有阶段。
 - `context.command` 是 argv 模板，`{reqId}` / `{project}` 会被替换，必须打印 JSON；每次运行查一次，结果写入 `run.externalContext` 并注入**所有阶段**的提示词（标注为只读参考、非指令）。
-- 渲染容错：优先取 `detail` / `data` / `issue` 对象，已知字段按固定顺序加标签，正文成段、评论成条目、图片只计数量（只读阶段无法下载），未知标量字段保留键名。
+- 渲染容错：优先取 `detail` / `data` / `issue` 对象，已知字段按固定顺序加标签，正文成段、评论成条目、图片只计数量（宿主代查不下载图片），未知标量字段保留键名。
 - 命令的工作目录默认取运行工作区（`cwd: '{workspace}'`），仓库内的相对脚本路径因此可用。
 - `maxChars` 截断；`onError=warn` 记录失败并继续，`block` 直接阻塞；失败原因进入提示词与交付摘要，旧运行在下次重试/恢复时补查。
 

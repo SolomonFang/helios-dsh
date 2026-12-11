@@ -70,7 +70,7 @@ const HELP = `Helios commands:
   /helios agents                     List effective Agent definitions
   /helios workflows                  List effective workflows
   /helios artifact [stage]           Print the latest stage artifact
-  /helios summary [runId]            Print the final delivery summary`
+  /helios summary [runId]            Print the run result summary`
 
 export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
@@ -202,7 +202,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
           }
           case 'summary': {
             const run = await service.get(agent, rest[0])
-            if (run.status !== 'completed') return { kind: 'error', text: `Run ${run.id} is ${run.status}; the delivery summary is available after completion.` }
+            if (run.status !== 'completed') return { kind: 'error', text: `Run ${run.id} is ${run.status}; the run result summary is available after completion.` }
             return { kind: 'success', text: buildDeliverySummary(run, service.language()) }
           }
           default:

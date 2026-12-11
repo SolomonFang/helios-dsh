@@ -45,8 +45,8 @@ function commentLine(comment: unknown, separator: string): string | undefined {
  * Render an external lookup payload as reference text for a stage prompt.
  *
  * The shape is deliberately tolerant: the RDC script's `detail` object maps to
- * labelled lines, comments to bullets, image URLs to a count (read-only stages
- * cannot fetch them), and anything unknown keeps its key so no fact is silently
+ * labelled lines, comments to bullets, image URLs to a count (the host lookup
+ * does not download them), and anything unknown keeps its key so no fact is silently
  * dropped. The result is capped at `limit` characters.
  */
 export function renderExternalContext(payload: unknown, language: HeliosLanguage, limit: number): string {
@@ -83,7 +83,7 @@ export function renderExternalContext(payload: unknown, language: HeliosLanguage
 
   const images = [record.imageUrls, record.images].find(Array.isArray)
   if (Array.isArray(images) && images.length) {
-    lines.push('', L(`附图 ${images.length} 张（未下载，只读阶段无法访问）`, `${images.length} image(s), not downloaded.`))
+    lines.push('', L(`附图 ${images.length} 张（宿主代查未下载）`, `${images.length} image(s), not downloaded by the host lookup.`))
   }
   consumed.add('imageUrls')
   consumed.add('images')
