@@ -38,7 +38,8 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Requirement identity**: parses requirement/iteration/platform from the title, resolves the baseline branch and checks ancestry.
 - **Requirement card check**: an optional external command verifies the card against the task.
 - **Requirement package**: reads the PRD, interface document and embedded metadata; reports empty sections and contradictions.
-- **External facts**: read-only stages have no shell or network, so the host runs `context.command` (an argv template printing JSON) and injects the result into every stage prompt.
+- **External facts**: the host runs `context.command` (an argv template printing JSON) and injects the result into every stage prompt, so a stage never has to fetch it itself.
+- **Skills**: all six presets mount the local skill provider, so skills on disk enter the session catalog and load through the `skill` tool; installing one is a directory drop, not a plugin change.
 - **Decision-table contracts**: enumerates missing combinations and proposes the nearest defined behaviour as the default assumption.
 - **Impact map**: design declares twelve ends as change / no-change / n/a with rationale; lanes are derived and the interface contract is frozen on approval.
 - **Interface write-back**: renders the contract into the linked document (preview, append or in-place update).
@@ -109,6 +110,19 @@ checks:
 | `lanes` | Lane owners (end first, repository path second) |
 | `checks` | Impact-map cross-check and per-end file patterns |
 | `agents` / `workflows` | Custom prompts, models and workflows |
+
+### Skills
+
+All six presets mount local skill discovery: drop a skill into one of the roots below and the chain sees it without a rebuild or restart — the provider watches the directories.
+
+| Scope | Directory |
+|---|---|
+| Project | `<repo>/.dsh/skills`, `<repo>/.agents/skills` |
+| User | `~/.dsh/skills`, `~/.agents/skills` |
+
+A skill is a `<name>/SKILL.md` bundle or a flat `<name>.md` file with `name` and `description` frontmatter. DSH does not scan `.claude/skills`; link or copy into `.agents/skills` if your repository syncs there.
+
+A skill only supplies instructions, not execution: a script-backed skill such as an RDC query needs a shell. Every preset has `tool-bash` and network, but only `helios-development` has `write` / `edit` tooling, and each persona keeps commands read-only; delivery edits happen in development alone. Facts that every run needs, such as a defect detail, still belong in `context.command`: fetched once, injected everywhere, auditable, and independent of model diligence.
 
 See the [technical design](docs/technical-design.md) for schemas and gate rules.
 

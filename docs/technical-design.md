@@ -26,7 +26,7 @@
 | 存储 | src/run-store.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）+ 会话卡片回放 |
 | 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览 |
 
-子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：需求/设计/评审只读，开发可写文件并执行 Shell，测试可执行 Shell 且只读文件。
+子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
 
 ## 3. 运行状态机
 
@@ -81,7 +81,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 外部事实（context）
 
-- 只读阶段（需求/设计/评审）的 preset 只有读文件与检索，没有命令执行或网络，因此需要外部系统事实时由宿主代查。
+- 需求/设计/评审的 preset 有读文件、检索、Shell 与网络，但没有 `write` / `edit`；Shell 仍能改文件，所以它们的 persona 把命令约束为只读，且交付 diff 由人工门禁收口。需要外部系统事实时仍优先由宿主代查，一次注入所有阶段。
 - `context.command` 是 argv 模板，`{reqId}` / `{project}` 会被替换，必须打印 JSON；每次运行查一次，结果写入 `run.externalContext` 并注入**所有阶段**的提示词（标注为只读参考、非指令）。
 - 渲染容错：优先取 `detail` / `data` / `issue` 对象，已知字段按固定顺序加标签，正文成段、评论成条目、图片只计数量（只读阶段无法下载），未知标量字段保留键名。
 - 命令的工作目录默认取运行工作区（`cwd: '{workspace}'`），仓库内的相对脚本路径因此可用。

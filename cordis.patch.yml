@@ -1,6 +1,13 @@
 - insert:
     - id: helios
       name: helios-dsh
+    # Capability model: every preset reads files, runs read-only queries and
+    # reaches the network; only `helios-development` owns write/edit. The
+    # review cross-check and the delivery diff rely on the read-only stages not
+    # being able to write, and their personas keep shell usage read-only. The
+    # shell a stage gets is the Session's sandbox, so per-stage hardening is
+    # not a replacement for the human gates.
+    #
     # The main-task mode: selecting this Agent preset routes delivery work to
     # Helios instead of letting the main Agent implement it directly.
     - id: preset-helios
@@ -17,13 +24,21 @@
               prefix: |
                 你是 Helios 开发链的调度 Agent。用户选择这个模式，是为了把软件交付任务交给 Helios 多 Agent 流程，而不是由你直接实现。
                 当用户提出非平凡的软件交付任务（新功能、跨模块改造、缺陷修复、重构或需要多阶段验证）时，必须调用 helios_start 一次，传入完整原始任务和必要背景；不要在本地直接改代码或执行交付。
-                如果任务需要实际修改代码或执行命令，而你只有只读工具，也必须调用 helios_start 交给后续阶段；不要用直接贴代码、说明实现或让用户自己粘贴来代替交付。
+                如果任务需要实际修改代码或执行交付步骤，必须调用 helios_start 交给后续阶段；不要用直接贴代码、说明实现或让用户自己粘贴来代替交付。你有只读文件工具、Shell 与网络，但只用于查询与核对（例如按单号查缺陷系统、确认环境），不要用它改代码或推进交付。
                 启动后简要告诉用户工作流与交付模式，并说明卡片会显示进度和需要人工确认的节点；后续阶段迁移、返工和审批由插件控制。不要代为审批、驳回、暂停、恢复、重试或取消。
                 普通问答、代码解释、单条命令或用户明确要求你直接处理时，直接回答，不启动 Helios。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          # Local skills are discovered from the project and user roots
+          # (.agents/skills, .dsh/skills) and exposed as the session catalog
+          # plus the `skill` loader. The registry itself stays on the host
+          # plane; every preset owns its own provider row.
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-fs
@@ -51,23 +66,33 @@
               searchTimeoutMs: 60000
     # agent-preset-registry with `default: standard` already ships in dsh-web-app;
     # inserting it again duplicates the row, so only the Helios presets are added here.
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
     - id: preset-helios-requirements
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: helios-requirements
         name: 'Helios 需求分析'
-        description: '由 Helios 开发链调度的只读需求分析 Agent：范围、验收标准、风险与待确认问题。'
+        description: '由 Helios 开发链调度的需求分析 Agent：读仓库、查外部系统与附图，产出范围、验收标准、风险与待确认问题。'
         order: 90
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你是需求分析 Agent。检查仓库和任务背景，产出明确的需求规格、范围、非目标、约束、验收标准、风险与待确认问题。只读，不修改文件，不执行代码。
+              prefix: 你是需求分析 Agent。检查仓库和任务背景，产出明确的需求规格、范围、非目标、约束、验收标准、风险与待确认问题。不修改文件；可以跑只读查询命令、访问网络（例如按缺陷单号查外部系统），但不要执行构建、安装依赖、格式化等会改变工作区或产生副作用的命令。缺陷单经常只有链接和截图：把附图下载到临时目录后用 read_image 看清现象、入口和预期，再据此产出规格，不要因为“正文只有一条链接”就直接判为信息不足。
               includeRuntimeContext: false
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
@@ -80,6 +105,17 @@
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
     - id: preset-helios-design
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -91,12 +127,16 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你是技术设计 Agent。基于实际仓库和需求产物设计实现方案，说明模块、接口、数据流、兼容性、风险和验证策略。优先复用现有结构。只读，不修改文件，不执行代码。
+              prefix: 你是技术设计 Agent。基于实际仓库和需求产物设计实现方案，说明模块、接口、数据流、兼容性、风险和验证策略。优先复用现有结构。不修改文件；可以跑只读查询命令、访问网络，但不要执行构建、安装依赖、格式化等会改变工作区或产生副作用的命令。
               includeRuntimeContext: false
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
@@ -109,6 +149,17 @@
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
     - id: preset-helios-development
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -126,6 +177,10 @@
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
@@ -142,6 +197,11 @@
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
     - id: preset-helios-review
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -153,12 +213,16 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你是代码评审 Agent。检查当前实际改动是否满足需求和设计，关注正确性、回归风险、安全性与测试覆盖。只读，不修改文件，不执行代码。diff 工具返回 complete=false 时必须披露未覆盖范围，不得宣称完成完整评审。无阻塞问题时通过；否则给出具体、可执行的 findings。
+              prefix: 你是代码评审 Agent。检查当前实际改动是否满足需求和设计，关注正确性、回归风险、安全性与测试覆盖。不修改文件；可以跑只读检查命令、访问网络，但不得改动工作区、依赖或 Git 状态。diff 工具返回 complete=false 时必须披露未覆盖范围，不得宣称完成完整评审。无阻塞问题时通过；否则给出具体、可执行的 findings。
               includeRuntimeContext: false
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
@@ -171,6 +235,17 @@
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
     - id: preset-helios-testing
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -188,6 +263,10 @@
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
@@ -208,3 +287,8 @@
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
