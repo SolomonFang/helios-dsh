@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import type { AgentDefinition, ChangeList, IntegrationAction, IntegrationResumePoint, IntegrationState, RepositoryTarget, RunSnapshot } from './domain.js'
 import { collectRunChanges } from './changes.js'
+import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import {
   abortAvailability,
   fixAvailability,
@@ -12,6 +13,7 @@ import {
 import {
   abortRepositoryRebase,
   applyPreparedTarget,
+  availableDeliveryBranch,
   captureConflictFingerprints,
   captureGitHead,
   captureSourceStatus,
@@ -150,9 +152,9 @@ function setMessage(state: IntegrationState, message: string | undefined): void 
   state.message = clip(message, MESSAGE_LIMIT)
 }
 
-function branchFor(run: RunSnapshot, target: RepositoryTarget, index: number): string {
+async function branchFor(run: RunSnapshot, target: RepositoryTarget): Promise<string> {
   if (target.deliveryBranch) return target.deliveryBranch
-  return `helios/${run.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}-${index + 1}`
+  return availableDeliveryBranch(target.sourcePath, run.id, deliveryRequirementId(run))
 }
 
 function conflictTarget(run: RunSnapshot): RepositoryTarget | undefined {
@@ -204,7 +206,7 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
       const sourceHead = await captureGitHead(target.sourcePath)
       if (!sourceHead) throw new Error(`Cannot read the HEAD of the source repository: ${target.sourcePath}`)
       const baselineRevision = await captureRevision(target.sourcePath)
-      const branch = branchFor(run, target, index)
+      const branch = await branchFor(run, target)
       addResumePoint(state, {
         action: 'rebase',
         sourcePath: target.sourcePath,
@@ -221,7 +223,7 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
       const result = await rebaseRepositoryTarget(target, {
         targetHead: sourceHead,
         branch,
-        message: `helios: delivery for ${run.id.slice(0, 8)}`,
+        message: deliveryCommitMessage(run, target.sourcePath),
       })
       target.deliveryBranch = result.branch ?? branch
       if (result.deliveryHead) target.deliveryHead = result.deliveryHead

@@ -341,6 +341,34 @@ describe('HeliosService workflow contracts', () => {
     expect(service!.reviewRange(projected)).toEqual({ base: target.baseHead, head: target.deliveryHead })
   })
 
+  it('uses requirement branch and commit conventions through the final merge', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+  delivery:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: development}
+      development:
+        agent: development
+        outcomes: [completed]
+        on: {completed: '@complete'}
+`)
+    initRepository()
+    setup({ requirements: [completed()], development: [completed([criterion('met', ['code'])])] })
+    const run = await service!.start(agent, 'er-123456【260100】【APP】修复支付回调重复入账', 'delivery')
+    const finished = await waitFor(run.id, candidate => candidate.status === 'completed')
+    const target = finished.repositoryTargets[0]!
+    expect(target.deliveryBranch).toBe('helios-er-123456')
+    expect(git(target.path, 'log', '-1', '--pretty=%B')).toBe('feat(er-123456): 修复支付回调重复入账')
+
+    await service!.merge(agent, run.id)
+
+    expect(git(workspace, 'rev-parse', 'HEAD')).toBe(target.deliveryHead)
+    expect(git(workspace, 'log', '-1', '--pretty=%B')).toBe('feat(er-123456): 修复支付回调重复入账')
+  })
+
   it('pauses for human approval when review defers a criterion, then completes', async () => {
     const baseline = [
       criterion('pending'),

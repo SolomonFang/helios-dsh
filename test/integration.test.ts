@@ -91,7 +91,16 @@ describe('rebaseRun', () => {
       commitRepo(repo, 'advance source')
       const sourceHead = git(repo, ['rev-parse', 'HEAD']).trim()
       const snapshots: string[] = []
-      const run = completedRun([target])
+      const run = completedRun([target], {
+        task: 'er-123456【260100】【APP】修复支付回调重复入账',
+        identity: {
+          requirementId: 'er-123456',
+          iterationId: '260100',
+          title: '修复支付回调重复入账',
+          baselineCandidates: [],
+          warnings: [],
+        },
+      })
       await rebaseRun(run, deps({ persist: () => { if (run.integration) snapshots.push(structuredClone(run.integration).status) } }))
 
       expect(run.integration?.status).toBe('succeeded')
@@ -101,7 +110,8 @@ describe('rebaseRun', () => {
       expect(updated.deliveryHead).toBe(git(target.path, ['rev-parse', 'HEAD']).trim())
       expect(updated.deliveryBase).toBe(sourceHead)
       expect(updated.deliveryBaseRevision).toBeTruthy()
-      expect(updated.deliveryBranch).toMatch(/^helios\//)
+      expect(updated.deliveryBranch).toBe('helios-er-123456')
+      expect(git(target.path, ['log', '-1', '--pretty=%B']).trim()).toBe('feat(er-123456): 修复支付回调重复入账')
       expect(git(target.path, ['show', 'HEAD:app.txt']).trim()).toBe('v2')
       expect(git(target.path, ['rev-parse', `${updated.deliveryHead}^`]).trim()).toBe(sourceHead)
       // The source repository keeps its own content and stays clean.
@@ -136,7 +146,7 @@ describe('rebaseRun', () => {
         sourcePath: repo,
         worktree: target.path,
         base: git(repo, ['rev-parse', 'HEAD']).trim(),
-        branch: expect.stringMatching(/^helios\//),
+        branch: expect.stringMatching(/^helios-/),
       })
       expect(run.integration?.resumePoints?.[0]?.recordedAt).toBeTruthy()
       expect(await rebaseInProgress(target.path)).toBe(true)
@@ -283,7 +293,7 @@ describe('mergeRun', () => {
       expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('brand new\n')
       expect(git(repo, ['rev-list', '--count', 'HEAD']).trim()).toBe(commitCount)
       expect(existsSync(target.path)).toBe(false)
-      expect(git(repo, ['branch', '--list', 'helios/*']).trim()).toBe('')
+      expect(git(repo, ['branch', '--list', 'helios-*']).trim()).toBe('')
       expectPersistable(run)
     } finally {
       await removeRepositoryTargets([target])

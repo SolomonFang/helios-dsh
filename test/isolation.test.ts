@@ -59,10 +59,19 @@ describe('worktree isolation', () => {
   it('creates a dedicated branch worktree without touching the source repository', async () => {
     const target = await createRepositoryTarget(repo, 'run-1', 0, true)
     expect(target.isolated).toBe(true)
+    expect(target.deliveryBranch).toBe('helios-run1')
     expect(target.path).not.toBe(repo)
     expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('v1\n')
     expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v1\n')
     await removeRepositoryTargets([target])
+  })
+
+  it('uses the requirement id and preserves an existing delivery branch', async () => {
+    const first = await createRepositoryTarget(repo, 'run-requirement', 0, true, undefined, 'er-123456')
+    const second = await createRepositoryTarget(repo, 'run-requirement', 1, true, undefined, 'er-123456')
+    expect(first.deliveryBranch).toBe('helios-er-123456')
+    expect(second.deliveryBranch).toBe('helios-er-123456-2')
+    await removeRepositoryTargets([first, second])
   })
 
   it('applies worktree changes back to a clean source repository', async () => {

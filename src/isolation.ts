@@ -4,6 +4,7 @@ import { copyFile, lstat, mkdir, readlink, rm, symlink, unlink, writeFile } from
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
+import { deliveryBranchName } from './delivery.js'
 import { parseNameStatusZ, runGit, runGitResult } from './git.js'
 import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile, isSensitivePath } from './revision.js'
 import { captureUnmergedFiles, conflictLimitError, MAX_CONFLICT_FILES, scanConflictMarkers } from './conflicts.js'
@@ -47,7 +48,16 @@ async function untrackedFiles(cwd: string): Promise<string[]> {
   return stdout.split('\0').filter(safeRelativePath)
 }
 
-export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath)): Promise<RepositoryTarget> {
+export async function availableDeliveryBranch(sourcePath: string, runId: string, requirementId?: string): Promise<string> {
+  const base = deliveryBranchName(runId, requirementId)
+  for (let suffix = 0; ; suffix += 1) {
+    const branch = suffix ? `${base}-${suffix + 1}` : base
+    const existing = await gitResult(sourcePath, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+    if (!existing.ok) return branch
+  }
+}
+
+export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath), requirementId?: string): Promise<RepositoryTarget> {
   const baseline = await baselineCheck
   if (!baseline?.revision) {
     return { sourcePath, path: sourcePath, isolated: false, warning: '无法获得 Git 基线，已回退到原工作区，且不能执行版本一致性检查。' }
@@ -67,7 +77,7 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
   const { stdout: head } = await git(sourcePath, ['rev-parse', 'HEAD'])
   await mkdir(root, { recursive: true })
   const baseHead = head.trim()
-  const deliveryBranch = `helios/${randomUUID()}`
+  const deliveryBranch = await availableDeliveryBranch(sourcePath, runId, requirementId)
   const sourceBranch = (await gitResult(sourcePath, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
   try {
     await git(sourcePath, ['-c', hooksPathConfig(), 'worktree', 'add', '-b', deliveryBranch, path, baseHead])
@@ -84,7 +94,7 @@ async function currentBranch(cwd: string): Promise<string> {
 
 async function assertDeliveryIdentity(target: RepositoryTarget): Promise<string> {
   const { path, sourcePath, deliveryHead, deliveryBranch, deliveryBase } = target
-  if (!target.isolated || !target.checkpointed || !deliveryHead || !deliveryBranch?.startsWith('helios/') || !deliveryBase || deliveryBase !== target.baseHead) {
+  if (!target.isolated || !target.checkpointed || !deliveryHead || !deliveryBranch || !/^helios[-/]/.test(deliveryBranch) || !deliveryBase || deliveryBase !== target.baseHead) {
     throw new Error(`Missing delivery checkpoint metadata: ${path}`)
   }
   const commonDir = async (cwd: string) => (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).stdout.trim()

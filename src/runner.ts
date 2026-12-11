@@ -5,6 +5,7 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, type AggregatedStageOutput } from './aggregate.js'
+import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import { stageArtifactDirectory, writeStageArtifact } from './artifacts.js'
 import { buildStagePrompt } from './prompt.js'
 import { validateEvidence } from './evidence.js'
@@ -706,7 +707,7 @@ export class HeliosService extends TypertRemoteService {
     }
     for (const sourcePath of paths) {
       if (prepared.has(sourcePath)) continue
-      const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true, baselines.get(sourcePath))
+      const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true, baselines.get(sourcePath), deliveryRequirementId(run))
       targets.push(target)
       if (!this.canPrepareTargets(entry, run)) return false
       if (run.isolationRequired && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {
@@ -1447,7 +1448,7 @@ export class HeliosService extends TypertRemoteService {
           const target = targets.find(target => target.sourcePath === item.sourcePath)
           if (!target?.isolated || !target.checkpointed) continue
           entry.controller.signal.throwIfAborted()
-          item.revision = await checkpointDelivery(target, `Helios ${run.id}: ${stageId} attempt ${execution.attempt}`, () => this.store.save(agent, run))
+          item.revision = await checkpointDelivery(target, deliveryCommitMessage(run, target.sourcePath), () => this.store.save(agent, run))
           this.store.save(agent, run)
         }
       }
