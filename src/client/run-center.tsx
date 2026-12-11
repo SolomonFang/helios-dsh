@@ -16,6 +16,9 @@ export interface RunCenterQuery {
   workspace?: string
   repository?: string
   mode?: DeliveryMode
+  requirementId?: string
+  iterationId?: string
+  search?: string
   attention?: boolean
 }
 
@@ -141,6 +144,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [attention, setAttention] = useState(false)
   const [workspace, setWorkspace] = useState('')
   const [repository, setRepository] = useState('')
+  const [requirementId, setRequirementId] = useState('')
+  const [iterationId, setIterationId] = useState('')
+  const [search, setSearch] = useState('')
   const [mode, setMode] = useState<DeliveryMode | ''>('')
   const [status, setStatus] = useState<RunStatus | ''>('')
   const [notificationState, setNotificationState] = useState<NotificationPermission>(() => typeof Notification === 'undefined' ? 'denied' : Notification.permission)
@@ -185,6 +191,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setAttention(false)
     setWorkspace('')
     setRepository('')
+    setRequirementId('')
+    setIterationId('')
+    setSearch('')
     setMode('')
     setStatus('')
   }, [sessionId, store])
@@ -192,7 +201,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   useEffect(() => {
     setLoading(true)
     setError('')
-  }, [attention, mode, repository, sessionId, status, workspace])
+  }, [attention, iterationId, mode, repository, requirementId, search, sessionId, status, workspace])
 
   const loadCatalog = useCallback(async (current: number) => {
     const payload = await driver.query(sessionId, {}, false)
@@ -209,9 +218,12 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (repository) query.repository = repository
     if (mode) query.mode = mode
     if (status) query.status = status
+    if (requirementId.trim()) query.requirementId = requirementId.trim()
+    if (iterationId.trim()) query.iterationId = iterationId.trim()
+    if (search.trim()) query.search = search.trim()
     const openId = detailId
     const openSeq = inspectSeq.current
-    const hasFilters = Boolean(attention || workspace || repository || mode || status)
+    const hasFilters = Boolean(attention || workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || search.trim())
     const [catalogResult, listResult, detailResult] = await Promise.allSettled([
       loadCatalog(current),
       hasFilters ? driver.query(sessionId, query, false) : Promise.resolve(undefined),
@@ -253,7 +265,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       }
     }
     return listResult.status === 'fulfilled' && Boolean(catalogRuns)
-  }, [attention, detailId, driver, loadCatalog, mode, notificationState, openDetail, repository, sessionId, status, t, workspace])
+  }, [attention, detailId, driver, iterationId, loadCatalog, mode, notificationState, openDetail, repository, requirementId, search, sessionId, status, t, workspace])
 
   useEffect(() => {
     let disposed = false
@@ -455,10 +467,13 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setAttention(false)
     setWorkspace('')
     setRepository('')
+    setRequirementId('')
+    setIterationId('')
+    setSearch('')
     setMode('')
     setStatus('')
   }
-  const hasFilters = attention || Boolean(workspace || repository || mode || status)
+  const hasFilters = attention || Boolean(workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || search.trim())
   const runsByColumn = useMemo(() => {
     const groups = Object.fromEntries(runCenterColumnIds.map(column => [column, [] as CenterItem[]])) as Record<RunCenterColumnId, CenterItem[]>
     for (const run of runs) groups[runCenterColumn(run)].push(run)
@@ -496,6 +511,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       </div>
 
       <section className="helios-run-center-filters" aria-label={t('center.filters.label')}>
+        <input type="search" aria-label={t('center.filters.search')} placeholder={t('center.filters.searchPlaceholder')} value={search} onChange={event => setSearch(event.currentTarget.value)} />
+        <input type="text" aria-label={t('center.filters.requirementId')} placeholder={t('center.filters.requirementPlaceholder')} value={requirementId} onChange={event => setRequirementId(event.currentTarget.value)} />
+        <input type="text" aria-label={t('center.filters.iterationId')} placeholder={t('center.filters.iterationPlaceholder')} value={iterationId} onChange={event => setIterationId(event.currentTarget.value)} />
         <button type="button" data-active={attention} aria-pressed={attention} title={t('center.filters.attentionScope')} onClick={() => setAttention(value => !value)}><Icon name="alert" size={14} />{t('center.filters.attention')}{attentionCount ? ` ${attentionCount}` : ''}</button>
         <select aria-label={t('center.filters.status')} value={status} onChange={event => setStatus(event.target.value as RunStatus | '')}>
           <option value="">{t('center.filters.statusAll')}</option>
@@ -584,7 +602,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                       <button type="button" className="helios-run-center-card-title" aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>
                         <strong>{run.task}</strong>
                       </button>
-                      <div className="helios-run-center-card-context"><span>{stageLabel(t, run.currentStage)}</span><span>{modeLabel(t, run.mode)}</span></div>
+                      <div className="helios-run-center-card-context">
+                        {run.requirementId ? <span>{run.requirementId}</span> : null}
+                        {run.iterationId ? <span>{t('center.item.iteration', { id: run.iterationId })}</span> : null}
+                        <span>{stageLabel(t, run.currentStage)}</span><span>{modeLabel(t, run.mode)}</span>
+                      </div>
                       {run.summary ? <p className="helios-run-center-card-summary">{run.summary}</p> : null}
                       {showError ? <p className="helios-run-center-card-error">{run.error}</p> : null}
                       <div className="helios-run-center-card-workspace" title={run.workspace || undefined}><Icon name="file" size={13} /><span>{run.workspace || t('center.item.unknownWorkspace')}</span></div>

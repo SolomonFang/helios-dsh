@@ -12,6 +12,9 @@ const query = () => z.object({
   workspace: z.string().optional(),
   repository: z.string().optional(),
   mode: z.enum(['fast', 'standard', 'strict']).optional(),
+  requirementId: z.string().optional(),
+  iterationId: z.string().optional(),
+  search: z.string().optional(),
   attention: z.boolean().optional(),
 }).optional()
 const runId = () => z.string()
@@ -25,6 +28,9 @@ const runCenterItem = () => z.object({
   mode: z.enum(['fast', 'standard', 'strict']),
   workspace: z.string(),
   repositories: z.array(z.string()),
+  requirementId: z.string().optional(),
+  iterationId: z.string().optional(),
+  platform: z.string().optional(),
   deliveryState: z.enum(deliveryStates).optional(),
   attentionKind: z.enum(attentionKinds).optional(),
   summary: z.string().optional(),

@@ -78,11 +78,16 @@ export const runCenterListStyles = `
 }
 .helios-run-center-filters {
   display: grid;
-  grid-template-columns: auto repeat(4, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
 }
+.helios-run-center-filters input[type='search'] {
+  grid-column: span 2;
+  min-width: 0;
+}
 .helios-run-center-filters button,
-.helios-run-center-filters select {
+.helios-run-center-filters select,
+.helios-run-center-filters input {
   min-height: 36px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);

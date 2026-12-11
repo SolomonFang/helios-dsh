@@ -14,6 +14,9 @@ export interface RunQuery {
   workspace?: string
   repository?: string
   mode?: DeliveryMode
+  requirementId?: string
+  iterationId?: string
+  search?: string
   attention?: boolean
 }
 
@@ -22,6 +25,8 @@ const attentionCondition = `(status IN ('waiting_approval', 'paused', 'failed') 
 // only for rows whose snapshot is valid JSON. Invalid rows are skipped by
 // parseRow with a warning.
 const notDeletedCondition = `(json_valid(runs.snapshot) AND (CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.deletedAt') END) IS NULL)`
+const requirementIdExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.requirementId') END)`
+const iterationIdExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.iterationId') END)`
 const maxLoadedSessions = 64
 const heartbeatIntervalMs = 30_000
 
@@ -187,6 +192,9 @@ interface RunCenterRow {
   summary: string | null
   attention_kind: string | null
   repository_paths: string | null
+  requirement_id: string | null
+  iteration_id: string | null
+  platform: string | null
 }
 
 export class RunStore {
@@ -609,6 +617,21 @@ export class RunStore {
       conditions.push('runs.mode = ?')
       parameters.push(query.mode)
     }
+    const requirementId = query.requirementId?.trim()
+    if (requirementId) {
+      conditions.push(`${requirementIdExpression} = ?`)
+      parameters.push(requirementId)
+    }
+    const iterationId = query.iterationId?.trim()
+    if (iterationId) {
+      conditions.push(`${iterationIdExpression} = ?`)
+      parameters.push(iterationId)
+    }
+    const search = query.search?.trim()
+    if (search) {
+      conditions.push(`(instr(lower(runs.task), lower(?)) > 0 OR instr(lower(COALESCE(runs.summary, '')), lower(?)) > 0 OR instr(lower(COALESCE(${requirementIdExpression}, '')), lower(?)) > 0 OR instr(lower(COALESCE(${iterationIdExpression}, '')), lower(?)) > 0)`)
+      parameters.push(search, search, search, search)
+    }
     if (query.attention) conditions.push(attentionCondition)
     return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', parameters }
   }
@@ -629,7 +652,9 @@ export class RunStore {
     const rows = this.ensureOpen().prepare(`
       SELECT runs.id, runs.session_id, runs.task, runs.status, runs.current_stage, runs.workflow_id, runs.mode,
         runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.error, runs.summary, runs.attention_kind,
-        (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths
+        (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths,
+        ${requirementIdExpression} AS requirement_id, ${iterationIdExpression} AS iteration_id,
+        (CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.platform') END) AS platform
       FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500
     `).all(...parameters) as unknown as RunCenterRow[]
     return rows.map(row => ({
@@ -642,6 +667,9 @@ export class RunStore {
       mode: row.mode as DeliveryMode,
       workspace: row.workspace,
       repositories: row.repository_paths ? row.repository_paths.split('\x1f') : [],
+      requirementId: row.requirement_id ?? undefined,
+      iterationId: row.iteration_id ?? undefined,
+      platform: row.platform ?? undefined,
       deliveryState: (row.delivery_state ?? undefined) as RunCenterItem['deliveryState'],
       attentionKind: (row.attention_kind ?? undefined) as RunCenterItem['attentionKind'],
       summary: row.summary ?? undefined,

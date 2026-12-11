@@ -27,6 +27,7 @@
 | 泳道计划（coverage → lanes，单宿主顺序执行） | 已实现（并行调度与联调门禁未做） | src/lanes.ts |
 | 评审交叉核对（改动面 vs diff） | 已实现 | src/checks.ts、src/glob.ts |
 | PRD 版本感知（阶段前重读 revision，变化即暂停） | 已实现 | src/spec.ts、src/runner.ts |
+| 运行中心需求号/迭代号筛选与关键字搜索 | 已实现 | src/run-store.ts、src/remote.ts、src/client/run-center.tsx |
 | 联调门禁、跨泳道汇总 | 未实现 | 见第八节设计 |
 
 > 说明：本轮落地 G0 垂直切片（解析 + 基线 + 需求卡 核验）与 Intake v1（需求包读取 + 空栏/矛盾规则），其余能力按第十一节里程碑推进。需求卡校验不在插件内实现外部协议，而是调用配置的命令，协议细节由命令自身维护。

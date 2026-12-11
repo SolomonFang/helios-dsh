@@ -6,7 +6,7 @@ import { Session, SessionId, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RunConflictError, RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
-import { makeRun } from './helpers.js'
+import { makeExecution, makeRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
 
 const tempDirs: string[] = []
@@ -127,6 +127,46 @@ describe('RunStore optimistic concurrency', () => {
     } finally {
       first.close()
       second.close()
+    }
+  })
+})
+
+describe('RunStore run-center filters', () => {
+  it('filters identity fields and searches tasks and summaries without hiding legacy runs', async () => {
+    const path = tempDatabase()
+    const first = makeRun({
+      task: 'Improve invoice display',
+      identity: { requirementId: 'er-1002', iterationId: '260100', platform: 'APP', title: 'Invoice display', baselineCandidates: [], warnings: [] },
+    })
+    first.stages.requirements!.history = [makeExecution(1, {
+      output: { outcome: 'completed', summary: 'Need invoice alignment', artifact: 'artifact', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
+    })]
+    const second = makeRun({
+      id: '00000000-0000-4000-8000-000000000002',
+      task: 'Fix login',
+      identity: { requirementId: 'er-2000', iterationId: '260200', platform: 'H5', title: 'Login', baselineCandidates: [], warnings: [] },
+    })
+    const legacy = makeRun({ id: '00000000-0000-4000-8000-000000000003', task: 'Legacy maintenance' })
+    const agent = { session: Session.create(SessionId(first.sessionId)) } as Agent
+    const store = new RunStore(path)
+    try {
+      await store.ensureLoaded(agent)
+      store.save(agent, first)
+      store.save(agent, second)
+      store.save(agent, legacy)
+      expect(store.listAllItems()).toHaveLength(3)
+      expect(store.listAllItems({ requirementId: ' er-1002 ' }).map(item => item.id)).toEqual([first.id])
+      expect(store.listAllItems({ iterationId: '260100' }).map(item => item.id)).toEqual([first.id])
+      expect(store.listAllItems({ requirementId: 'er-1002', iterationId: '260200' })).toEqual([])
+      expect(store.listAllItems({ search: 'INVOICE' }).map(item => item.id)).toEqual([first.id])
+      expect(store.listAllItems({ search: 'alignment' }).map(item => item.id)).toEqual([first.id])
+      expect(store.listAllItems({ search: 'er-2000' }).map(item => item.id)).toEqual([second.id])
+      expect(store.listAllItems({ search: 'legacy' }).map(item => item.id)).toEqual([legacy.id])
+      const items = store.listAllItems()
+      expect(items.find(item => item.id === first.id)).toMatchObject({ requirementId: 'er-1002', iterationId: '260100', platform: 'APP' })
+      expect(items.find(item => item.id === legacy.id)?.requirementId).toBeUndefined()
+    } finally {
+      store.close()
     }
   })
 })

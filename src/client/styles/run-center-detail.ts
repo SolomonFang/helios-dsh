@@ -48,6 +48,7 @@ export const runCenterDetailStyles = `
   }
   .helios-run-center-filters button,
   .helios-run-center-filters select,
+  .helios-run-center-filters input,
   .helios-run-center-header {
     min-height: 44px;
   }
@@ -159,12 +160,17 @@ export const runCenterDetailStyles = `
   flex-wrap: wrap;
   gap: 8px;
 }
-.helios-run-center-filters select {
+.helios-run-center-filters select,
+.helios-run-center-filters input {
   flex: 1 1 160px;
   max-width: 280px;
   min-width: 140px;
   border-radius: var(--dsw-radius-md);
   background: color-mix(in srgb, var(--dsw-specific-input-major) 86%, transparent);
+}
+.helios-run-center-filters input[type='search'] {
+  flex-basis: 260px;
+  max-width: 360px;
 }
 .helios-run-center-filters button {
   flex-shrink: 0;
@@ -529,7 +535,8 @@ export const runCenterDetailStyles = `
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .helios-run-center-filters select {
+  .helios-run-center-filters select,
+  .helios-run-center-filters input {
     width: 100%;
     max-width: none;
     min-width: 0;

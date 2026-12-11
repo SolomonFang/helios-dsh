@@ -74,6 +74,7 @@ requirements → design → [approval] → development → review → testing �
 - Stage progress, attempts, findings, checks, acceptance criteria and artifacts.
 - Preflight: repository scan, Git baseline, requirement identity, package status and warnings.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
+- The run center filters exactly by requirement or iteration ID and searches tasks, summaries and IDs; legacy runs without requirement identity remain visible.
 
 ## Isolated delivery
 
