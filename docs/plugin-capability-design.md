@@ -403,7 +403,7 @@ PublishRecord { requirementId, iterationId, target, revisionBefore, revisionAfte
 |---|---|
 | src/domain.ts | 新增 RunIdentity / RequirementBundle / SpecContract / DeliveryPlan / Lane / PublishTarget / Evidence 引用 |
 | src/config.ts | 新增 identity（标题正则、迭代分支候选、校验强度）、publish（目标文档、模板、写回策略）、quality（检查器开关） |
-| src/runner.ts | 启动即 G0 解析身份与基线；阶段提示词注入契约；validateEvidence 装配确定性检查；G1/G2/G5 门禁 |
+| src/runner.ts、src/prompt.ts、src/evidence.ts | 启动即 G0 解析身份与基线；阶段提示词注入契约（prompt.ts）；validateEvidence 装配确定性检查（evidence.ts）；G1/G2/G5 门禁 |
 | src/aggregate.ts | 聚合维度从 repository 扩展到 lane，并记录 requirementId / iterationId |
 | src/repository.ts、src/isolation.ts | 仓库租约、合并预演、基线新鲜度、按身份命名 worktree 与分支 |
 | src/tools.ts | 新增只读 helios_identity、helios_spec、helios_matrix；写回走 helios_publish（默认 dry-run） |
