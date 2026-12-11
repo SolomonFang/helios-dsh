@@ -116,6 +116,48 @@ function verify(doc: Awaited<ReturnType<typeof fetchDoc>>, endpoints: InterfaceE
   return problems
 }
 
+async function restoreFailedWrite(
+  input: PublishInput,
+  markdown: string,
+  previous: string,
+  afterWrite: Awaited<ReturnType<typeof fetchDoc>>,
+): Promise<{ record: NonNullable<PublishRecord['rollback']>; revisionAfter: string; message: string }> {
+  const L = (zh: string, en: string) => pick(input.language, zh, en)
+  const current = afterWrite.status === 'ok' ? extractSection(afterWrite.content) || markdown : markdown
+  const args = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'str_replace', '--doc-format', 'markdown', '--pattern', current, '--content', previous]
+  if (afterWrite.revision) args.push('--revision-id', afterWrite.revision)
+  const restored = await runProcess(input.settings.cli, args, input.settings.timeoutMs)
+  const base = {
+    revisionBefore: afterWrite.revision,
+    checkedAt: new Date().toISOString(),
+  }
+  if (!restored.ok || !isOk(restored.stdout)) {
+    const reason = messageOf(restored.stdout, restored.stderr)
+    return {
+      record: { ...base, status: 'failed', revisionAfter: afterWrite.revision, reason },
+      revisionAfter: afterWrite.revision,
+      message: L('自动恢复失败：', 'automatic rollback failed: ') + reason,
+    }
+  }
+  const afterRollback = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
+  const restoredSection = afterRollback.status === 'ok' ? extractSection(afterRollback.content) : ''
+  const verified = afterRollback.status === 'ok' && restoredSection === previous
+  const revisionAfter = afterRollback.revision || afterWrite.revision
+  const reason = afterRollback.status === 'ok'
+    ? verified ? L('旧内容已读回确认', 'previous content verified by read-back') : L('回滚后内容与写前快照不一致', 'content differs from the pre-write snapshot after rollback')
+    : L('回滚后无法读回文档：', 'could not read the document after rollback: ') + afterRollback.reason
+  return {
+    record: {
+      ...base,
+      status: verified ? 'succeeded' : 'failed',
+      revisionAfter,
+      reason,
+    },
+    revisionAfter,
+    message: verified ? L('已自动恢复写前内容', 'pre-write content restored automatically') : L('自动恢复校验失败：', 'automatic rollback verification failed: ') + reason,
+  }
+}
+
 export interface PublishInput {
   endpoints: InterfaceEndpoint[]
   target: string
@@ -147,8 +189,8 @@ function record(status: PublishRecord['status'], input: PublishInput, extra: Par
  *
  * preview renders only; append writes once and refuses to duplicate an existing
  * section; update replaces the existing Helios section in place when the
- * contract hash changed. Replacement keeps the previous section in the record
- * for manual rollback; unrelated document content is never touched.
+ * contract hash changed. Failed read-back verification triggers an exact-section
+ * rollback and a second read-back; unrelated document content is never touched.
  */
 export async function publishInterfaces(input: PublishInput): Promise<PublishRecord> {
   const L = (zh: string, en: string) => pick(input.language, zh, en)
@@ -188,13 +230,24 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
     }
     const afterReplace = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
     const problems = verify(afterReplace, input.endpoints, hash)
-    return record(problems.length ? 'failed' : 'written', input, {
+    if (!problems.length) {
+      return record('written', input, {
+        markdown,
+        previous: existing,
+        replaced: true,
+        revisionBefore: before.revision,
+        revisionAfter: afterReplace.revision,
+      })
+    }
+    const rollback = await restoreFailedWrite(input, markdown, existing, afterReplace)
+    return record('failed', input, {
       markdown,
       previous: existing,
       replaced: true,
       revisionBefore: before.revision,
-      revisionAfter: afterReplace.revision,
-      reason: problems.join('；'),
+      revisionAfter: rollback.revisionAfter,
+      rollback: rollback.record,
+      reason: problems.join('；') + '；' + rollback.message,
     })
   }
   const args = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'append', '--doc-format', 'markdown', '--content', markdown]
@@ -208,10 +261,19 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
   }
   const after = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
   const problems = verify(after, input.endpoints, hash)
-  return record(problems.length ? 'failed' : 'written', input, {
+  if (!problems.length) {
+    return record('written', input, {
+      markdown,
+      revisionBefore: before.revision,
+      revisionAfter: after.revision,
+    })
+  }
+  const rollback = await restoreFailedWrite(input, markdown, '', after)
+  return record('failed', input, {
     markdown,
     revisionBefore: before.revision,
-    revisionAfter: after.revision,
-    reason: problems.join('；'),
+    revisionAfter: rollback.revisionAfter,
+    rollback: rollback.record,
+    reason: problems.join('；') + '；' + rollback.message,
   })
 }

@@ -45,7 +45,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Skills**: all six presets mount the local skill provider, so skills on disk enter the session catalog and load through the `skill` tool; installing one is a directory drop, not a plugin change.
 - **Decision-table contracts**: enumerates missing combinations and proposes the nearest defined behaviour as the default assumption.
 - **Impact map**: design declares twelve ends as change / no-change / n/a with rationale; lanes are derived and the interface contract is frozen on approval.
-- **Interface write-back**: renders the contract into the linked document (preview, append or in-place update).
+- **Interface write-back**: renders the contract into the linked document (preview, append or in-place update). Failed read-back verification restores the exact pre-write section and verifies it again; rollback failure is surfaced explicitly.
 - **Review cross-check**: compares the declared impact map with the real diff.
 
 ## Delivery modes

@@ -183,6 +183,10 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
       `- 接口文档：${run.publish.status}（${run.publish.endpoints} 个接口，revision ${run.publish.revisionBefore || '-'} → ${run.publish.revisionAfter || '-'}）`,
       `- Interface document: ${run.publish.status} (${run.publish.endpoints} endpoints, revision ${run.publish.revisionBefore || '-'} → ${run.publish.revisionAfter || '-'})`,
     )] : []),
+    ...(run.publish?.rollback ? [L(
+      `- 接口文档恢复：${run.publish.rollback.status === 'succeeded' ? '已自动恢复并读回确认' : '自动恢复失败，需要人工处理'}（revision ${run.publish.rollback.revisionBefore || '-'} → ${run.publish.rollback.revisionAfter || '-'}）`,
+      `- Interface-document rollback: ${run.publish.rollback.status === 'succeeded' ? 'restored and verified' : 'failed; manual recovery required'} (revision ${run.publish.rollback.revisionBefore || '-'} → ${run.publish.rollback.revisionAfter || '-'})`,
+    )] : []),
     ...(run.spec ? [L(
       `- 需求包：${run.spec.sources.length} 个资源，${run.spec.blankSections.length} 项未填写，${run.spec.findings.length} 条提示，PRD rev ${run.spec.sources.find(source => source.kind === 'prd' && source.status === 'ok')?.revision || '-'}`,
       `- Requirement package: ${run.spec.sources.length} sources, ${run.spec.blankSections.length} empty sections, ${run.spec.findings.length} notes, PRD rev ${run.spec.sources.find(source => source.kind === 'prd' && source.status === 'ok')?.revision || '-'}`,

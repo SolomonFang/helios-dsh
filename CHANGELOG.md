@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- **Automatic interface-document rollback**: when append or in-place replacement succeeds but read-back verification fails, Helios now restores the exact pre-write section and verifies it with another read. `publish.rollback` records success or failure and the revision transition, the run card surfaces the outcome, and failed approval remains blocked. Rollback conflicts preserve the current content and explicitly require manual recovery instead of reporting a false restore.
+
 - **Empty diff in isolated review**: `helios_git_diff` and `reviewRange` now resolve the Session's effective working directory (the `workingDirectory` projection) instead of `session.header.cwd`, which records only the directory the subagent was created in. A stage spawned into an isolated worktree used to inspect the original workspace repository, so the tool returned an empty diff with `complete: true` while the development commit sat in the worktree.
 
 ### Added
@@ -60,7 +62,7 @@
 
 ### Added
 
-- **Interface write-back v2**: `publish.mode: update` replaces the existing Helios section in place with `str_replace` when the contract hash changed, and skips when the document already carries the current hash. The replaced section is kept in `publish.previous` for manual rollback; read-back now requires exactly one section, the new hash and every endpoint path. A rejected replacement leaves the document untouched and fails the design stage.
+- **Interface write-back v2**: `publish.mode: update` replaces the existing Helios section in place with `str_replace` when the contract hash changed, and skips when the document already carries the current hash. The replaced section is kept in `publish.previous`; failed read-back verification triggers automatic restoration and a second read. Read-back requires exactly one section, the new hash and every endpoint path. A rejected replacement leaves the document untouched and fails the design stage.
 
 ### Fixed
 

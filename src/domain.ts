@@ -327,6 +327,13 @@ export const publishRecordSchema = z.object({
   markdown: z.string().max(200000).default(''),
   previous: z.string().max(200000).default(''),
   replaced: z.boolean().default(false),
+  rollback: z.object({
+    status: z.enum(['succeeded', 'failed']),
+    revisionBefore: z.string().max(100).default(''),
+    revisionAfter: z.string().max(100).default(''),
+    reason: z.string().max(2000).default(''),
+    checkedAt: z.string().datetime(),
+  }).optional(),
   reason: z.string().max(2000).default(''),
   checkedAt: z.string().datetime(),
 })

@@ -693,6 +693,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                   <div>{t('card.output.publish.meta', { endpoints: run.publish.endpoints, before: run.publish.revisionBefore || '-', after: run.publish.revisionAfter || '-' })}</div>
                   {run.publish.reason ? <div>{run.publish.reason}</div> : null}
                   {run.publish.replaced ? <div>{t('card.output.publish.replaced')}</div> : null}
+                  {run.publish.rollback ? <div role={run.publish.rollback.status === 'failed' ? 'alert' : 'status'} style={{ color: run.publish.rollback.status === 'failed' ? theme.error : theme.success }}>{t(`card.output.publish.rollback.${run.publish.rollback.status}`)}{run.publish.rollback.reason ? ` · ${run.publish.rollback.reason}` : ''}</div> : null}
                   {run.contractFreeze ? <div>{t('card.output.publish.frozen', { hash: run.contractFreeze.hash.slice(0, 8) })}</div> : null}
                   {run.publish.markdown ? (
                     <details className="helios-details">

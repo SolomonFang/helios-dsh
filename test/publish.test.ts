@@ -52,11 +52,15 @@ describe('publishing', () => {
       'if (args[0] === "docs" && args[1] === "+fetch") {',
       '  const state = read()',
       '  if (state.fetchFails) { console.log(JSON.stringify({ ok: false, message: "denied" })); process.exit(1) }',
-      '  console.log(JSON.stringify({ ok: true, data: { document: { content: state.corruptReadback ? "# wrong readback" : state.content, revision_id: state.revision } } }))',
+      '  const content = state.corruptReadback ? "# wrong readback" : state.content',
+      '  state.corruptReadback = false',
+      '  write(state)',
+      '  console.log(JSON.stringify({ ok: true, data: { document: { content, revision_id: state.revision } } }))',
       '} else if (args[0] === "docs" && args[1] === "+update") {',
       '  const state = read()',
       '  if (state.updateFails) { console.log(JSON.stringify({ ok: false, message: "revision conflict" })); process.exit(1) }',
       '  const command = args[args.indexOf("--command") + 1]',
+      '  if (state.failRollbackAfter === state.revision && command === "str_replace") { console.log(JSON.stringify({ ok: false, message: "rollback conflict" })); process.exit(1) }',
       '  const contentIndex = args.indexOf("--content")',
       '  if (command === "str_replace") {',
       '    const pattern = args[args.indexOf("--pattern") + 1]',
@@ -66,7 +70,7 @@ describe('publishing', () => {
       '    state.content = state.content + "\\n" + args[contentIndex + 1]',
       '  }',
       '  state.revision += 1',
-      '  if (state.corruptAfterUpdate) state.corruptReadback = true',
+      '  if (state.corruptAfterUpdate) { state.corruptReadback = true; state.corruptAfterUpdate = false }',
       '  write(state)',
       '  console.log(JSON.stringify({ ok: true, data: { document: { revision_id: state.revision }, result: "success" } }))',
       '} else { console.log(JSON.stringify({ ok: false, message: "unknown command" })) }',
@@ -121,6 +125,8 @@ describe('publishing', () => {
     expect(result.status).toBe('failed')
     expect(result.reason).toContain('读回文档中找不到契约段')
     expect(result.reason).toContain('/api/invoice/settlement/push')
+    expect(result.rollback).toMatchObject({ status: 'succeeded', revisionBefore: '2', revisionAfter: '3' })
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).content).toBe('# 接口设计\n')
   })
 
   it.skipIf(process.platform === 'win32')('replaces an older section in place', async () => {
@@ -137,6 +143,32 @@ describe('publishing', () => {
     expect(state.content).not.toContain('/api/old')
     expect(state.content).toContain('/api/invoice/settlement/push')
     expect(state.content.split(PUBLISH_MARKER).length - 1).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('restores the old section when replacement read-back fails', async () => {
+    const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })
+    const oldSection = renderInterfaces([oldEndpoint], undefined, hashInterfaces([oldEndpoint]), 'zh')
+    const original = '# 接口设计\n\n' + oldSection
+    writeFileSync(statePath, JSON.stringify({ content: original, revision: 3, updateFails: false, fetchFails: false, corruptAfterUpdate: true }))
+    const result = await publishInterfaces(input('update'))
+    expect(result.status).toBe('failed')
+    expect(result.rollback?.reason).toBe('旧内容已读回确认')
+    expect(result.rollback).toMatchObject({ status: 'succeeded', revisionBefore: '4', revisionAfter: '5' })
+    expect(result.reason).toContain('已自动恢复写前内容')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).content).toBe(original)
+  })
+
+  it.skipIf(process.platform === 'win32')('surfaces a failed automatic rollback without hiding the new content', async () => {
+    const oldEndpoint = interfaceEndpointSchema.parse({ name: '旧接口', method: 'GET', path: '/api/old' })
+    const oldSection = renderInterfaces([oldEndpoint], undefined, hashInterfaces([oldEndpoint]), 'zh')
+    writeFileSync(statePath, JSON.stringify({ content: '# 接口设计\n\n' + oldSection, revision: 1, updateFails: false, fetchFails: false, corruptAfterUpdate: true, failRollbackAfter: 2 }))
+    const result = await publishInterfaces(input('update'))
+    expect(result.status).toBe('failed')
+    expect(result.rollback).toMatchObject({ status: 'failed', reason: 'rollback conflict' })
+    expect(result.reason).toContain('自动恢复失败')
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(state.content).toContain('/api/invoice/settlement/push')
+    expect(state.content).not.toContain('/api/old')
   })
 
   it.skipIf(process.platform === 'win32')('recognises an up-to-date section without writing', async () => {
