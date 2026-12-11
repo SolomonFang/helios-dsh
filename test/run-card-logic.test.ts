@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunSnapshot, RunStageState, StageExecution } from '../src/domain.js'
-import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from '../src/client/run-card-logic.js'
+import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage, runDeliveryMetrics } from '../src/client/run-card-logic.js'
 import { makeRun } from './helpers.js'
 
 function execution(startedAt: string, withOutput = false): StageExecution {
@@ -54,6 +54,24 @@ describe('run card artifact following', () => {
     expect(approvalBasisVisible(value, 'design', 2)).toBe(true)
     expect(approvalBasisVisible(value, 'design', 1)).toBe(false)
     expect(approvalBasisVisible(value, 'requirements', null)).toBe(false)
+  })
+
+  it('summarizes recorded execution time and rework across stages', () => {
+    const value = makeRun({ updatedAt: '2026-12-01T00:02:00.000Z' })
+    value.stages.requirements = {
+      visits: 2,
+      status: 'completed',
+      history: [
+        { ...execution('2026-12-01T00:00:00.000Z'), endedAt: '2026-12-01T00:01:00.000Z' },
+        { ...execution('2026-12-01T00:01:00.000Z'), endedAt: '2026-12-01T00:01:30.000Z' },
+      ],
+    }
+    value.stages.testing = {
+      visits: 1,
+      status: 'running',
+      history: [{ ...execution('2026-12-01T00:01:30.000Z'), endedAt: undefined }],
+    }
+    expect(runDeliveryMetrics(value)).toEqual({ stageRuns: 3, rework: 1, executionSeconds: 120 })
   })
 
   it('locates testing, final approval and delivery evidence without guessing custom targets', () => {

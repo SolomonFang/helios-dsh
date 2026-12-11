@@ -143,7 +143,7 @@ const defaultWorkflow: WorkflowDefinition = {
     design: defaultStage('design', ['completed', 'needs_clarification'], { completed: 'development', needs_clarification: '@pause' }, { approval: true, approvalOn: ['completed'], rejectTo: 'design', skipTo: 'development' }),
     development: defaultStage('development', ['completed', 'needs_clarification'], { completed: 'review', needs_clarification: '@pause' }, { maxVisits: 5, skipTo: 'review' }),
     review: defaultStage('review', ['approved', 'changes_requested'], { approved: 'testing', changes_requested: 'development' }, { maxVisits: 4, skipTo: 'testing' }),
-    testing: defaultStage('testing', ['passed', 'failed'], { passed: '@complete', failed: 'development' }, { enabled: false, approval: true, approvalOn: ['passed'], rejectTo: 'development', finalCheck: true, freshStages: ['review'], maxVisits: 4, skipTo: '@complete' }),
+    testing: defaultStage('testing', ['passed', 'failed'], { passed: '@complete', failed: 'development' }, { enabled: true, approval: true, approvalOn: ['passed'], rejectTo: 'development', finalCheck: true, freshStages: ['review'], maxVisits: 4, skipTo: '@complete' }),
   },
 }
 

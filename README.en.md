@@ -27,7 +27,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 
 ## Quick start
 
-1. Open **Settings → Helios delivery chain → Quick start** and review quality gates, repository discovery, external integrations and isolation. Standard mode skips testing and final human acceptance by default; enable the testing node when you need the full quality loop.
+1. Open **Settings → Helios delivery chain → Quick start** and review quality gates, repository discovery, external integrations and isolation. Standard mode now includes testing and final human acceptance by default; explicit testing bypasses still take precedence.
 2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
 3. Describe the delivery; include a requirement title such as `er-1002【260100】【APP】…` when available.
 4. Use the card to inspect artifacts, approve the design, resolve failures and apply the result; review acceptance gaps in the run result summary.
@@ -71,7 +71,7 @@ requirements → design → [approval] → development → review → testing �
 
 ## Run card
 
-- Stage progress, attempts, findings, checks, acceptance criteria and artifacts.
+- Stage progress, attempts, findings, checks, acceptance criteria and artifacts; the result summary includes execution count, rework cycles and recorded execution duration.
 - Preflight: repository scan, Git baseline, requirement identity, package status and warnings.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
 - Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.

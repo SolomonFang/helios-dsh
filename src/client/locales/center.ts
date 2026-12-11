@@ -126,7 +126,7 @@ export const zh: Record<CenterKey, string> = {
   'center.column.design': '设计',
   'center.column.coding': '编码',
   'center.column.review': '评审',
-  'center.column.done': '已完成',
+  'center.column.done': '已结束',
   'center.column.cancelled': '已取消',
   'center.column.empty': '暂无任务',
   'center.error.subagentOnly': '运行中心仅在主会话中可用，请返回主会话后查看。',

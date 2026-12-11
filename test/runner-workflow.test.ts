@@ -82,7 +82,7 @@ describe('HeliosService workflow contracts', () => {
     vi.restoreAllMocks()
   })
 
-  function setup(responses: Responses, testingEnabled?: boolean, explicit: Partial<Record<AgentId, boolean>> = {}): void {
+  function setup(responses: Responses, testingEnabled: boolean | undefined = false, explicit: Partial<Record<AgentId, boolean>> = {}, inheritTesting = false): void {
     const attempts = new Map<AgentId, number>()
     agent = {
       session: {
@@ -125,7 +125,7 @@ describe('HeliosService workflow contracts', () => {
       isolationEnabled: () => isolated,
       isolationRequired: () => required,
       maxConcurrentRuns: () => 1,
-      enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' ? testingEnabled : undefined),
+      enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' && !inheritTesting ? testingEnabled : undefined),
     })
   }
 
@@ -565,7 +565,20 @@ workflows:
     expect(approved.status).toBe('completed')
   })
 
-  it('skips testing and final acceptance by default', async () => {
+  it('runs testing and final acceptance with the built-in standard defaults', async () => {
+    setup(successfulResponses(), undefined, {}, true)
+    const started = await service!.start(agent, 'standard delivery with quality gates')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id, 'design accepted')
+    const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
+    expect(testing.stages.testing?.visits).toBe(1)
+    await service!.approve(agent, testing.id, 'delivery accepted')
+    const completedRun = await waitFor(started.id, run => run.status === 'completed')
+    expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design', 'testing'])
+    expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
+  })
+
+  it('skips testing and final acceptance when testing is explicitly disabled', async () => {
     setup(successfulResponses())
     const started = await service!.start(agent, 'deliver a feature')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')

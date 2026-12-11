@@ -23,7 +23,7 @@ describe('first-run configuration guide', () => {
     expect(settingsGuideState(base)).toEqual({ quality: 'ready', isolation: 'ready' })
   })
 
-  it('asks standard-mode users to verify YAML instead of assuming testing is disabled', () => {
+  it('asks standard-mode users to verify YAML and Profile overrides', () => {
     expect(settingsGuideState({ ...base, defaultMode: 'standard' }).quality).toBe('check-yaml')
     expect(settingsGuideState({ ...base, defaultMode: 'standard', testingEnabled: true }).quality).toBe('ready')
   })

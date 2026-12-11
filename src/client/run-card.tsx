@@ -16,7 +16,7 @@ import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
 import { InlineConfirmation } from './confirmation.js'
-import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from './run-card-logic.js'
+import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage, runDeliveryMetrics } from './run-card-logic.js'
 import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
 import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 
@@ -393,6 +393,7 @@ const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, t }: {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const summary = useMemo(() => run.status === 'completed' ? buildLocalizedSummary(run, t) : '', [run, t])
   const gaps = acceptanceGaps(run)
+  const metrics = runDeliveryMetrics(run)
   useEffect(() => setCopyState('idle'), [run.id])
   useEffect(() => {
     if (copyState !== 'copied') return
@@ -429,7 +430,9 @@ const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, t }: {
         </div>
       </div>
       <div className="helios-delivery-meta">
-        <span>{t('card.summary.stageRuns', { count: Object.values(run.stages).reduce((total, stage) => total + stage.visits, 0) })}</span>
+        <span>{t('card.summary.stageRuns', { count: metrics.stageRuns })}</span>
+        <span>{t('card.summary.rework', { count: metrics.rework })}</span>
+        <span>{t('card.summary.executionTime', { duration: formatDuration(t, metrics.executionSeconds) })}</span>
         <span>{t('card.summary.decisions', { count: run.approvalHistory?.length ?? 0 })}</span>
         <span>{t('card.summary.completedAt', { date: formatDateTime(t, run.updatedAt) })}</span>
       </div>
@@ -586,6 +589,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
     : selectedStage?.history.find(item => item.attempt === selectedAttempt)
   const output = selectedExecution?.output
   const repositoryExecutions = selectedExecution?.repositoryExecutions ?? []
+  const executionSeconds = selectedExecution ? Math.max(0, Date.parse(selectedExecution.endedAt ?? run.updatedAt) - Date.parse(selectedExecution.startedAt)) / 1000 : undefined
   const findings = output?.findings ?? []
   const checks = output?.checks ?? []
   const acceptanceCriteria = output?.acceptanceCriteria ?? []
@@ -611,7 +615,11 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
           <span style={{ display: 'grid', placeItems: 'center', width: 28, height: 28, flexShrink: 0, borderRadius: theme.radiusSmall, background: tone(theme.business, 9), color: theme.business }}><Icon name="file" size={15} /></span>
           <div>
             <div style={{ fontSize: 13, fontWeight: 650, lineHeight: '19px' }}>{t('card.output.title', { stage: stageLabel(t, selectedStageId) })}</div>
-            {selectedDefinition ? <div style={{ marginTop: 1, fontSize: 11, lineHeight: '16px', color: theme.tertiary }}>{t('card.output.agent', { agent: selectedDefinition.agent })}</div> : null}
+            {selectedDefinition ? <div style={{ marginTop: 1, fontSize: 11, lineHeight: '16px', color: theme.tertiary }}>
+              {t('card.output.agent', { agent: selectedDefinition.agent })}
+              {executionSeconds !== undefined ? ` · ${t('card.output.duration', { duration: formatDuration(t, executionSeconds) })}` : ''}
+              {(selectedStage?.visits ?? 0) > 1 ? ` · ${t('card.output.rework', { count: (selectedStage?.visits ?? 1) - 1 })}` : ''}
+            </div> : null}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>

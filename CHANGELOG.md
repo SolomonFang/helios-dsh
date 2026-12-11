@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **Safe standard-mode defaults**: the built-in standard workflow now enables testing and final human acceptance, matching the safe path already used by fast and strict modes. Existing run snapshots remain unchanged, and explicit YAML or Profile testing bypasses still take precedence. The shipped example and settings copy now describe the quality-complete default instead of requiring users to discover an opt-in.
+- **Delivery effort visibility**: run results summarize stage executions, rework cycles and recorded execution duration; each stage artifact also shows its attempt duration and rework count. These metrics use existing timestamps and add no telemetry or model-content collection.
+
 - **Product scope and completion semantics**: the settings quick-start now describes the current single-operator, multi-agent scope rather than implying real-time multi-user collaboration. `completed` is presented as “workflow finished”; run cards and host summaries list missing testing, missing final human acceptance and pending isolated delivery as acceptance gaps instead of labeling every completed run a final delivery.
 - **First-run configuration guide and safety copy**: Settings now opens on a four-item guide covering quality gates, repository discovery, YAML-only integrations and isolation. It distinguishes standard mode's YAML-dependent testing behavior from an explicit testing bypass, and states that read-only stages still have Shell/network access and that Worktrees are not security sandboxes.
 

@@ -22,6 +22,22 @@ export function approvalBasisVisible(run: ArtifactRun, selectedStageId: string, 
   return selectedAttempt === null || selectedAttempt === latestAttempt
 }
 
+export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'>): { stageRuns: number; rework: number; executionSeconds: number } {
+  let stageRuns = 0
+  let rework = 0
+  let executionSeconds = 0
+  for (const stage of Object.values(run.stages)) {
+    stageRuns += stage.visits
+    rework += Math.max(0, stage.visits - 1)
+    for (const execution of stage.history) {
+      const startedAt = Date.parse(execution.startedAt)
+      const endedAt = Date.parse(execution.endedAt ?? run.updatedAt)
+      if (Number.isFinite(startedAt) && Number.isFinite(endedAt)) executionSeconds += Math.max(0, endedAt - startedAt) / 1000
+    }
+  }
+  return { stageRuns, rework, executionSeconds }
+}
+
 export function acceptanceGapStage(run: RunSnapshot, gap: AcceptanceGap): string | undefined {
   if (gap === 'delivery') return undefined
   if (gap === 'testing') {

@@ -119,8 +119,8 @@ workflows:
         agent: review
       testing:
         agent: testing
-        # 默认跳过测试及最终人工验收；设为 true 可重新启用。
-        enabled: false
+        # 标准模式默认执行测试并在通过后进行最终人工验收；设为 false 可显式跳过。
+        enabled: true
         approval: true
         approvalOn: [passed]
         rejectTo: development
