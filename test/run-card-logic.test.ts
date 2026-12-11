@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunSnapshot, RunStageState, StageExecution } from '../src/domain.js'
-import { approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from '../src/client/run-card-logic.js'
+import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from '../src/client/run-card-logic.js'
 import { makeRun } from './helpers.js'
 
 function execution(startedAt: string, withOutput = false): StageExecution {
@@ -54,6 +54,15 @@ describe('run card artifact following', () => {
     expect(approvalBasisVisible(value, 'design', 2)).toBe(true)
     expect(approvalBasisVisible(value, 'design', 1)).toBe(false)
     expect(approvalBasisVisible(value, 'requirements', null)).toBe(false)
+  })
+
+  it('locates testing, final approval and delivery evidence without guessing custom targets', () => {
+    const value = makeRun({ status: 'completed', currentStage: 'testing' })
+    expect(acceptanceGapStage(value, 'testing')).toBe('testing')
+    expect(acceptanceGapStage(value, 'finalApproval')).toBe('testing')
+    expect(acceptanceGapStage(value, 'delivery')).toBeUndefined()
+    value.approvalHistory = [{ stage: 'design', attempt: 1, action: 'approved', outcome: 'completed', target: '@complete', repositoryRevisions: {}, decidedAt: '2026-12-01T00:05:00.000Z' }]
+    expect(acceptanceGapStage(value, 'finalApproval')).toBe('design')
   })
 
   it('links findings only to an explicit repository or a unique changed file', () => {

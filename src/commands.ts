@@ -55,6 +55,7 @@ const HELP = `Helios commands:
   /helios inspect <runId> [--json]   Inspect any persisted run
   /helios approve [feedback]         Approve the current gate with optional feedback
   /helios reject <feedback>          Reject and route to its rework stage
+  /helios clarify <json>             Record structured clarification choices
   /helios pause                      Pause and interrupt the active stage
   /helios resume [feedback]          Resume a paused run
   /helios retry [feedback]           Retry the failed stage with one more attempt
@@ -76,7 +77,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
     name: 'helios',
     description: 'Run and control configurable multi-agent delivery workflows',
-    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | retry | cancel | delete | apply | discard | rebase | merge | fix | abort | changes | summary' },
+    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | cancel | delete | apply | discard | rebase | merge | fix | abort | changes | summary' },
     recordInput: false,
     async handler({ agent, rawInput }): Promise<CommandResult> {
       try {
@@ -163,6 +164,8 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             return { kind: 'success', text: renderRun(await service.approve(agent, controlRunId, controlFeedback)) }
           case 'reject':
             return { kind: 'success', text: renderRun(await service.reject(agent, controlFeedback, controlRunId)) }
+          case 'clarify':
+            return { kind: 'success', text: renderRun(await service.clarify(agent, controlFeedback, controlRunId)) }
           case 'pause':
             return { kind: 'success', text: renderRun(await service.pause(agent, controlRunId ?? rest[0])) }
           case 'resume':

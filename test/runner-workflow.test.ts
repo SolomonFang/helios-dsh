@@ -178,6 +178,32 @@ describe('HeliosService workflow contracts', () => {
     })
   })
 
+  it('records default clarification choices without bypassing the approval gate', async () => {
+    setup(successfulResponses(), true)
+    const started = await service!.start(agent, 'confirm clarification defaults')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    design.clarifications = [{ id: 'CL-1', question: 'What should happen?', options: ['默认行为', '替代行为'], default: '默认行为', status: 'assumed', answer: '' }]
+    const confirmed = await service!.clarify(agent, '{"CL-1":"默认行为"}', design.id)
+    expect(confirmed.status).toBe('waiting_approval')
+    expect(confirmed.clarifications[0]).toMatchObject({ status: 'answered', answer: '默认行为' })
+    const approved = await service!.approve(agent, design.id)
+    expect(approved.approvalHistory.at(-1)?.feedback).toContain('CL-1: 默认行为')
+  })
+
+  it('requires rework for non-default clarification choices and preserves them as feedback', async () => {
+    const responses = successfulResponses()
+    responses.design = [completed(), completed()]
+    setup(responses, true)
+    const started = await service!.start(agent, 'change a clarification choice')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    design.clarifications = [{ id: 'CL-1', question: 'What should happen?', options: ['默认行为', '替代行为'], default: '默认行为', status: 'assumed', answer: '' }]
+    await service!.clarify(agent, '{"CL-1":"替代行为"}', design.id)
+    await expect(service!.approve(agent, design.id)).rejects.toThrow(/Changed clarification choices require rework/)
+    const rejected = await service!.reject(agent, '', design.id)
+    expect(rejected.approvalHistory.at(-1)?.feedback).toContain('CL-1: 替代行为')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design' && run.stages.design?.visits === 2)
+  })
+
   it('cancels a waiting run and refuses later approval', async () => {
     setup(successfulResponses(), true)
     const started = await service!.start(agent, 'cancel the design')

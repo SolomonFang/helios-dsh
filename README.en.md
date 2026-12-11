@@ -74,6 +74,7 @@ requirements → design → [approval] → development → review → testing �
 - Stage progress, attempts, findings, checks, acceptance criteria and artifacts.
 - Preflight: repository scan, Git baseline, requirement identity, package status and warnings.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
+- Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.
 - The run center filters exactly by requirement or iteration ID and searches tasks, summaries and IDs; legacy runs without requirement identity remain visible.
 
 ## Isolated delivery
@@ -137,6 +138,7 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 | `/helios run <task>` | Start the default workflow (`--mode fast\|standard\|strict`) |
 | `/helios status [runId]` / `runs [--all]` | Inspect runs |
 | `/helios approve [feedback]` / `reject <feedback>` | Decide a human gate |
+| `/helios clarify <json>` | Record structured choices by clarification ID, for example `{"CL-1":"default behavior"}` |
 | `/helios pause` / `resume` / `retry` / `cancel` | Control the run |
 | `/helios apply` / `rebase` / `discard` | Handle isolated delivery (`rebase` is legacy-only) |
 | `/helios inspect <runId> [--json]` | Read a persisted run |

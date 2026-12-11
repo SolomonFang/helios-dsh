@@ -25,7 +25,7 @@ import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirements
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
-import { buildClarifications } from './clarify.js'
+import { applyClarificationAnswers, buildClarifications, formatClarificationFeedback } from './clarify.js'
 import { evaluateCoverage } from './coverage.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { buildLanePlan } from './lanes.js'
@@ -1006,6 +1006,19 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
+  async clarify(agent: Agent, feedback: string, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      this.assertPublishingSettled(run)
+      if (run.status !== 'waiting_approval') throw new Error(`Cannot record clarifications for a ${run.status} run.`)
+      if (!run.clarifications.length) throw new Error('This run has no clarification choices to record.')
+      applyClarificationAnswers(run.clarifications, feedback)
+      run.feedback = formatClarificationFeedback(run.clarifications, this.language())
+      this.store.save(agent, run)
+      return run
+    })
+  }
+
   async reject(agent: Agent, feedback: string, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
@@ -1096,6 +1109,9 @@ export class HeliosService extends TypertRemoteService {
       const execution = stage?.history.findLast(item => item.output)
       const output = execution?.output
       if (!definition || !stage || !execution || !output) throw new Error('Approval stage has no output.')
+      if (run.clarifications.some(item => item.status === 'answered' && item.answer !== item.default)) {
+        throw new Error('Changed clarification choices require rework. Reject this gate so the workflow can incorporate them.')
+      }
       const recheck = await this.changedCheckpoint(run, execution)
         ?? (definition.finalCheck ? await this.staleStage(agent, run) : undefined)
       if (recheck) {

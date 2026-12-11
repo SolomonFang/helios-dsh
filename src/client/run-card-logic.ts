@@ -1,4 +1,5 @@
 import type { ChangeFile, RunSnapshot, StageFinding } from '../domain.js'
+import type { AcceptanceGap } from '../verification.js'
 
 type ArtifactRun = Pick<RunSnapshot, 'currentStage' | 'stages'>
 
@@ -19,6 +20,18 @@ export function approvalBasisVisible(run: ArtifactRun, selectedStageId: string, 
   if (selectedStageId !== run.currentStage) return false
   const latestAttempt = run.stages[run.currentStage]?.history.at(-1)?.attempt
   return selectedAttempt === null || selectedAttempt === latestAttempt
+}
+
+export function acceptanceGapStage(run: RunSnapshot, gap: AcceptanceGap): string | undefined {
+  if (gap === 'delivery') return undefined
+  if (gap === 'testing') {
+    return Object.entries(run.workflow.stages).find(([id, stage]) =>
+      id === 'testing' || stage.agent === 'testing' || run.agents[stage.agent]?.preset === 'helios-testing')?.[0]
+  }
+  const decision = run.approvalHistory.findLast(item => item.action === 'approved' && item.target === '@complete')
+  if (decision) return decision.stage
+  return Object.entries(run.workflow.stages).find(([, stage]) =>
+    stage.finalCheck || (stage.approval && Object.values(stage.on).includes('@complete')))?.[0]
 }
 
 export function findingChangeFile(run: Pick<RunSnapshot, 'changes'>, finding: Pick<StageFinding, 'file' | 'repository'>): { sourcePath: string; file: ChangeFile } | undefined {

@@ -6,6 +6,7 @@ describe('commandWithRunId', () => {
   it('pins the run id on control commands', () => {
     expect(commandWithRunId('/helios approve looks good', 'run-1')).toBe('/helios approve --run run-1 looks good')
     expect(commandWithRunId('/helios cancel', 'run-1')).toBe('/helios cancel --run run-1')
+    expect(commandWithRunId('/helios clarify {"CL-1":"default"}', 'run-1')).toBe('/helios clarify --run run-1 {"CL-1":"default"}')
     expect(commandWithRunId('/helios delete', 'run-1')).toBe('/helios delete --run run-1')
     expect(commandWithRunId('/helios resume', 'run-1')).toBe('/helios resume --run run-1')
     expect(commandWithRunId('/helios resume --allow-original block-1', 'run-1')).toBe('/helios resume --run run-1 --allow-original block-1')

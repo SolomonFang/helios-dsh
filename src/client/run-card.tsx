@@ -1,7 +1,8 @@
 import { createElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { runSnapshotSchema, type RunSnapshot, type RunStageState, type StageExecution, type StageFinding, type WorkflowStage } from '../domain.js'
+import { runSnapshotSchema, type Clarification, type RunSnapshot, type RunStageState, type StageExecution, type StageFinding, type WorkflowStage } from '../domain.js'
+import { clarificationPayload, clarificationValue } from '../clarify.js'
 import { contractSummary } from '../contract.js'
 import { endLabel } from '../coverage.js'
 import { commandWithRunId } from '../format.js'
@@ -10,12 +11,12 @@ import type { CardKey } from './locales/card.js'
 import { Icon } from './icons.js'
 import { DeliveryIntegration } from './integration.js'
 import { RUN_RECORD } from '../records.js'
-import { acceptanceGaps, verificationPlan } from '../verification.js'
+import { acceptanceGaps, verificationPlan, type AcceptanceGap } from '../verification.js'
 import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
 import { InlineConfirmation } from './confirmation.js'
-import { approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from './run-card-logic.js'
+import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage } from './run-card-logic.js'
 import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
 import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 
@@ -388,7 +389,7 @@ const ApprovalHistory = memo(function ApprovalHistory({ run, t }: { run: RunSnap
   )
 })
 
-const DeliverySummary = memo(function DeliverySummary({ run, t }: { run: RunSnapshot; t: HeliosTranslate }) {
+const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, t }: { run: RunSnapshot; onLocateGap: (gap: AcceptanceGap) => void; t: HeliosTranslate }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const summary = useMemo(() => run.status === 'completed' ? buildLocalizedSummary(run, t) : '', [run, t])
   const gaps = acceptanceGaps(run)
@@ -422,7 +423,9 @@ const DeliverySummary = memo(function DeliverySummary({ run, t }: { run: RunSnap
         <Icon name={gaps.length ? 'alert' : 'check'} size={15} style={{ flexShrink: 0, marginTop: 2 }} />
         <div>
           <strong>{t(gaps.length ? 'card.summary.acceptancePending' : 'card.summary.acceptanceComplete')}</strong>
-          {gaps.length ? <div style={{ marginTop: 3 }}>{gaps.map(gap => t(`summary.gap.${gap}` as CardKey)).join(t('card.listSeparator'))}</div> : null}
+          {gaps.length ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 5 }}>{gaps.map(gap => (
+            <button key={gap} type="button" className="helios-link-button" onClick={() => onLocateGap(gap)}>{t(`summary.gap.${gap}` as CardKey)}<Icon name="arrow" size={12} /></button>
+          ))}</div> : null}
         </div>
       </div>
       <div className="helios-delivery-meta">
@@ -669,12 +672,12 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                       ))}
                     </ul>
                   ) : null}
-                  {run.clarifications.length ? (
+                  {run.clarifications.length && run.status !== 'waiting_approval' ? (
                     <div style={{ marginTop: 8 }}>
                       <strong>{t('card.output.contract.assumptions')}</strong>
                       <ul className="helios-finding-list">
                         {run.clarifications.map(item => (
-                          <li className="helios-finding" key={item.id}><span className="helios-finding-content"><span>{item.question}</span><code>{item.default}</code></span></li>
+                          <li className="helios-finding" key={item.id}><span className="helios-finding-content"><span>{item.question}</span><code>{clarificationValue(item)}</code></span></li>
                         ))}
                       </ul>
                     </div>
@@ -927,6 +930,44 @@ export interface RunCardProps extends ChatNodeViewProps<'helios-run'> {
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
 }
 
+function ClarificationPanel({ items, busy, onSubmit, t }: {
+  items: Clarification[]
+  busy: boolean
+  onSubmit: (answers: Record<string, string>) => Promise<void>
+  t: HeliosTranslate
+}) {
+  const initialAnswers = () => Object.fromEntries(items.map(item => [item.id, item.status === 'answered' ? item.answer : item.default]))
+  const [answers, setAnswers] = useState<Record<string, string>>(initialAnswers)
+  const changed = items.some(item => answers[item.id] !== item.default)
+  const recordedDefaults = !changed && items.every(item => item.status === 'answered' && item.answer === item.default)
+  return (
+    <section className="helios-details helios-preflight" aria-label={t('card.clarify.title')} style={{ display: 'grid', gap: 12 }}>
+      <div>
+        <strong>{t('card.clarify.title')}</strong>
+        <p style={{ margin: '4px 0 0', color: theme.secondary, fontSize: 12, lineHeight: 1.6 }}>{t('card.clarify.description')}</p>
+      </div>
+      {items.map(item => (
+        <label key={item.id} style={{ display: 'grid', gap: 5, fontSize: 12, color: theme.secondary }}>
+          <span>{item.id} · {item.question}</span>
+          <select
+            value={answers[item.id] ?? item.default}
+            disabled={busy}
+            onChange={event => setAnswers(current => ({ ...current, [item.id]: event.currentTarget.value }))}
+            style={{ minHeight: 38, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit' }}
+          >
+            {item.options.map(option => <option key={option} value={option}>{option}{option === item.default ? ` (${t('card.clarify.defaultOption')})` : ''}</option>)}
+          </select>
+        </label>
+      ))}
+      {recordedDefaults ? <div role="status" style={{ color: theme.success, fontSize: 12 }}>{t('card.clarify.recorded')}</div> : null}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => setAnswers(initialAnswers())}>{t('card.clarify.defaults')}</button>
+        <button type="button" style={buttonStyle('primary', busy || recordedDefaults)} disabled={busy || recordedDefaults} onClick={() => void onSubmit(answers)}>{changed ? t('card.clarify.rework') : t('card.clarify.confirm')}</button>
+      </div>
+    </section>
+  )
+}
+
 export interface HeliosRunCardContentProps {
   run: RunSnapshot
   execute: RunCommandExecutor
@@ -961,6 +1002,8 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const feedbackId = useId()
   const feedbackRef = useRef<HTMLTextAreaElement>(null)
+  const deliveryRef = useRef<HTMLDivElement>(null)
+  const outputRef = useRef<HTMLDivElement>(null)
   const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => notificationsSupported ? Notification.permission : 'denied')
   const [notificationBusy, setNotificationBusy] = useState(false)
@@ -1043,6 +1086,21 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
     }
   }, [changeFeedback, execute, run.sessionId, run.id])
 
+  const submitClarifications = useCallback(async (answers: Record<string, string>) => {
+    const changed = run.clarifications.some(item => answers[item.id] !== item.default)
+    setBusy(true)
+    setError('')
+    try {
+      await execute(run.sessionId, commandWithRunId(`/helios clarify ${clarificationPayload(run.clarifications, answers)}`, run.id))
+      if (changed) await execute(run.sessionId, commandWithRunId('/helios reject', run.id))
+      changeFeedback('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }, [changeFeedback, execute, run.clarifications, run.id, run.sessionId])
+
   const enableNotifications = useCallback(async () => {
     if (!notificationsSupported || notificationBusy) return
     setNotificationBusy(true)
@@ -1064,6 +1122,16 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
     setSelectedAttempt(null)
     setSelectionPinned(true)
   }, [])
+
+  const handleLocateGap = useCallback((gap: AcceptanceGap) => {
+    if (gap === 'delivery') {
+      deliveryRef.current?.scrollIntoView({ block: 'center' })
+      return
+    }
+    const stageId = acceptanceGapStage(run, gap)
+    if (stageId) handleSelectStage(stageId)
+    window.requestAnimationFrame(() => outputRef.current?.scrollIntoView({ block: 'start' }))
+  }, [handleSelectStage, run])
 
   const handleBackToCurrent = useCallback(() => {
     setSelectedStageId(run.currentStage)
@@ -1111,7 +1179,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
       <PreflightSection run={run} t={t} />
       <RepositoryTargets run={run} t={t} />
 
-      <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={busy} onSend={command => void send(command)} t={t} />
+      <div ref={deliveryRef}><DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={busy} onSend={command => void send(command)} t={t} /></div>
 
       <div className="helios-meta">
         <span className="helios-meta-item" style={{ color: theme.secondary }}>
@@ -1129,19 +1197,25 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
         <ApprovalNotice run={run} currentDefinition={currentDefinition} currentOutput={currentOutput} selectedStageId={selectedStageId} basisVisible={isApprovalBasisVisible} onGoToActions={handleGoToActions} t={t} />
       ) : null}
 
-      <DeliverySummary run={run} t={t} />
+      {run.status === 'waiting_approval' && run.clarifications.length ? (
+        <ClarificationPanel key={`${run.id}:${run.currentStage}:${current?.visits ?? 0}`} items={run.clarifications} busy={busy} onSubmit={submitClarifications} t={t} />
+      ) : null}
 
-      <OutputSection
-        run={run}
-        selectedStageId={selectedStageId}
-        selectedAttempt={selectedAttempt}
-        getHistoricalDiff={getHistoricalDiff}
-        summaryExpanded={summaryExpanded}
-        onSummaryToggle={() => setSummaryExpanded(value => !value)}
-        onSelectAttempt={handleSelectAttempt}
-        onBackToCurrent={handleBackToCurrent}
-        t={t}
-      />
+      <DeliverySummary run={run} onLocateGap={handleLocateGap} t={t} />
+
+      <div ref={outputRef}>
+        <OutputSection
+          run={run}
+          selectedStageId={selectedStageId}
+          selectedAttempt={selectedAttempt}
+          getHistoricalDiff={getHistoricalDiff}
+          summaryExpanded={summaryExpanded}
+          onSummaryToggle={() => setSummaryExpanded(value => !value)}
+          onSelectAttempt={handleSelectAttempt}
+          onBackToCurrent={handleBackToCurrent}
+          t={t}
+        />
+      </div>
 
       <ApprovalHistory run={run} t={t} />
 

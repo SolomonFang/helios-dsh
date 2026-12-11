@@ -314,6 +314,34 @@ describe('clarifications', () => {
     expect(clarifications[0]?.options).toContain('不显示 tab')
   })
 
+  it('records listed choices and formats non-default answers for rework', async () => {
+    const { applyClarificationAnswers, buildClarifications, clarificationPayload, formatClarificationFeedback } = await import('../src/clarify.js')
+    const contract = contractSchema.parse({
+      dimensions: [{ id: 'entry', name: '入口', values: ['a', 'b'] }],
+      rows: [{ when: { entry: 'a' }, then: '显示' }],
+    })
+    const clarifications = buildClarifications(contract, evaluateContract(contract), 'zh')
+    const item = clarifications[0]!
+    const alternative = item.options.find(option => option !== item.default)!
+    const payload = clarificationPayload(clarifications, { [item.id]: alternative })
+    expect(applyClarificationAnswers(clarifications, payload)).toEqual([item.id])
+    expect(item).toMatchObject({ status: 'answered', answer: alternative })
+    expect(formatClarificationFeedback(clarifications, 'zh')).toContain(`${item.id}: ${alternative}`)
+  })
+
+  it('rejects missing or unlisted clarification answers without partial mutation', async () => {
+    const { applyClarificationAnswers, buildClarifications } = await import('../src/clarify.js')
+    const contract = contractSchema.parse({
+      dimensions: [{ id: 'entry', name: '入口', values: ['a', 'b'] }],
+      rows: [{ when: { entry: 'a' }, then: '显示' }],
+    })
+    const clarifications = buildClarifications(contract, evaluateContract(contract), 'zh')
+    expect(() => applyClarificationAnswers(clarifications, '{}')).toThrow(/requires one of its listed options/)
+    expect(() => applyClarificationAnswers(clarifications, '{"CL-1":"invented"}')).toThrow(/requires one of its listed options/)
+    expect(() => applyClarificationAnswers(clarifications, '{"CL-1":"显示","CL-99":"invented"}')).toThrow(/Unknown clarification ID/)
+    expect(clarifications[0]).toMatchObject({ status: 'assumed', answer: '' })
+  })
+
   it('limits the number of questions', async () => {
     const { buildClarifications } = await import('../src/clarify.js')
     const contract = contractSchema.parse({

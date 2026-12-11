@@ -1,6 +1,7 @@
 /** Locale-aware run result summary; the host command keeps its plain-text form. */
 import type { AcceptanceCriterion, RunSnapshot } from '../domain.js'
 import { acceptanceGaps, verificationResult } from '../verification.js'
+import { clarificationValue } from '../clarify.js'
 import type { HeliosKey } from './locales/index.js'
 import { formatDateTime, formatDuration, stageLabel, type HeliosTranslate } from './copy.js'
 
@@ -88,6 +89,7 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
     `- ${t('summary.approvals')}: ${run.approvalHistory.length}`,
     `- ${t('summary.deliveryState')}: ${run.deliveryState ? label(t, DELIVERY_KEYS, run.deliveryState) : t('summary.nonIsolated')}`,
     `- ${t('summary.targets')}: ${targets}`,
+    ...(run.clarifications.length ? [`- ${t('summary.clarifications')}: ${run.clarifications.map(item => `${item.question} → ${clarificationValue(item)}`).join(t('card.listSeparator'))}`] : []),
     '',
     `## ${t('summary.stages')}`,
   ]

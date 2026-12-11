@@ -78,7 +78,8 @@ dsh plugin --profile web add "$PWD"
 
 - 阶段步进、每次执行的摘要、findings、验证证据、验收标准与完整产物。
 - 启动检查：仓库扫描、Git 基线、需求身份、需求包状态与风险提醒。
-- 待确认假设：决策表缺口按默认值继续时会列在卡片里，不同意可驳回。
+- 待确认假设：决策表缺口按默认值继续时会列在卡片里；审批时可直接选择选项、批量恢复默认值，非默认选择会作为返工意见退回，不能批准旧设计。
+- 运行结果中的未测试、未最终验收和待应用缺口可直接定位到对应产物或交付操作。
 - 接口文档回写：目标文档、revision 变化、预览和替换结果。
 - 完成后展示真实 Git 变更，可应用或丢弃；旧版未 checkpoint 的交付变基冲突时可用 AI 修复。
 - 运行中心支持按需求号、迭代号精确筛选，并按任务、摘要或编号搜索；无需求身份的旧运行记录仍可查看。
@@ -155,6 +156,7 @@ checks:
 | `/helios status [runId]` | 查看运行状态 |
 | `/helios runs [--all]` | 列出本会话或全部运行 |
 | `/helios approve [feedback]` / `reject <feedback>` | 批准或驳回当前门禁 |
+| `/helios clarify <json>` | 按澄清 ID 记录结构化选择，例如 `{"CL-1":"默认行为"}` |
 | `/helios pause` / `resume` / `retry` / `cancel` | 运行控制 |
 | `/helios apply` / `rebase` / `discard` | 处理隔离交付（`rebase` 仅用于旧版交付） |
 | `/helios inspect <runId> [--json]` | 查看持久化运行详情 |

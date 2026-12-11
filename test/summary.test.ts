@@ -75,6 +75,14 @@ describe('buildLocalizedSummary', () => {
     expect(summary).toContain('summary.acceptance: summary.gap.testingcard.listSeparatorsummary.gap.finalApprovalcard.listSeparatorsummary.gap.delivery')
   })
 
+  it('uses the human clarification answer instead of its original default', () => {
+    const run = makeRun({ status: 'completed' })
+    run.clarifications = [{ id: 'CL-1', question: 'Which behavior?', options: ['default', 'alternative'], default: 'default', status: 'answered', answer: 'alternative' }]
+    const summary = buildLocalizedSummary(run, t)
+    expect(summary).toContain('summary.clarifications: Which behavior? → alternative')
+    expect(summary).not.toContain('Which behavior? → default')
+  })
+
   it('marks disabled stages and missing artifacts', () => {
     const run = makeRun()
     run.workflow.stages.design = { ...run.workflow.stages.design!, enabled: false }

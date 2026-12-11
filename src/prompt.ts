@@ -8,6 +8,7 @@ import { stageArtifactPath } from './artifacts.js'
 import { acceptanceBaseline } from './evidence.js'
 import { formatFinding, formatValidationCheck } from './format.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { clarificationValue } from './clarify.js'
 import { isDesignStage, isRequirementsStage } from './stage-kind.js'
 
 export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: AgentDefinition, target: RepositoryTarget, language: HeliosLanguage): string {
@@ -57,8 +58,8 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       )]
     })(),
     ...(run.clarifications.length ? [L(
-      `以下缺口已按默认假设继续，请在批准前确认：\n${run.clarifications.map(item => `- ${item.question} → 默认：${item.default}`).join('\n')}`,
-      `The following gaps continued with default assumptions; confirm them before approval:\n${run.clarifications.map(item => `- ${item.question} → default: ${item.default}`).join('\n')}`,
+      `以下缺口包含默认假设或人工选择，请在批准前确认：\n${run.clarifications.map(item => `- ${item.question} → ${item.status === 'answered' ? '人工选择' : '默认'}：${clarificationValue(item)}`).join('\n')}`,
+      `The following gaps contain default assumptions or human choices; confirm them before approval:\n${run.clarifications.map(item => `- ${item.question} → ${item.status === 'answered' ? 'human choice' : 'default'}: ${clarificationValue(item)}`).join('\n')}`,
     )] : []),
     ...(isDesignStage(stageId, profile.preset) && run.spec ? [L(
       `必须返回 coverage.cells，为下列每个端声明 change / no-change / not-applicable 并给出依据：${REQUIRED_ENDS.map(end => `${end}（${endLabel(end, 'zh')}）`).join('、')}。缺少任何一个端都会导致设计阶段失败；标为 no-change 或 not-applicable 时必须写明依据。`,

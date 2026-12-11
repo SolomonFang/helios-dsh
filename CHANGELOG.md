@@ -15,6 +15,8 @@
 
 ### Added
 
+- **Structured clarification decisions and acceptance-gap navigation**: approval cards now render clarification options with default reset. `/helios clarify <json>` records human choices in the run and approval feedback; approving a non-default choice is blocked until the old design is rejected for rework. Result-summary gaps link to the testing artifact, final approval basis or isolated delivery area without executing a control action.
+
 - **Run-center identity filters**: the board and Remote list projection now carry requirement ID, iteration ID and platform when available. Users can filter exactly by requirement or iteration, search case-insensitively across tasks, summaries and IDs, and combine the new conditions with existing filters. Legacy runs without identity remain visible, and run cards show their available identity metadata.
 
 - **Deferred acceptance criteria (`deferred`)**: a review or testing stage can now mark a check it genuinely cannot run — browser smoke, a real device, an external account or backend data — as `deferred` instead of claiming `met` or abusing `not_applicable`. A deferred criterion still needs the stage's normal evidence kinds (code + review, or code + test), and an `approved`/`passed` result carrying one forces a human approval gate even when the workflow configures no `approval`; rejecting there follows the stage's rework branch (review/testing → development). The run card lists the deferred ids in the approval notice and renders the status as "Needs human verification" / 「待人工验收」.

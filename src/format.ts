@@ -1,6 +1,7 @@
 import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot, StageFinding, StageOutput, ValidationCheck } from './domain.js'
 
 import { contractSummary } from './contract.js'
+import { clarificationValue } from './clarify.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { acceptanceGaps, verificationPlan, verificationResult } from './verification.js'
 
@@ -22,7 +23,7 @@ export function formatValidationCheck(check: ValidationCheck): string {
 }
 
 export function commandWithRunId(command: string, runId: string): string {
-  const match = /^\/helios\s+(approve|reject|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
+  const match = /^\/helios\s+(approve|reject|clarify|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
   if (!match) return command
   const [, action, rest = ''] = match
   // Only a leading --run is a pin: the command parser reads that first
@@ -163,8 +164,8 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
       )]
     })(),
     ...(run.clarifications.length ? [L(
-      `- 待确认假设：${run.clarifications.map(item => `${item.question} → ${item.default}`).join('；')}`,
-      `- Assumed gaps: ${run.clarifications.map(item => `${item.question} → ${item.default}`).join('; ')}`,
+      `- 假设与澄清：${run.clarifications.map(item => `${item.question} → ${item.status === 'answered' ? '人工选择' : '默认'}：${clarificationValue(item)}`).join('；')}`,
+      `- Assumptions and clarifications: ${run.clarifications.map(item => `${item.question} → ${item.status === 'answered' ? 'human choice' : 'default'}: ${clarificationValue(item)}`).join('; ')}`,
     )] : []),
     ...(run.contractFreeze ? [L(
       `- 冻结契约：${run.contractFreeze.hash.slice(0, 8)}（${run.contractFreeze.endpoints.length} 个接口，文档 revision ${run.contractFreeze.revision || '-'}）`,
