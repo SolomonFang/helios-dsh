@@ -14,7 +14,7 @@
 |---|---|---|
 | 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
 | 编排 | src/runner.ts | `HeliosService`：启动、阶段循环、审批、门禁、聚合、重试、恢复 |
-| 编排辅助 | src/prompt.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts | 阶段提示词构建、验收证据校验、交付模式推导、阶段产物落盘 |
+| 编排辅助 | src/prompt.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts | 阶段提示词构建、验收证据校验、交付模式推导、阶段产物落盘、阶段判定 |
 | 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
 | 身份 | src/identity.ts、src/identity-git.ts | 标题解析、分支候选、基线祖先校验 |
 | 需求包 | src/spec.ts、src/card-check.ts | 文档/表格读取、章节与空栏、外部需求卡命令 |
@@ -22,9 +22,10 @@
 | 设计 | src/coverage.ts、src/lanes.ts | 改动面矩阵、泳道计划、契约冻结 |
 | 评审 | src/checks.ts、src/glob.ts | 改动面与 diff 交叉核对 |
 | 回写 | src/publish.ts | 接口契约渲染、追加/原地替换、读回校验 |
-| 隔离 | src/isolation.ts、src/integration.ts | Worktree、交付分支、apply/rebase/冲突修复/回滚 |
+| 隔离 | src/isolation.ts、src/conflicts.ts、src/integration.ts | Worktree、交付分支、冲突指纹与解决校验、apply/rebase/冲突修复/回滚 |
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
 | 存储 | src/run-store.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）+ 会话卡片回放 |
+| 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
 | 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览 |
 
 子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Internal refactor, no behavior change**: stage prompts (`prompt.ts`), evidence gates (`evidence.ts`), delivery-mode mapping (`workflow-mode.ts`), artifact persistence (`artifacts.ts`), stage predicates (`stage-kind.ts`) and conflict verification (`conflicts.ts`) now live in dedicated modules instead of `runner.ts` / `isolation.ts`; `executeStage` gates are separate methods. Existing imports keep working through re-exports.
+
 ### Added
 
 - **Shell and network on every stage**: requirements, design, review and testing now mount `tool-bash` (with the usual Windows `tool-pwsh` swap) and `tool-web`, so a stage can run a read-only query or reach an external system instead of stopping at "no command execution here". Only `helios-development` keeps `write` / `edit`; every other preset still has no file-writing tool, and their personas now permit read-only commands and network but forbid builds, dependency installs and anything that changes the workspace. The sandbox mode belongs to the Session and a delegated child inherits it, so a stage that shells out can still write on disk — the guard is the missing write tools, the read-only persona, the review cross-check and the human gates, not an OS-level boundary per stage.

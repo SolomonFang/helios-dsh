@@ -8,6 +8,7 @@ import { stageArtifactPath } from './artifacts.js'
 import { acceptanceBaseline } from './evidence.js'
 import { formatFinding, formatValidationCheck } from './format.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { isDesignStage, isRequirementsStage } from './stage-kind.js'
 
 export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: AgentDefinition, target: RepositoryTarget, language: HeliosLanguage): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
@@ -59,11 +60,11 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       `以下缺口已按默认假设继续，请在批准前确认：\n${run.clarifications.map(item => `- ${item.question} → 默认：${item.default}`).join('\n')}`,
       `The following gaps continued with default assumptions; confirm them before approval:\n${run.clarifications.map(item => `- ${item.question} → default: ${item.default}`).join('\n')}`,
     )] : []),
-    ...((stageId === 'design' || profile.preset === 'helios-design') && run.spec ? [L(
+    ...(isDesignStage(stageId, profile.preset) && run.spec ? [L(
       `必须返回 coverage.cells，为下列每个端声明 change / no-change / not-applicable 并给出依据：${REQUIRED_ENDS.map(end => `${end}（${endLabel(end, 'zh')}）`).join('、')}。缺少任何一个端都会导致设计阶段失败；标为 no-change 或 not-applicable 时必须写明依据。`,
       `You must return coverage.cells declaring change / no-change / not-applicable with a rationale for every end: ${REQUIRED_ENDS.map(end => `${end} (${endLabel(end, 'en')})`).join(', ')}. A missing end fails the design stage; no-change and not-applicable require a rationale.`,
     )] : []),
-    ...((stageId === 'design' || profile.preset === 'helios-design') && run.spec?.sources.some(source => source.kind === 'interface-doc') ? [L(
+    ...(isDesignStage(stageId, profile.preset) && run.spec?.sources.some(source => source.kind === 'interface-doc') ? [L(
       '需求链接了接口文档，设计必须返回 interfaces：每个接口给出 name、method、path、auth、request/response 字段（name、type、required、description、example）与错误码；插件会把契约渲染后写回该文档。',
       'The requirement links an interface document, so the design must return interfaces: name, method, path, auth, request/response fields and error codes. The plugin renders the contract into that document.',
     )] : []),
@@ -88,7 +89,7 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       `All repositories in this run:\n${run.repositoryTargets.map(item => `- ${item.path} (original ${item.sourcePath})`).join('\n')}`,
     ))
   }
-  if ((stageId === 'requirements' || profile.preset === 'helios-requirements') && run.repositoryDiscovery) {
+  if (isRequirementsStage(stageId, profile.preset) && run.repositoryDiscovery) {
     const discovery = run.repositoryDiscovery
     const repositories = discovery.repositories.length
       ? discovery.repositories.map(repository => {

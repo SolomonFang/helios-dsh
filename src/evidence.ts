@@ -2,12 +2,13 @@ import type { RunSnapshot, StageOutput } from './domain.js'
 import { latestOutput } from './format.js'
 import { runCrossEndSignal } from './cross-end.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 
 /** The completed requirements-like output that defines the acceptance baseline. */
 export function acceptanceBaseline(run: RunSnapshot, stageId: string): StageOutput | undefined {
   const entry = Object.entries(run.workflow.stages).find(([id, definition]) =>
     id !== stageId
-    && (id === 'requirements' || run.agents[definition.agent]?.preset === 'helios-requirements')
+    && isRequirementsStage(id, run.agents[definition.agent]?.preset)
     && latestOutput(run, id)?.outcome === 'completed',
   )
   return entry ? latestOutput(run, entry[0]) : undefined
@@ -39,7 +40,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     ))
   }
   const ids = new Set(seen.keys())
-  const requirementsStage = stageId === 'requirements' || preset === 'helios-requirements'
+  const requirementsStage = isRequirementsStage(stageId, preset)
   if (requirementsStage && output.outcome === 'completed' && !output.acceptanceCriteria.length) {
     throw new Error(L(
       '需求阶段判定完成时必须给出至少一条验收标准（acceptanceCriteria 不能为空）。',
@@ -98,7 +99,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
   const incompleteCriteria = (kinds: Array<'code' | 'review' | 'test'>) => applicable
     .filter(criterion => criterion.status !== 'met' || kinds.some(kind => !criterion.evidence.some(evidence => evidence.kind === kind)))
     .map(criterion => `${criterion.id}${language === 'zh' ? '（缺 ' : ' (missing '}${missingKinds(criterion, kinds)}${language === 'zh' ? '）' : ')'}`)
-  if ((stageId === 'review' || preset === 'helios-review') && output.outcome === 'approved') {
+  if (isReviewStage(stageId, preset) && output.outcome === 'approved') {
     if (!output.acceptanceCriteria.length || !applicable.some(criterion => criterion.status === 'met')) {
       throw new Error(L(
         '评审通过需要至少一条 status=met 的适用验收标准；当前没有。',
@@ -121,7 +122,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
       ))
     }
   }
-  if ((stageId === 'testing' || preset === 'helios-testing') && output.outcome === 'passed') {
+  if (isTestingStage(stageId, preset) && output.outcome === 'passed') {
     if (!output.acceptanceCriteria.length || !applicable.some(criterion => criterion.status === 'met')) {
       throw new Error(L(
         '测试通过需要至少一条 status=met 的适用验收标准；当前没有。',

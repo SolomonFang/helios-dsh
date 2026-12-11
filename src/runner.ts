@@ -21,6 +21,7 @@ import { isAncestor, resolveBaselineBranch } from './identity-git.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
 import { runCrossEndSignal } from './cross-end.js'
+import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
@@ -130,12 +131,8 @@ function transition(run: RunSnapshot, outcome: string): string {
   return target
 }
 
-function isDevelopment(stageId: string, preset?: string): boolean {
-  return stageId === 'development' || preset === 'helios-development'
-}
-
 function flagUnverifiedCrossEnd(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
-  if ((stageId === 'requirements' || profile.preset === 'helios-requirements') && aggregated.output.outcome === 'needs_clarification') {
+  if (isRequirementsStage(stageId, profile.preset) && aggregated.output.outcome === 'needs_clarification') {
     // Pausing for a human is legitimate, but a cross-platform question left
     // unverified should at least be visible on the card.
     const signal = runCrossEndSignal(run)
@@ -565,7 +562,7 @@ export class HeliosService extends TypertRemoteService {
     const cwd = cwdOf(agent)
     for (const run of this.store.list(String(parent.session.id))) {
       const stage = run.workflow.stages[run.currentStage]
-      if (run.status === 'running' && isDevelopment(run.currentStage, stage && run.agents[stage.agent]?.preset)) continue
+      if (run.status === 'running' && isDevelopmentStage(run.currentStage, stage && run.agents[stage.agent]?.preset)) continue
       const target = run.repositoryTargets.find(item => item.checkpointed && item.isolated && item.path === cwd)
       const base = target?.deliveryBase ?? target?.baseHead
       const head = target?.deliveryHead ?? target?.baseHead
@@ -1078,7 +1075,7 @@ export class HeliosService extends TypertRemoteService {
       }
       const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback
       const preset = run.agents[definition.agent]?.preset
-      const designApproval = stageId === 'design' || preset === 'helios-design'
+      const designApproval = isDesignStage(stageId, preset)
       if (designApproval && output.interfaces?.length) {
         await this.publishForApproval(agent, run, output)
         const hash = hashInterfaces(output.interfaces)
@@ -1121,7 +1118,7 @@ export class HeliosService extends TypertRemoteService {
         throw new Error(`The checkpoint for ${target.sourcePath} differs from the stage result.`)
       } catch (error) {
         const development = Object.entries(run.workflow.stages).find(([id, stage]) =>
-          isDevelopment(id, run.agents[stage.agent]?.preset) && run.stages[id]?.history.some(item => item.status === 'completed'),
+          isDevelopmentStage(id, run.agents[stage.agent]?.preset) && run.stages[id]?.history.some(item => item.status === 'completed'),
         )
         // Never skip a design approval to repair a checkout before development.
         if (!development) throw error
@@ -1317,7 +1314,7 @@ export class HeliosService extends TypertRemoteService {
     const stage = run.stages[stageId]
     const profile = definition ? run.agents[definition.agent] : undefined
     if (!definition || !stage || !profile) throw new Error(`Missing stage or agent definition: ${stageId}`)
-    const designLike = stageId === 'design' || profile.preset === 'helios-design'
+    const designLike = isDesignStage(stageId, profile.preset)
     if (designLike) delete run.contractFreeze
     const discoveryStage = stageId === 'requirements' && (!run.isolationRequired || (profile.preset === 'helios-requirements' && profile.backend !== 'fork'))
     if (!discoveryStage && !await this.prepareTargets(entry, run)) return false
@@ -1327,7 +1324,7 @@ export class HeliosService extends TypertRemoteService {
     await this.ensureExternalContext(agent, run)
     const perRepository = ['design', 'development', 'review', 'testing'].includes(stageId)
       || ['helios-design', 'helios-development', 'helios-review', 'helios-testing'].includes(profile.preset)
-    const parallelReadOnly = stageId === 'design' || stageId === 'review' || ['helios-design', 'helios-review'].includes(profile.preset)
+    const parallelReadOnly = isDesignStage(stageId, profile.preset) || isReviewStage(stageId, profile.preset)
     const availableTargets = discoveryStage ? [this.primaryTarget(agent, run)] : run.repositoryTargets
     const targets = perRepository ? availableTargets : availableTargets.slice(0, 1)
     if (!targets.length) throw new Error('No repository target is available for this stage.')
@@ -1348,7 +1345,7 @@ export class HeliosService extends TypertRemoteService {
     }
     stage.history.push(execution)
     this.store.save(agent, run)
-    const checksDelivery = ['review', 'testing'].includes(stageId) || ['helios-review', 'helios-testing'].includes(profile.preset)
+    const checksDelivery = isDeliveryCheckStage(stageId, profile.preset)
     const returnToDevelopment = async () => {
       if (!checksDelivery || entry.controller.signal.aborted) return false
       const recheck = await this.changedCheckpoint(run, execution)
@@ -1382,7 +1379,7 @@ export class HeliosService extends TypertRemoteService {
       this.enforceContractGate(run, stageId, profile, aggregated)
       validateEvidence(run, stageId, profile.preset, aggregated.output, this.language())
       if (await returnToDevelopment()) return false
-      if (isDevelopment(stageId, profile.preset) && aggregated.output.outcome === 'completed') {
+      if (isDevelopmentStage(stageId, profile.preset) && aggregated.output.outcome === 'completed') {
         for (const item of execution.repositoryExecutions) {
           const target = targets.find(target => target.sourcePath === item.sourcePath)
           if (!target?.isolated || !target.checkpointed) continue
@@ -1409,7 +1406,7 @@ export class HeliosService extends TypertRemoteService {
       this.store.save(agent, run)
       // Review must never race the change collection and silently skip its
       // coverage check. Capture the real file list before advancing the stage.
-      if (isDevelopment(stageId, profile.preset)) {
+      if (isDevelopmentStage(stageId, profile.preset)) {
         await refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true })
       }
       return true
@@ -1474,7 +1471,7 @@ export class HeliosService extends TypertRemoteService {
   }
 
   private async enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
-    const reviewLike = stageId === 'review' || profile.preset === 'helios-review'
+    const reviewLike = isReviewStage(stageId, profile.preset)
     if (reviewLike && run.coverage) {
       const settings = this.config(agent).checks
       if (settings.enabled) {
@@ -1509,7 +1506,7 @@ export class HeliosService extends TypertRemoteService {
           '决策表取值组合超过 5000 格，无法完整校验；请缩小取值域或拆分为多张契约后重试。',
           'The decision table exceeds 5,000 combinations and cannot be checked completely. Reduce the value domains or split the contract before retrying.'))
       }
-      if (stageId === 'requirements' || profile.preset === 'helios-requirements') {
+      if (isRequirementsStage(stageId, profile.preset)) {
         run.clarifications = buildClarifications(aggregated.output.contract, evaluation, this.language())
       }
       if (evaluation.undefinedCells.length) {
@@ -1585,7 +1582,7 @@ export class HeliosService extends TypertRemoteService {
         throw new Error(`Agent stopped with ${result.stopReason}${detail ? `: ${detail}` : ''}`)
       }
       const output = parseOutput(result.structured, definition.outcomes)
-      if ((stageId === 'testing' || profile.preset === 'helios-testing') && output.outcome === 'passed') {
+      if (isTestingStage(stageId, profile.preset) && output.outcome === 'passed') {
         bindPassedChecksToHost(output, this.childSessionEvents(activation.childId))
       }
       validateEvidence(run, stageId, profile.preset, output, this.language())
