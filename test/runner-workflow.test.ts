@@ -59,6 +59,15 @@ describe('HeliosService workflow contracts', () => {
   let isolated = false
   let calls: AgentId[]
   let activationOptions: Array<Record<string, unknown>>
+  let ctx: Context
+  let activationSeq = 0
+  let childIds: string[]
+  let listenersDuringActivation = 0
+
+  const hookCount = (): number => {
+    const hooks = (ctx.events as unknown as { _hooks?: Record<string, unknown[]> })._hooks?.['session/event']
+    return hooks?.length ?? 0
+  }
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'helios-runner-'))
@@ -70,6 +79,9 @@ describe('HeliosService workflow contracts', () => {
     isolated = false
     calls = []
     activationOptions = []
+    activationSeq = 0
+    childIds = []
+    listenersDuringActivation = 0
     vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
 
@@ -82,7 +94,36 @@ describe('HeliosService workflow contracts', () => {
     vi.restoreAllMocks()
   })
 
-  function setup(responses: Responses, testingEnabled: boolean | undefined = false, explicit: Partial<Record<AgentId, boolean>> = {}, inheritTesting = false): void {
+  /** What one fake child emits while it is alive, and how it ends. */
+  interface ChildScript {
+    events?: ReadonlyArray<Record<string, unknown>>
+    stopReason?: string
+  }
+
+  interface ChildScriptInput {
+    id: AgentId
+    attempt: number
+    cwd: string
+    childId: string
+  }
+
+  /** Default child behavior: a testing stage records one successful shell run. */
+  const defaultChildScript = (input: ChildScriptInput): ChildScript => input.id === 'testing'
+    ? {
+      events: [
+        { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-test', name: 'bash', arguments: JSON.stringify({ command: 'pnpm test' }) } },
+        { type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: 'call-test', isError: false, content: [] } } },
+      ],
+    }
+    : {}
+
+  function setup(
+    responses: Responses,
+    testingEnabled: boolean | undefined = false,
+    explicit: Partial<Record<AgentId, boolean>> = {},
+    inheritTesting = false,
+    childScript: (input: ChildScriptInput) => ChildScript = defaultChildScript,
+  ): void {
     const attempts = new Map<AgentId, number>()
     agent = {
       session: {
@@ -91,17 +132,9 @@ describe('HeliosService workflow contracts', () => {
         snapshotEvents: () => [],
       },
     } as unknown as Agent
-    const ctx = new Context()
-    ctx.provide('agents', {
-      get: () => ({
-        session: {
-          snapshotEvents: () => [
-            { type: 'tool/call', data: { callId: 'call-test', name: 'bash', arguments: JSON.stringify({ command: 'pnpm test' }) } },
-            { type: 'tool/result', data: { message: { toolCallId: 'call-test', isError: false, content: [] } } },
-          ],
-        },
-      }),
-    } as unknown as Context['agents'])
+    // No `agents` registry: a disposed child is exactly this unreadable, so any
+    // implementation that reads it after the result settles must fail the tests.
+    ctx = new Context()
     const subagents = {
       rootOf: () => agent,
       startActivation: async (options: { label: string } & Record<string, unknown>) => {
@@ -113,9 +146,24 @@ describe('HeliosService workflow contracts', () => {
         if (isolated && id === 'development') writeFileSync(join(String(options.cwd), 'feature'), String(attempt))
         const structured = responses[id]?.[attempt - 1]
         if (!structured) throw new Error(`No fake response for ${id} attempt ${attempt}`)
+        // Concurrent repositories share the stage attempt, so the serial suffix
+        // keeps every child identity unique and therefore isolatable.
+        const childId = `child-${id}-${attempt}-${++activationSeq}`
+        childIds.push(childId)
+        const scripted = childScript({ id, attempt, cwd: String(options.cwd), childId })
         return {
-          childId: `child-${id}-${attempt}`,
-          result: Promise.resolve({ stopReason: 'completed', structured }),
+          childId,
+          result: new Promise(resolve => {
+            // DSH disposes the child before settling the result; the events must
+            // be emitted while the plugin's live subscription is still attached.
+            setTimeout(() => {
+              listenersDuringActivation = Math.max(listenersDuringActivation, hookCount())
+              for (const event of scripted.events ?? []) {
+                ctx.emit('session/event', { id: childId } as never, event as never)
+              }
+              resolve({ stopReason: scripted.stopReason ?? 'completed', output: [], structured })
+            }, 0)
+          }),
           dispose: async () => {},
         }
       },
@@ -160,6 +208,75 @@ describe('HeliosService workflow contracts', () => {
   })
 
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+
+  it('fails a passed testing stage without host-recorded shell evidence', async () => {
+    setup(successfulResponses(), true, {}, false, () => ({ events: [] }))
+    const started = await service!.start(agent, 'deliver a feature')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, started.id)
+    const paused = await waitFor(started.id, run => run.status === 'paused')
+    expect(paused.currentStage).toBe('testing')
+    const execution = paused.stages.testing!.history.at(-1)!
+    const reason = 'Test check "unit" has no successful host-recorded shell execution for command: pnpm test.'
+    expect(execution.repositoryExecutions[0]?.error).toContain(reason)
+    expect(paused.error).toContain(reason)
+    expect(execution.repositoryExecutions[0]?.output).toBeUndefined()
+  })
+
+  it('isolates concurrent repository failures', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    // Git baselines without isolation: both stages then run in their own source
+    // directory, which is what the scripted child keys on.
+    for (const path of [workspace, sibling]) {
+      git(path, 'init', '-q')
+      git(path, 'config', 'user.name', 'Helios Test')
+      git(path, 'config', 'user.email', 'helios@example.test')
+      git(path, 'add', '-A')
+      git(path, 'commit', '--allow-empty', '-qm', 'base')
+    }
+    const responses = successfulResponses()
+    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling] }]
+    // The fake keys attempts per agent, so both concurrent repositories need a
+    // response; the scripted failure overrides the response either way.
+    responses.design = [completed(), completed()]
+    setup(responses, true, {}, false, ({ id, cwd }) => id !== 'design'
+      ? {}
+      : {
+        stopReason: 'error',
+        events: [{
+          type: 'turn/end',
+          data: cwd.endsWith('sibling')
+            ? { turn: 1, reason: { kind: 'error', error: { code: 'STREAM_CLOSED', message: 'stream closed by the provider' } } }
+            : { turn: 1, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE', message: 'DeepSeek Messages stream: tool input is invalid JSON' } } },
+        }],
+      })
+    const started = await service!.start(agent, 'isolate concurrent failures')
+    const paused = await waitFor(started.id, run => run.status === 'paused')
+    const executions = paused.stages.design!.history[0]!.repositoryExecutions
+    expect(executions).toHaveLength(2)
+    const errors = executions.map(item => item.error ?? '')
+    expect(errors.filter(error => error.includes('MALFORMED_RESPONSE: DeepSeek Messages stream: tool input is invalid JSON'))).toHaveLength(1)
+    expect(errors.filter(error => error.includes('STREAM_CLOSED: stream closed by the provider'))).toHaveLength(1)
+    expect(paused.error).toMatch(/MALFORMED_RESPONSE|STREAM_CLOSED/)
+    expect(new Set(childIds.filter(childId => childId.startsWith('child-design'))).size).toBe(2)
+  })
+
+  it('does not accumulate session/event listeners across stages', async () => {
+    setup(successfulResponses(), true)
+    const started = await service!.start(agent, 'deliver a feature')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
+    // Stages ran sequentially: one live subscription per activation, never more.
+    expect(listenersDuringActivation).toBe(1)
+    expect(hookCount()).toBe(0)
+    await service!.approve(agent, testing.id)
+    await waitFor(started.id, run => run.status === 'completed')
+    expect(hookCount()).toBe(0)
+  })
+
   it('records rejection feedback and reruns the rejected stage', async () => {
     const responses = successfulResponses()
     responses.design = [completed(), completed()]

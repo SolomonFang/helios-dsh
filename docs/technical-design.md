@@ -14,7 +14,7 @@
 |---|---|---|
 | 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
 | 编排 | src/runner.ts | `HeliosService`：启动、阶段循环、审批、门禁、聚合、重试、恢复 |
-| 编排辅助 | src/prompt.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts | 阶段提示词构建、验收证据校验、交付模式推导、阶段产物落盘、阶段判定 |
+| 编排辅助 | src/prompt.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts | 阶段提示词构建、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取 |
 | 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
 | 身份 | src/identity.ts、src/identity-git.ts | 标题解析、分支候选、基线祖先校验 |
 | 需求包 | src/spec.ts、src/card-check.ts | 文档/表格读取、章节与空栏、外部需求卡命令 |
@@ -29,6 +29,8 @@
 | 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览 |
 
 子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
+
+本地子 Agent 在 `activation.result` 落定**之前**就被 dispose 并从 `ctx.agents` 注销，因此会话事件必须在其存活期订阅采集（`src/child-events.ts`）：启动成功后立即按 childId 订阅 `session/event`，回填一次自有事件并按 `seq` 去重，`finally` 中解除。结果返回后不再读注册表；失败详情、兜底文本与测试证据全部取自该缓冲。
 
 ## 3. 运行状态机
 
@@ -124,7 +126,8 @@ requirements → design → [人工批准] → development → review → testin
 - 开发完成后先采集真实变更清单，再进入评审；清单缺失、读取失败或截断会阻塞评审，不能静默跳过交叉核对。
 - 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding（不阻塞）；其他仓库的文件不能抵消本仓矛盾。
 - 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据；`deferred` 项同样强制人工确认后才完成。
-- 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool`，模型仅填写成功文本不能通过。
+- 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool`，模型仅填写成功文本不能通过。该 `tool/call` / `tool/result` 来自子 Agent 存活期采集的会话事件（结果返回时子 Agent 已注销），无匹配证据时仍抛出“无宿主记录”的原因并失败。
+- 阶段失败详情优先级：`result.diagnostic` → 存活期采集到的最末 `turn/end` provider 错误（`<code>: <message>`）→ 通用兜底句；只要写入了 `<stage>-<attempt>-text-only.md`，文案就追加 `; its text reply was saved to <path>`。兜底文本取 `result.output` 的文本块，缺失时回退到已采集的 `assistant/attempt` 流式文本或最近一条 committed 消息文本。
 
 ## 6. 关键算法
 
@@ -170,6 +173,7 @@ workflows:{ <id>: { entry, stages } }
 
 - `pnpm check`：typecheck → build → test → market 索引校验 → 打包校验。
 - 测试使用 fake subagents、fake CLI、真实 git 临时仓库；覆盖状态机、门禁、契约、覆盖矩阵、回写、隔离与合并恢复。
+- 子会话事件的测试线：fake `startActivation` 先 `ctx.emit('session/event', …)` 派发事件、后 resolve 结果，且不提供 `ctx.agents` 注册表，真实复现“结果返回时子 agent 已消失”。`test/child-events.test.ts` 覆盖投影、失败详情格式、文本救援、订阅建立与解除、按 childId 隔离、fork 种子切分（`isOwnSeq`）、注册表缺失降级、缓冲上界与去重；`test/stage-failure.test.ts` 覆盖 MALFORMED 失败详情、diagnostic 优先级、completed turn 覆盖更早错误、流式文本落盘与监听器不累积；`test/runner-workflow.test.ts` 覆盖 testing 阶段证据绑定成功、证据缺失仍失败、多仓并发错误互不串扰。
 - 两个产物契约测试防止安装回归：客户端包只允许浏览器基座依赖；Host 产物不得 import `@deepseek-ai/*`。
 
 ## 11. 已知限制与路线图
@@ -178,4 +182,5 @@ workflows:{ <id>: { entry, stages } }
 - 接口回写 `update` 为整段替换，依赖文档 round-trip 稳定；读回失败可自动恢复，但进程在写入后崩溃的跨系统补偿未实现，旧段留档可手工回滚。
 - PRD 正文不回写；需求变更只能通过 revision 漂移暂停提示。
 - 需求卡校验不内置任何外部协议，由使用方配置命令。
+- 子会话事件回填使用 `ownEvents()`（dsh-session 标注 deprecated），仅在 activation 起始调用一次：它是唯一能按 fork 种子切分自有事件的公开读取；实时路径全部走 `session/event` 订阅。provider 若在 teardown 阶段失败而没有提交 `turn/end`，仍然只能回退到通用兜底句。
 - 后续方向：并行泳道、联调门禁、PRD 正文写回、写入后崩溃的跨系统补偿。

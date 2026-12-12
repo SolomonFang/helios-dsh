@@ -26,6 +26,7 @@ import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirements
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
+import { captureChildEvents, type ChildEventCapture } from './child-events.js'
 import { applyClarificationAnswers, buildClarifications, formatClarificationFeedback } from './clarify.js'
 import { evaluateCoverage } from './coverage.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
@@ -56,7 +57,8 @@ function reworkTarget(definition: WorkflowStage, outcome: string): string | unde
 }
 
 /** Concatenate the assistant's text blocks; used to salvage a text-only reply. */
-function assistantText(blocks: ReadonlyArray<unknown>): string {
+function assistantText(blocks: ReadonlyArray<unknown> | undefined): string {
+  if (!Array.isArray(blocks)) return ''
   const parts: string[] = []
   for (const block of blocks) {
     const record = block as { type?: unknown; text?: unknown }
@@ -1604,6 +1606,7 @@ export class HeliosService extends TypertRemoteService {
     execution.repositoryExecutions.push(repositoryExecution)
     this.store.save(agent, run)
     let activation: SubagentActivation | undefined
+    let capture: ChildEventCapture | undefined
     const timer = setTimeout(() => {
       entry.reason = 'timeout'
       entry.controller.abort()
@@ -1631,23 +1634,32 @@ export class HeliosService extends TypertRemoteService {
         delivery: 'caller',
         signal: entry.controller.signal,
       })
+      // DSH disposes a local child (removing it from ctx.agents) before it
+      // settles activation.result, so the child's log must be observed while it
+      // is still alive; every registry read after the result is undefined.
+      capture = captureChildEvents(this.ctx, activation.childId)
+      const childCapture = capture
       repositoryExecution.childSessionId = String(activation.childId)
       this.store.save(agent, run)
       const result = await activation.result
       if (result.stopReason !== 'completed' || result.structured === undefined) {
-        // A local subagent result carries no diagnostic, so read the child's own
-        // turn/end error; otherwise the card can only say "stopped with error".
-        // A finished turn that never called the output tool is the other common
-        // failure: keep its text so the work is not lost.
-        const text = assistantText(result.output)
+        // A local subagent result carries no diagnostic, so use the child's own
+        // turn/end provider error captured during its lifetime; otherwise the
+        // card can only say "stopped with error". A finished turn that never
+        // called the output tool is the other common failure: keep its text
+        // (committed or streamed) so the work is not lost.
+        const text = assistantText(result.output) || childCapture.salvageText() || ''
         const saved = text ? await writeStageArtifact(run.id, stageId, execution.attempt, text, '-text-only') : undefined
-        const detail = result.diagnostic ?? this.childFailureDetail(activation.childId)
-          ?? `the agent finished without calling the structured output tool${saved ? `; its text reply was saved to ${saved}` : ''}`
-        throw new Error(`Agent stopped with ${result.stopReason}${detail ? `: ${detail}` : ''}`)
+        const detail = result.diagnostic?.trim()
+          || childCapture.failureDetail()
+          || 'the agent finished without calling the structured output tool'
+        throw new Error(
+          `Agent stopped with ${result.stopReason}: ${detail}${saved ? `; its text reply was saved to ${saved}` : ''}`,
+        )
       }
       const output = parseOutput(result.structured, definition.outcomes)
       if (isTestingStage(stageId, profile.preset) && output.outcome === 'passed') {
-        bindPassedChecksToHost(output, this.childSessionEvents(activation.childId))
+        bindPassedChecksToHost(output, childCapture.events())
       }
       validateEvidence(run, stageId, profile.preset, output, this.language())
       repositoryExecution.output = output
@@ -1665,6 +1677,7 @@ export class HeliosService extends TypertRemoteService {
       throw error
     } finally {
       clearTimeout(timer)
+      capture?.dispose()
       if (activation) {
         try {
           await activation.dispose()
@@ -1673,35 +1686,6 @@ export class HeliosService extends TypertRemoteService {
         }
       }
     }
-  }
-
-  private childSessionEvents(childId?: string | number): ReadonlyArray<{ type?: unknown; data?: unknown }> {
-    if (childId === undefined) return []
-    try {
-      return this.ctx.agents.get(String(childId) as never)?.session.snapshotEvents() ?? []
-    } catch {
-      return []
-    }
-  }
-
-  /** Last provider error recorded on a child session, if one is readable. */
-  private childFailureDetail(childId?: string | number): string | undefined {
-    if (childId === undefined) return undefined
-    try {
-      const events = this.childSessionEvents(childId)
-      for (const event of [...events].reverse()) {
-        if (event.type !== 'turn/end') continue
-        const data = event.data as { reason?: { kind?: string; error?: { message?: unknown; code?: unknown } } }
-        const reason = data.reason
-        if (reason?.kind !== 'error') return undefined
-        const code = typeof reason.error?.code === 'string' ? reason.error.code : ''
-        const message = typeof reason.error?.message === 'string' ? reason.error.message : ''
-        return [code, message].filter(Boolean).join(': ') || undefined
-      }
-    } catch {
-      return undefined
-    }
-    return undefined
   }
 
   /**
