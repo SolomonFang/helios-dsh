@@ -179,6 +179,7 @@ workflows:{ <id>: { entry, stages } }
 - 测试使用 fake subagents、fake CLI、真实 git 临时仓库；覆盖状态机、门禁、契约、覆盖矩阵、回写、隔离与合并恢复。
 - 子会话事件的测试线：fake `startActivation` 先 `ctx.emit('session/event', …)` 派发事件、后 resolve 结果，且不提供 `ctx.agents` 注册表，真实复现“结果返回时子 agent 已消失”。`test/child-events.test.ts` 覆盖投影、失败详情格式、文本救援、订阅建立与解除、按 childId 隔离、fork 种子切分（`isOwnSeq`）、注册表缺失降级、缓冲上界与去重；`test/stage-failure.test.ts` 覆盖 MALFORMED 失败详情、diagnostic 优先级、completed turn 覆盖更早错误、流式文本落盘与监听器不累积；`test/runner-workflow.test.ts` 覆盖 testing 阶段证据绑定成功、证据缺失仍失败、多仓并发错误互不串扰。
 - 两个产物契约测试防止安装回归：客户端包只允许浏览器基座依赖；Host 产物不得 import `@deepseek-ai/*`。
+- `test/client-components.test.tsx` 在 jsdom 中通过真实 React DOM 渲染验证审批命令、失败反馈、设置保存、diff 异步加载/重试和确认框焦点行为，不只测试逻辑辅助函数；Windows CI 也执行该文件。
 
 ## 11. 已知限制与路线图
 

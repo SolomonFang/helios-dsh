@@ -23,6 +23,8 @@
 
 ### Added
 
+- **Real React DOM component tests**: a jsdom suite renders the approval card, settings, diff body and inline confirmation. It verifies pinned approve/reject commands, preserved failure feedback, auto-dispatch and repository/prompt saves, historical diff loading and retry, and Escape/focus restoration. Windows CI runs the same suite, and the client coverage baseline rises with these behavior tests.
+
 - **Coverage ratchet and command-routing tests**: `pnpm test:coverage` reports V8 coverage and enforces separate Host, critical-module and client baselines; `pnpm check` now runs this gate. Direct tests cover every delivery-control command and the status, list, configuration, artifact and summary render paths. Coverage files stay under the ignored `.tmp` directory.
 
 - **Host-owned test output**: passed checks now use bounded text captured from the matching Shell result instead of preserving model-written output, and `verification.outputHash` stores the full result's SHA-256 for audit. Empty host output no longer leaves a model success claim behind.
@@ -130,7 +132,7 @@
 
 ### Tests
 
-- 499 tests across 55 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 506 tests across 56 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 
