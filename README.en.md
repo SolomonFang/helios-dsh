@@ -159,6 +159,7 @@ New Helios data directories use `0700` and the SQLite database uses `0600` where
 pnpm typecheck
 pnpm build
 pnpm test
+pnpm test:coverage  # V8 coverage with separate Host, critical-module and client baselines
 pnpm check
 ```
 

@@ -4,7 +4,7 @@ import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import type { Context } from '@deepseek-ai/cordis'
 import { registerCommands } from '../src/commands.js'
 import type { HeliosService } from '../src/runner.js'
-import { makeRun } from './helpers.js'
+import { makeExecution, makeRun } from './helpers.js'
 
 type Handler = (input: { agent: Agent; rawInput: string }) => Promise<CommandResult>
 
@@ -21,9 +21,13 @@ function harness() {
     calls.push({ method: name, args })
     return Promise.resolve(result)
   }
+  const completed = makeRun({ status: 'completed', currentStage: 'testing' })
+  completed.stages.testing!.history = [makeExecution(1, {
+    output: { outcome: 'passed', summary: 'All checks passed', artifact: '# Test artifact', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
+  })]
   const service = {
     start: method('start', makeRun()),
-    get: method('get', makeRun()),
+    get: method('get', completed),
     listRuns: method('listRuns', []),
     listAllRuns: method('listAllRuns', []),
     listAllRunItems: method('listAllRunItems', []),
@@ -31,6 +35,7 @@ function harness() {
     inspectRun: method('inspectRun', makeRun()),
     approve: method('approve', makeRun()),
     reject: method('reject', makeRun()),
+    clarify: method('clarify', makeRun()),
     pause: method('pause', makeRun()),
     resume: method('resume', makeRun()),
     retry: method('retry', makeRun()),
@@ -43,7 +48,16 @@ function harness() {
     fix: method('fix', makeRun()),
     abort: method('abort', makeRun()),
     refreshChanges: method('refreshChanges', makeRun()),
-    config: method('config', { repositoryRoots: [], agents: {}, workflows: {}, sources: [] }),
+    config: (...args: unknown[]) => {
+      calls.push({ method: 'config', args })
+      return {
+        repositoryRoots: [],
+        agents: { requirements: { description: 'Requirements', preset: 'helios-requirements', backend: 'spawn' } },
+        workflows: { default: { entry: 'requirements', stages: { requirements: { agent: 'requirements', enabled: true } } } },
+        sources: [],
+      }
+    },
+    language: () => 'en',
   } as unknown as HeliosService
   registerCommands(ctx, service)
   if (!handler) throw new Error('command handler was not registered')
@@ -94,5 +108,55 @@ describe('/helios command parsing', () => {
     const result = await run('/helios nope')
     expect(result.kind).toBe('error')
     expect(result.kind === 'error' ? result.text : '').toContain('Unknown action: nope')
+  })
+
+  it('routes every delivery control to its service method', async () => {
+    const { run, calls } = harness()
+    const actions = [
+      ['approve --run run-1', 'approve'],
+      ['reject --run run-1 revise', 'reject'],
+      ['clarify --run run-1 {"CL-1":"default"}', 'clarify'],
+      ['pause run-1', 'pause'],
+      ['resume --run run-1 continue', 'resume'],
+      ['retry --run run-1 retry', 'retry'],
+      ['cancel run-1', 'cancel'],
+      ['delete run-1', 'delete'],
+      ['apply run-1', 'apply'],
+      ['discard run-1', 'discard'],
+      ['rebase run-1', 'rebase'],
+      ['merge run-1', 'merge'],
+      ['fix run-1', 'fix'],
+      ['abort run-1', 'abort'],
+      ['changes run-1', 'refreshChanges'],
+    ] as const
+    for (const [input, method] of actions) {
+      const result = await run(`/helios ${input}`)
+      expect(result.kind, `${input}: ${result.kind === 'error' ? result.text : ''}`).toBe('success')
+      expect(calls.at(-1)?.method).toBe(method)
+      expect(method === 'approve' ? calls.at(-1)?.args[1] : calls.at(-1)?.args.at(-1)).toBe('run-1')
+    }
+  })
+
+  it('renders status, run lists, configuration, artifacts and the result summary', async () => {
+    const { run, calls } = harness()
+    for (const input of [
+      'status run-1',
+      'runs',
+      'runs --all',
+      'attention',
+      'inspect run-1 --json',
+      'agents',
+      'workflows',
+      'artifact testing',
+      'summary run-1',
+    ]) {
+      const result = await run(`/helios ${input}`)
+      expect(result.kind, `${input}: ${result.kind === 'error' ? result.text : ''}`).toBe('success')
+      expect(result.kind === 'success' ? result.text : '').toBeTruthy()
+    }
+    expect(calls.map(call => call.method)).toEqual([
+      'get', 'listRuns', 'listAllRuns', 'listAllRunItems', 'attentionCount',
+      'inspectRun', 'config', 'config', 'get', 'get',
+    ])
   })
 })

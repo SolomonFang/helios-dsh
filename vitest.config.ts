@@ -12,6 +12,14 @@ export default defineConfig({
       reporter: ['text', 'json-summary'],
       reportsDirectory: '.tmp/coverage',
       reportOnFailure: true,
+      thresholds: {
+        '**/src/*.ts': { statements: 83, branches: 71, functions: 84, lines: 86 },
+        '**/src/runner.ts': { statements: 76, branches: 68, functions: 75, lines: 80 },
+        '**/src/integration.ts': { statements: 84, branches: 70, functions: 87, lines: 86 },
+        '**/src/isolation.ts': { statements: 80, branches: 67, functions: 90, lines: 84 },
+        '**/src/run-store.ts': { statements: 86, branches: 78, functions: 95, lines: 89 },
+        '**/src/client/**': { statements: 16, branches: 10, functions: 15, lines: 16 },
+      },
     },
   },
 })

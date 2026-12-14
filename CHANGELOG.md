@@ -23,6 +23,8 @@
 
 ### Added
 
+- **Coverage ratchet and command-routing tests**: `pnpm test:coverage` reports V8 coverage and enforces separate Host, critical-module and client baselines; `pnpm check` now runs this gate. Direct tests cover every delivery-control command and the status, list, configuration, artifact and summary render paths. Coverage files stay under the ignored `.tmp` directory.
+
 - **Host-owned test output**: passed checks now use bounded text captured from the matching Shell result instead of preserving model-written output, and `verification.outputHash` stores the full result's SHA-256 for audit. Empty host output no longer leaves a model success claim behind.
 
 - **Configurable impact-map enforcement and private run tombstones**: `checks.onMismatch: block` rejects a review when declared impact differs from the real diff; the default `warn` remains compatible. Sensitive files withheld from diff review now block approval instead of allowing a complete-review claim. New Helios data directories and the SQLite database use owner-only permissions where supported. Deleting a run now stores a minimal tombstone without its task, requirement contents, artifacts, approvals or repository paths, while retaining deletion semantics that prevent session replay from restoring it. Historical Host session-log events are outside the plugin's deletion control.
@@ -128,7 +130,7 @@
 
 ### Tests
 
-- 497 tests across 55 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 499 tests across 55 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

@@ -185,8 +185,9 @@ checks:
 ```bash
 pnpm typecheck
 pnpm build
-pnpm test        # vitest
-pnpm check       # typecheck + build + test + 索引/打包校验
+pnpm test           # vitest
+pnpm test:coverage  # V8 覆盖率 + Host/关键模块/客户端分层防回退门槛
+pnpm check          # typecheck + build + 覆盖率测试 + 索引/打包校验
 ```
 
 ## 文档

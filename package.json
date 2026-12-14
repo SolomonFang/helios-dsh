@@ -46,7 +46,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm build && pnpm test && pnpm market:check && pnpm pack:check",
+    "check": "pnpm typecheck && pnpm build && pnpm test:coverage && pnpm market:check && pnpm pack:check",
     "prepare": "pnpm build",
     "market:index": "node scripts/market-index.mjs",
     "market:check": "node scripts/market-index.mjs .tmp/market-index.json && node scripts/market-check.mjs .tmp/market-index.json",
