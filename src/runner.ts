@@ -34,8 +34,9 @@ import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { buildLanePlan } from './lanes.js'
 import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
 import { evaluateContract } from './contract.js'
-import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
-import { assertDeliveryCheckpoint, checkpointDelivery, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { discoverRepositories } from './repository.js'
+import { assertDeliveryCheckpoint, checkpointDelivery, removeRepositoryTargets } from './isolation.js'
+import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
@@ -636,9 +637,7 @@ export class HeliosService extends TypertRemoteService {
   }
 
   private primaryTarget(agent: Agent, run: RunSnapshot): RepositoryTarget {
-    const primary = run.repositoryDiscovery?.repositories.find(repository => repository.primary)
-    const sourcePath = primary?.path ?? cwdOf(agent)
-    return { sourcePath, path: sourcePath, isolated: false, ...(run.baseRevision ? { baseRevision: run.baseRevision } : {}) }
+    return primaryRepositoryTarget(run, cwdOf(agent))
   }
 
   private canPrepareTargets(entry: ActiveRun, run: RunSnapshot): boolean {
@@ -647,86 +646,18 @@ export class HeliosService extends TypertRemoteService {
   }
 
   private async prepareTargets(entry: ActiveRun, run: RunSnapshot, selectedPaths?: string[]): Promise<boolean> {
-    const targets: RepositoryTarget[] = []
-    try {
-      return await this.collectTargets(entry, run, targets, selectedPaths).finally(async () => {
-        // Committed targets have been transferred to the run and cleared from this list.
-        if (targets.length) await removeRepositoryTargets(targets).catch(error =>
-          this.ctx.logger.warn('Helios target preparation cleanup failed for %o: %o', targets.map(target => target.path), error))
-      })
-    } catch (error) {
-      if (this.canPrepareTargets(entry, run)) throw error
-      return false
-    }
-  }
-
-  private async collectTargets(entry: ActiveRun, run: RunSnapshot, targets: RepositoryTarget[], selectedPaths?: string[]): Promise<boolean> {
     const agent = entry.parent
-    if (!this.canPrepareTargets(entry, run)) return false
-    const prepared = new Map(run.repositoryTargets.map(target => [target.sourcePath, target]))
-    if (run.isolationRequired && run.repositoryTargets.some(target => !target.isolated && !run.originalWorkspaceConsent?.includes(target.sourcePath))) {
-      throw new Error('Required isolation has an original workspace without recorded consent.')
-    }
-    if (prepared.size && !(run.isolationRequired && selectedPaths?.length)) return true
-    const primary = this.primaryTarget(agent, run)
-    const primaryPath = await normalizeRepositoryPath(primary.sourcePath, run.preflight?.workspace ?? cwdOf(agent))
-    const available = [...new Set([...(run.repositoryDiscovery?.repositories.map(repository => repository.path) ?? []), primaryPath])]
-    const requested = selectedPaths?.length ? [...new Set(selectedPaths)] : [primary.sourcePath]
-    const paths: string[] = []
-    for (const path of requested) {
-      const normalized = await normalizeRepositoryPath(path, run.preflight?.workspace ?? cwdOf(agent))
-      if (!this.canPrepareTargets(entry, run)) return false
-      // Prefer an exact repository match, then the most specific containing root
-      // so a nested repository is never widened to its parent checkout.
-      const match = available.find(root => root === normalized)
-        ?? available.filter(root => pathCovers(root, normalized)).sort((left, right) => right.length - left.length)[0]
-      if (!match) throw new Error(`Requirements selected an undiscovered or unauthorized repository: ${path}`)
-      if (!paths.includes(match)) paths.push(match)
-    }
-    // A custom requirements agent may have written in its initial checkout. Never
-    // silently drop that worktree or run later stages against a discarded selection.
-    if ([...prepared.keys()].some(path => !paths.includes(path))) {
-      throw new Error('The requirements agent selected repositories that exclude its prepared workspace. Use the read-only requirements preset to select a different workspace and start a new run.')
-    }
-    const baselines = new Map<string, ReturnType<typeof captureWorkspaceBaseline>>()
-    if (run.isolationRequired) {
-      const blocked: string[] = []
-      for (const path of paths) {
-        if (prepared.has(path)) continue
-        const check = captureWorkspaceBaseline(path)
-        baselines.set(path, check)
-        const baseline = await check
-        if (!this.canPrepareTargets(entry, run)) return false
-        if ((!baseline?.revision || baseline.dirty) && !run.originalWorkspaceConsent?.includes(path)) blocked.push(path)
-      }
-      if (blocked.length) {
-        run.isolationBlockId = randomUUID()
-        run.isolationBlockedPaths = blocked
-        run.status = 'paused'
-        run.error = `Worktree isolation requires a clean Git baseline. Blocked directories:\n${blocked.join('\n')}\nCommit or clean pending changes. For a directory without Git HEAD, initialize Git if needed and create its first commit. Then retry isolation with /helios resume --run ${run.id}\nTo allow this run to write to the listed original directories, enter:\n/helios resume --run ${run.id} --allow-original ${run.isolationBlockId}`
-        this.store.save(agent, run)
-        return false
-      }
-    }
-    for (const sourcePath of paths) {
-      if (prepared.has(sourcePath)) continue
-      const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true, baselines.get(sourcePath), deliveryRequirementId(run))
-      targets.push(target)
-      if (!this.canPrepareTargets(entry, run)) return false
-      if (run.isolationRequired && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {
-        throw new Error(`Original workspace lacks isolation consent: ${sourcePath}`)
-      }
-    }
-    delete run.isolationBlockId
-    delete run.isolationBlockedPaths
-    for (const target of targets) prepared.set(target.sourcePath, target)
-    run.repositoryTargets = paths.map(path => prepared.get(path)!)
-    if (targets.some(target => target.isolated)) run.deliveryState = 'pending'
-    const warnings = targets.flatMap(target => target.warning ? [target.warning] : [])
-    if (run.preflight && warnings.length) run.preflight.warnings = [...new Set([...run.preflight.warnings, ...warnings])]
-    targets.length = 0
-    this.store.save(agent, run)
-    return true
+    return prepareRunTargets({
+      agent,
+      run,
+      canPrepare: () => this.canPrepareTargets(entry, run),
+      workspace: () => run.preflight?.workspace ?? cwdOf(agent),
+      isolationEnabled: () => run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true,
+      isolationRequired: () => Boolean(run.isolationRequired),
+      save: () => this.store.save(agent, run),
+      cleanup: async targets => removeRepositoryTargets(targets).catch(error =>
+        this.ctx.logger.warn('Helios target preparation cleanup failed for %o: %o', targets.map(target => target.path), error)),
+    }, selectedPaths)
   }
 
   private conflictFixProfile(agent: Agent): AgentDefinition | undefined {

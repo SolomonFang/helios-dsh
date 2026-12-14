@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **Storage and target-preparation boundaries**: card replay projection and deletion redaction now live in `run-projection.ts`, while repository authorization and Worktree target preparation live in `target-preparation.ts`. `run-store.ts` keeps its public `cardRecordOf` export and `runner.ts` keeps the same state behavior, so this is an internal maintainability refactor with no workflow or persistence contract change.
+
 - **Safe standard-mode defaults**: the built-in standard workflow now enables testing and final human acceptance, matching the safe path already used by fast and strict modes. Existing run snapshots remain unchanged, and explicit YAML or Profile testing bypasses still take precedence. The shipped example and settings copy now describe the quality-complete default instead of requiring users to discover an opt-in.
 - **Delivery effort visibility**: run results summarize stage executions, rework cycles and recorded execution duration; each stage artifact also shows its attempt duration and rework count. These metrics use existing timestamps and add no telemetry or model-content collection.
 
