@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **Storage, target-preparation and workflow-rule boundaries**: card replay projection and deletion redaction now live in `run-projection.ts`, repository authorization and Worktree target preparation in `target-preparation.ts`, pure state/concurrency helpers in `workflow-helpers.ts`, and design/review/contract gates in `stage-gates.ts`. Existing public exports and state behavior remain unchanged; per-module coverage baselines follow the new file boundaries.
+- **Storage, target-preparation and workflow-rule boundaries**: card replay projection and deletion redaction now live in `run-projection.ts`, repository authorization and Worktree target preparation in `target-preparation.ts`, pure state/concurrency helpers in `workflow-helpers.ts`, design/review/contract gates in `stage-gates.ts`, and approval decisions plus revision freshness checks in `approval.ts`. Existing public exports, serialized command behavior and state transitions remain unchanged; per-module coverage baselines follow the new file boundaries.
 
 
 - **Safe standard-mode defaults**: the built-in standard workflow now enables testing and final human acceptance, matching the safe path already used by fast and strict modes. Existing run snapshots remain unchanged, and explicit YAML or Profile testing bypasses still take precedence. The shipped example and settings copy now describe the quality-complete default instead of requiring users to discover an opt-in.

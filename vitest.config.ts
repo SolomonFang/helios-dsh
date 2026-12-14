@@ -15,7 +15,8 @@ export default defineConfig({
       thresholds: {
         '**/src/*.ts': { statements: 84, branches: 73, functions: 87, lines: 88 },
         '**/src/tools.ts': { statements: 81, branches: 50, functions: 84, lines: 82 },
-        '**/src/runner.ts': { statements: 74, branches: 66, functions: 74, lines: 79 },
+        '**/src/runner.ts': { statements: 73, branches: 66, functions: 71, lines: 77 },
+        '**/src/approval.ts': { statements: 85, branches: 68, functions: 100, lines: 91 },
         '**/src/stage-gates.ts': { statements: 75, branches: 58, functions: 100, lines: 81 },
         '**/src/workflow-helpers.ts': { statements: 90, branches: 84, functions: 90, lines: 100 },
         '**/src/integration.ts': { statements: 84, branches: 70, functions: 87, lines: 86 },

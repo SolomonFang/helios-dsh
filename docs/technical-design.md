@@ -14,7 +14,7 @@
 |---|---|---|
 | 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
 | 编排 | src/runner.ts | `HeliosService`：启动、阶段循环、审批、门禁、聚合、重试、恢复 |
-| 编排辅助 | src/prompt.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts | 阶段提示词构建、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁 |
+| 编排辅助 | src/prompt.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
 | 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
 | 身份 | src/identity.ts、src/identity-git.ts | 标题解析、分支候选、基线祖先校验 |
 | 需求包 | src/spec.ts、src/card-check.ts | 文档/表格读取、章节与空栏、外部需求卡命令 |

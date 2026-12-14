@@ -1,0 +1,219 @@
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { PublishRecord, RepositoryTarget, ResolvedConfig, RunSnapshot, StageExecution, StageOutput } from './domain.js'
+import { latestOutput } from './format.js'
+import { assertDeliveryCheckpoint } from './isolation.js'
+import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
+import { captureRevision } from './revision.js'
+import { isDesignStage, isDevelopmentStage } from './stage-kind.js'
+import { approvalGateApplies } from './verification.js'
+import { normalizeFeedback, reworkTarget, transition } from './workflow-helpers.js'
+import type { HeliosLanguage } from './language.js'
+
+export interface ApprovalContext {
+  agent: Agent
+  run: RunSnapshot
+  language: HeliosLanguage
+  config: () => ResolvedConfig
+  save: () => void
+  drive: () => void
+  applyTarget: (target: string) => void
+  primaryTarget: () => RepositoryTarget
+  workspace: () => string
+}
+
+async function decisionRevisions(context: ApprovalContext, execution: StageExecution) {
+  const { run } = context
+  const targets = run.repositoryTargets.length ? run.repositoryTargets : [context.primaryTarget()]
+  const repositoryRevisions: Record<string, string> = {}
+  let revision: string | undefined
+  for (const [index, target] of targets.entries()) {
+    const value = target.checkpointed
+      ? execution.repositoryRevisions[target.sourcePath]
+      : await captureRevision(target.path)
+    if (value) repositoryRevisions[target.checkpointed ? target.sourcePath : target.path] = value
+    if (index === 0) revision = value
+  }
+  return { repositoryRevisions, revision }
+}
+
+export async function rejectApproval(context: ApprovalContext, feedback: string): Promise<RunSnapshot> {
+  const { run } = context
+  if (run.status !== 'waiting_approval') throw new Error(`Cannot reject a ${run.status} run.`)
+  const definition = run.workflow.stages[run.currentStage]
+  const stage = run.stages[run.currentStage]
+  const execution = stage?.history.findLast(item => item.output)
+  if (!definition || !stage || !execution?.output) throw new Error('Approval stage has no output.')
+  // An implicit deferred-criteria gate has no configured rejection target;
+  // send the rejection through the stage's rework transition instead.
+  const target = definition.rejectTo
+    ?? (approvalGateApplies(definition, execution.output.outcome) ? undefined : reworkTarget(definition, execution.output.outcome))
+  if (!target) throw new Error('This stage has no rejection target.')
+  const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback ?? 'User requested changes.'
+  const { repositoryRevisions, revision } = await decisionRevisions(context, execution)
+  stage.status = 'completed'
+  run.approvalHistory.push({
+    stage: run.currentStage,
+    attempt: execution.attempt,
+    action: 'rejected',
+    outcome: execution.output.outcome,
+    target,
+    feedback: decisionFeedback,
+    ...(revision ? { revision } : {}),
+    repositoryRevisions,
+    decidedAt: new Date().toISOString(),
+  })
+  run.feedback = decisionFeedback
+  context.applyTarget(target)
+  context.drive()
+  return run
+}
+
+async function publishForApproval(context: ApprovalContext, output: StageOutput): Promise<void> {
+  const { run } = context
+  const interfaceSource = run.spec?.sources.find(source => source.kind === 'interface-doc')
+  if (!interfaceSource || !output.interfaces?.length) return
+  const previous = run.publish
+  run.publish = {
+    status: 'publishing',
+    target: interfaceSource.ref,
+    revisionBefore: previous?.revisionBefore ?? '',
+    revisionAfter: '',
+    hash: hashInterfaces(output.interfaces),
+    endpoints: output.interfaces.length,
+    markdown: previous?.markdown ?? '',
+    previous: previous?.previous ?? '',
+    replaced: false,
+    reason: '',
+    checkedAt: new Date().toISOString(),
+  }
+  context.save()
+  let published: PublishRecord
+  try {
+    published = await publishInterfaces({
+      endpoints: output.interfaces,
+      target: interfaceSource.ref,
+      ...(run.identity ? { identity: run.identity } : {}),
+      settings: context.config().publish,
+      language: context.language,
+    })
+  } catch (error) {
+    run.publish = {
+      ...run.publish,
+      status: 'failed',
+      reason: error instanceof Error ? error.message : String(error),
+      checkedAt: new Date().toISOString(),
+    }
+    context.save()
+    throw error
+  }
+  run.publish = published
+  if (published.status === 'failed') {
+    context.save()
+    throw new Error('接口文档回写失败：' + published.reason)
+  }
+}
+
+export async function changedCheckpoint(context: ApprovalContext, execution: StageExecution): Promise<string | undefined> {
+  const { run } = context
+  for (const target of run.repositoryTargets.filter(item => item.checkpointed)) {
+    try {
+      await assertDeliveryCheckpoint(target)
+      const checked = execution.repositoryRevisions[target.sourcePath]
+      if (!checked || checked === (target.deliveryHead ?? target.baseHead)) continue
+      throw new Error(`The checkpoint for ${target.sourcePath} differs from the stage result.`)
+    } catch (error) {
+      const development = Object.entries(run.workflow.stages).find(([id, stage]) =>
+        isDevelopmentStage(id, run.agents[stage.agent]?.preset) && run.stages[id]?.history.some(item => item.status === 'completed'),
+      )
+      // Never skip a design approval to repair a checkout before development.
+      if (!development) throw error
+      return development[0]
+    }
+  }
+  return undefined
+}
+
+async function staleStage(context: ApprovalContext): Promise<string | undefined> {
+  const { run } = context
+  const definition = run.workflow.stages[run.currentStage]
+  if (!definition) return undefined
+  for (const stageId of [...definition.freshStages, run.currentStage]) {
+    const outputExecution = run.stages[stageId]?.history.findLast(execution => execution.output)
+    if (!outputExecution || !latestOutput(run, stageId)) continue
+    if (outputExecution.repositoryExecutions.length) {
+      for (const repository of outputExecution.repositoryExecutions) {
+        if (!repository.output || !repository.revision) continue
+        const target = run.repositoryTargets.find(item => item.path === repository.path)
+        const current = target?.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(repository.path)
+        if (!current || current !== repository.revision) return stageId
+      }
+    } else if (outputExecution.revision) {
+      const current = await captureRevision(run.repositoryTargets[0]?.path ?? context.workspace())
+      if (!current || outputExecution.revision !== current) return stageId
+    }
+  }
+  return undefined
+}
+
+export async function approveApproval(context: ApprovalContext, feedback?: string): Promise<RunSnapshot> {
+  const { run } = context
+  if (run.status !== 'waiting_approval') throw new Error(`Cannot approve a ${run.status} run.`)
+  const stageId = run.currentStage
+  const definition = run.workflow.stages[stageId]
+  const stage = run.stages[stageId]
+  const execution = stage?.history.findLast(item => item.output)
+  const output = execution?.output
+  if (!definition || !stage || !execution || !output) throw new Error('Approval stage has no output.')
+  if (run.clarifications.some(item => item.status === 'answered' && item.answer !== item.default)) {
+    throw new Error('Changed clarification choices require rework. Reject this gate so the workflow can incorporate them.')
+  }
+  const recheck = await changedCheckpoint(context, execution)
+    ?? (definition.finalCheck ? await staleStage(context) : undefined)
+  if (recheck) {
+    run.feedback = 'The working tree changed after a previous check; revalidate the current revision.'
+    run.currentStage = recheck
+    run.status = 'running'
+    const recheckStage = run.stages[recheck]
+    if (recheckStage) recheckStage.status = 'pending'
+    if (recheck !== stageId) {
+      const approvalStage = run.stages[stageId]
+      if (approvalStage) approvalStage.status = 'pending'
+    }
+    context.save()
+    context.drive()
+    return run
+  }
+  const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback
+  const preset = run.agents[definition.agent]?.preset
+  const designApproval = isDesignStage(stageId, preset)
+  if (designApproval && output.interfaces?.length) {
+    await publishForApproval(context, output)
+    const hash = hashInterfaces(output.interfaces)
+    if (run.publish && run.publish.status !== 'skipped' && run.publish.hash && run.publish.hash !== hash) {
+      throw new Error('The interface contract changed after it was published; rerun design and republish before approval.')
+    }
+    run.contractFreeze = buildFreeze(output.interfaces, run.publish?.revisionAfter ?? '')
+  }
+  const { repositoryRevisions, revision } = await decisionRevisions(context, execution)
+  stage.status = 'completed'
+  const target = transition(run, output.outcome)
+  run.approvalHistory.push({
+    stage: stageId,
+    attempt: execution.attempt,
+    action: 'approved',
+    outcome: output.outcome,
+    target,
+    ...(decisionFeedback ? { feedback: decisionFeedback } : {}),
+    ...(revision ? { revision } : {}),
+    repositoryRevisions,
+    decidedAt: new Date().toISOString(),
+  })
+  if (decisionFeedback && !target.startsWith('@')) {
+    run.feedback = decisionFeedback
+  } else {
+    delete run.feedback
+  }
+  context.applyTarget(target)
+  context.drive()
+  return run
+}

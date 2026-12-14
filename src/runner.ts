@@ -15,8 +15,8 @@ export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type PublishRecord, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition, type WorkflowStage } from './domain.js'
-import { formatAcceptanceCriterion, latestOutput, type RunCenterItem } from './format.js'
+import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type WorkflowDefinition, type WorkflowStage } from './domain.js'
+import type { RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseRequirementIdentity } from './identity.js'
 import { isAncestor, resolveBaselineBranch } from './identity-git.js'
@@ -28,17 +28,17 @@ import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from './child-events.js'
 import { applyClarificationAnswers, formatClarificationFeedback } from './clarify.js'
-import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { discoverRepositories } from './repository.js'
-import { assertDeliveryCheckpoint, checkpointDelivery, removeRepositoryTargets } from './isolation.js'
+import { checkpointDelivery, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { approvalGateApplies } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
-import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, reworkTarget, transition } from './workflow-helpers.js'
+import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
 import { enforceContractGate, enforceDesignGates, enforceReviewCrossCheck, type StageGateContext } from './stage-gates.js'
+import { approveApproval, changedCheckpoint, rejectApproval, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
 
@@ -534,18 +534,18 @@ export class HeliosService extends TypertRemoteService {
     return this.store.attentionCount()
   }
 
-  private async decisionRevisions(agent: Agent, run: RunSnapshot, execution: StageExecution) {
-    const targets = run.repositoryTargets.length ? run.repositoryTargets : [this.primaryTarget(agent, run)]
-    const repositoryRevisions: Record<string, string> = {}
-    let revision: string | undefined
-    for (const [index, target] of targets.entries()) {
-      const value = target.checkpointed
-        ? execution.repositoryRevisions[target.sourcePath]
-        : await captureRevision(target.path)
-      if (value) repositoryRevisions[target.checkpointed ? target.sourcePath : target.path] = value
-      if (index === 0) revision = value
+  private approvalContext(agent: Agent, run: RunSnapshot): ApprovalContext {
+    return {
+      agent,
+      run,
+      language: this.language(),
+      config: () => this.config(agent),
+      save: () => this.store.save(agent, run),
+      drive: () => this.drive(agent, run),
+      applyTarget: target => this.applyTarget(agent, run, target),
+      primaryTarget: () => this.primaryTarget(agent, run),
+      workspace: () => cwdOf(agent),
     }
-    return { repositoryRevisions, revision }
   }
 
   private primaryTarget(agent: Agent, run: RunSnapshot): RepositoryTarget {
@@ -884,185 +884,16 @@ export class HeliosService extends TypertRemoteService {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       this.assertPublishingSettled(run)
-      if (run.status !== 'waiting_approval') throw new Error(`Cannot reject a ${run.status} run.`)
-      const definition = run.workflow.stages[run.currentStage]
-      const stage = run.stages[run.currentStage]
-      const execution = stage?.history.findLast(item => item.output)
-      if (!definition || !stage || !execution?.output) throw new Error('Approval stage has no output.')
-      // An implicit deferred-criteria gate has no configured rejection target;
-      // send the rejection through the stage's rework transition instead.
-      const target = definition.rejectTo
-        ?? (approvalGateApplies(definition, execution.output.outcome) ? undefined : reworkTarget(definition, execution.output.outcome))
-      if (!target) throw new Error('This stage has no rejection target.')
-      const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback ?? 'User requested changes.'
-      const { repositoryRevisions, revision } = await this.decisionRevisions(agent, run, execution)
-      stage.status = 'completed'
-      run.approvalHistory.push({
-        stage: run.currentStage,
-        attempt: execution.attempt,
-        action: 'rejected',
-        outcome: execution.output.outcome,
-        target,
-        feedback: decisionFeedback,
-        ...(revision ? { revision } : {}),
-        repositoryRevisions,
-        decidedAt: new Date().toISOString(),
-      })
-      run.feedback = decisionFeedback
-      this.applyTarget(agent, run, target)
-      this.drive(agent, run)
-      return run
+      return rejectApproval(this.approvalContext(agent, run), feedback)
     })
-  }
-
-  private async publishForApproval(agent: Agent, run: RunSnapshot, output: StageOutput): Promise<void> {
-    const interfaceSource = run.spec?.sources.find(source => source.kind === 'interface-doc')
-    if (!interfaceSource || !output.interfaces?.length) return
-    const previous = run.publish
-    run.publish = {
-      status: 'publishing',
-      target: interfaceSource.ref,
-      revisionBefore: previous?.revisionBefore ?? '',
-      revisionAfter: '',
-      hash: hashInterfaces(output.interfaces),
-      endpoints: output.interfaces.length,
-      markdown: previous?.markdown ?? '',
-      previous: previous?.previous ?? '',
-      replaced: false,
-      reason: '',
-      checkedAt: new Date().toISOString(),
-    }
-    this.store.save(agent, run)
-    let published: PublishRecord
-    try {
-      published = await publishInterfaces({
-        endpoints: output.interfaces,
-        target: interfaceSource.ref,
-        ...(run.identity ? { identity: run.identity } : {}),
-        settings: this.config(agent).publish,
-        language: this.language(),
-      })
-    } catch (error) {
-      run.publish = {
-        ...run.publish,
-        status: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
-        checkedAt: new Date().toISOString(),
-      }
-      this.store.save(agent, run)
-      throw error
-    }
-    run.publish = published
-    if (published.status === 'failed') {
-      this.store.save(agent, run)
-      throw new Error('接口文档回写失败：' + published.reason)
-    }
   }
 
   async approve(agent: Agent, runId?: string, feedback?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       this.assertPublishingSettled(run)
-      if (run.status !== 'waiting_approval') throw new Error(`Cannot approve a ${run.status} run.`)
-      const stageId = run.currentStage
-      const definition = run.workflow.stages[stageId]
-      const stage = run.stages[stageId]
-      const execution = stage?.history.findLast(item => item.output)
-      const output = execution?.output
-      if (!definition || !stage || !execution || !output) throw new Error('Approval stage has no output.')
-      if (run.clarifications.some(item => item.status === 'answered' && item.answer !== item.default)) {
-        throw new Error('Changed clarification choices require rework. Reject this gate so the workflow can incorporate them.')
-      }
-      const recheck = await this.changedCheckpoint(run, execution)
-        ?? (definition.finalCheck ? await this.staleStage(agent, run) : undefined)
-      if (recheck) {
-        run.feedback = 'The working tree changed after a previous check; revalidate the current revision.'
-        run.currentStage = recheck
-        run.status = 'running'
-        const recheckStage = run.stages[recheck]
-        if (recheckStage) recheckStage.status = 'pending'
-        if (recheck !== stageId) {
-          const approvalStage = run.stages[stageId]
-          if (approvalStage) approvalStage.status = 'pending'
-        }
-        this.store.save(agent, run)
-        this.drive(agent, run)
-        return run
-      }
-      const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback
-      const preset = run.agents[definition.agent]?.preset
-      const designApproval = isDesignStage(stageId, preset)
-      if (designApproval && output.interfaces?.length) {
-        await this.publishForApproval(agent, run, output)
-        const hash = hashInterfaces(output.interfaces)
-        if (run.publish && run.publish.status !== 'skipped' && run.publish.hash && run.publish.hash !== hash) {
-          throw new Error('The interface contract changed after it was published; rerun design and republish before approval.')
-        }
-        run.contractFreeze = buildFreeze(output.interfaces, run.publish?.revisionAfter ?? '')
-      }
-      const { repositoryRevisions, revision } = await this.decisionRevisions(agent, run, execution)
-      stage.status = 'completed'
-      const target = transition(run, output.outcome)
-      run.approvalHistory.push({
-        stage: stageId,
-        attempt: execution.attempt,
-        action: 'approved',
-        outcome: output.outcome,
-        target,
-        ...(decisionFeedback ? { feedback: decisionFeedback } : {}),
-        ...(revision ? { revision } : {}),
-        repositoryRevisions,
-        decidedAt: new Date().toISOString(),
-      })
-      if (decisionFeedback && !target.startsWith('@')) {
-        run.feedback = decisionFeedback
-      } else {
-        delete run.feedback
-      }
-      this.applyTarget(agent, run, target)
-      this.drive(agent, run)
-      return run
+      return approveApproval(this.approvalContext(agent, run), feedback)
     })
-  }
-
-  private async changedCheckpoint(run: RunSnapshot, execution: StageExecution): Promise<string | undefined> {
-    for (const target of run.repositoryTargets.filter(item => item.checkpointed)) {
-      try {
-        await assertDeliveryCheckpoint(target)
-        const checked = execution.repositoryRevisions[target.sourcePath]
-        if (!checked || checked === (target.deliveryHead ?? target.baseHead)) continue
-        throw new Error(`The checkpoint for ${target.sourcePath} differs from the stage result.`)
-      } catch (error) {
-        const development = Object.entries(run.workflow.stages).find(([id, stage]) =>
-          isDevelopmentStage(id, run.agents[stage.agent]?.preset) && run.stages[id]?.history.some(item => item.status === 'completed'),
-        )
-        // Never skip a design approval to repair a checkout before development.
-        if (!development) throw error
-        return development[0]
-      }
-    }
-    return undefined
-  }
-
-  private async staleStage(agent: Agent, run: RunSnapshot): Promise<string | undefined> {
-    const definition = run.workflow.stages[run.currentStage]
-    if (!definition) return undefined
-    for (const stageId of [...definition.freshStages, run.currentStage]) {
-      const outputExecution = run.stages[stageId]?.history.findLast(execution => execution.output)
-      if (!outputExecution || !latestOutput(run, stageId)) continue
-      if (outputExecution.repositoryExecutions.length) {
-        for (const repository of outputExecution.repositoryExecutions) {
-          if (!repository.output || !repository.revision) continue
-          const target = run.repositoryTargets.find(item => item.path === repository.path)
-          const current = target?.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(repository.path)
-          if (!current || current !== repository.revision) return stageId
-        }
-      } else if (outputExecution.revision) {
-        const current = await captureRevision(run.repositoryTargets[0]?.path ?? cwdOf(agent))
-        if (!current || outputExecution.revision !== current) return stageId
-      }
-    }
-    return undefined
   }
 
   private applyTarget(agent: Agent, run: RunSnapshot, target: string): void {
@@ -1272,7 +1103,7 @@ export class HeliosService extends TypertRemoteService {
     const checksDelivery = isDeliveryCheckStage(stageId, profile.preset)
     const returnToDevelopment = async () => {
       if (!checksDelivery || entry.controller.signal.aborted) return false
-      const recheck = await this.changedCheckpoint(run, execution)
+      const recheck = await changedCheckpoint(this.approvalContext(entry.parent, run), execution)
       if (!recheck) return false
       execution.status = 'failed'
       execution.error = 'Delivery changed during verification; revalidate from development.'
