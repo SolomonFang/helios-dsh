@@ -112,9 +112,9 @@ function expand(command: string[], variables: { reqId: string; project: string; 
 /**
  * Run the configured lookup on the host and render its JSON payload.
  *
- * Read-only stages cannot execute commands or reach the network, so a fact that
- * only an external system knows has to arrive this way. Every failure is
- * reported instead of thrown; the caller applies `context.onError`.
+ * Host lookup runs once per run, is captured in the snapshot and reaches every
+ * stage consistently instead of depending on separate model-initiated queries.
+ * Every failure is reported instead of thrown; the caller applies `context.onError`.
  */
 export async function fetchExternalContext(
   requirementId: string,

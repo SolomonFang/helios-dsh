@@ -73,6 +73,8 @@ lanes:
 # the built-in defaults per end.
 checks:
   enabled: true
+  # warn: record medium findings; block: reject the review on any mismatch.
+  onMismatch: warn
   endPatterns: {}
 
 agents:

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RunSnapshot } from '../src/domain.js'
+import { coverageSchema, type RunSnapshot } from '../src/domain.js'
 import { HeliosService, stageArtifactPath } from '../src/runner.js'
 import * as repository from '../src/repository.js'
 import { makeRun } from './helpers.js'
@@ -199,7 +199,11 @@ describe('HeliosService workflow contracts', () => {
     expect(testing.stages.development?.visits).toBe(2)
     expect(testing.stages.review?.visits).toBe(2)
     expect(testing.stages.testing?.history.at(-1)?.output?.outcome).toBe('passed')
-    expect(testing.stages.testing?.history.at(-1)?.output?.checks[0]?.verification).toEqual({ callId: 'call-test', tool: 'bash' })
+    expect(testing.stages.testing?.history.at(-1)?.output?.checks[0]?.verification).toEqual({
+      callId: 'call-test',
+      tool: 'bash',
+      outputHash: expect.any(String),
+    })
 
     await service!.approve(agent, testing.id, 'delivery accepted')
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
@@ -642,6 +646,24 @@ workflows:
     const content = readFileSync(artifact, 'utf8')
     expect(content.length).toBeGreaterThan(30000)
     expect(content).toContain('x'.repeat(30000))
+  })
+
+  it('blocks review when checks.onMismatch rejects the real diff', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), 'checks:\n  onMismatch: block\n')
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!]
+    setup(responses)
+    const started = await service!.start(agent, 'strict impact-map review')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    started.coverage = coverageSchema.parse({ cells: [{ end: 'frontend', decision: 'change', reason: 'A frontend file must change' }] })
+    service!.store.save(agent, started)
+    await service!.approve(agent, started.id)
+
+    const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'review')
+    expect(paused.error).toContain('checks.onMismatch=block')
+    expect(paused.error).toContain('frontend')
+    expect(paused.stages.testing?.visits).toBe(0)
   })
 
   it('pins separately approved commits for both repositories', async () => {

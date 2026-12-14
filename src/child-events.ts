@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
@@ -93,13 +94,17 @@ function projectToolResult(data: unknown): unknown | undefined {
   const message = record?.message
   const callId = message?.toolCallId
   if (typeof callId !== 'string') return undefined
-  const content = message?.isError === true && Array.isArray(message.content)
+  const text = Array.isArray(message?.content)
     ? message.content.flatMap(block => {
-      const text = (block as { type?: unknown; text?: unknown } | undefined)
-      return text?.type === 'text' && typeof text.text === 'string' ? [text.text] : []
-    }).join('\n').slice(0, 4000)
+      const item = (block as { type?: unknown; text?: unknown } | undefined)
+      return item?.type === 'text' && typeof item.text === 'string' ? [item.text] : []
+    }).join('\n')
     : ''
-  return { message: { toolCallId: callId, isError: message?.isError === true, ...(content ? { content } : {}) } }
+  const limit = message?.isError === true ? 4000 : 12000
+  const suffix = '\n...[output truncated]'
+  const content = text.length > limit ? `${text.slice(0, limit - suffix.length)}${suffix}` : text
+  const outputHash = createHash('sha256').update(JSON.stringify(message?.content ?? [])).digest('hex')
+  return { message: { toolCallId: callId, isError: message?.isError === true, outputHash, ...(content ? { content } : {}) } }
 }
 
 interface ProjectedFailure {

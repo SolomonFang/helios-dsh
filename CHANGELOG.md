@@ -23,6 +23,10 @@
 
 ### Added
 
+- **Host-owned test output**: passed checks now use bounded text captured from the matching Shell result instead of preserving model-written output, and `verification.outputHash` stores the full result's SHA-256 for audit. Empty host output no longer leaves a model success claim behind.
+
+- **Configurable impact-map enforcement and private run tombstones**: `checks.onMismatch: block` rejects a review when declared impact differs from the real diff; the default `warn` remains compatible. Sensitive files withheld from diff review now block approval instead of allowing a complete-review claim. New Helios data directories and the SQLite database use owner-only permissions where supported. Deleting a run now stores a minimal tombstone without its task, requirement contents, artifacts, approvals or repository paths, while retaining deletion semantics that prevent session replay from restoring it. Historical Host session-log events are outside the plugin's deletion control.
+
 - **Structured clarification decisions and acceptance-gap navigation**: approval cards now render clarification options with default reset. `/helios clarify <json>` records human choices in the run and approval feedback; approving a non-default choice is blocked until the old design is rejected for rework. Result-summary gaps link to the testing artifact, final approval basis or isolated delivery area without executing a control action.
 
 - **Run-center identity filters**: the board and Remote list projection now carry requirement ID, iteration ID and platform when available. Users can filter exactly by requirement or iteration, search case-insensitively across tasks, summaries and IDs, and combine the new conditions with existing filters. Legacy runs without identity remain visible, and run cards show their available identity metadata.
@@ -61,12 +65,10 @@
 - **Lanes and contract freeze**: when the design coverage matrix is complete, changed ends are grouped into one lane per repository, with owners resolved from `lanes.owners` (end first, repository path second). Lane membership is persisted, shown on the card and injected into every downstream prompt. Approving a design that returns interfaces stores a contract freeze (hash, endpoints, document revision); approval is rejected if the published document's hash differs, and re-running design clears the freeze so the contract must be approved again.
 
 
-- **Review cross-check**: when a review stage runs with both an impact map and a change list, the declared ends are compared with the files that actually changed. An end declared `change` with no matching diff file, and an end declared `no-change`/`not-applicable` that the diff touches, are reported as medium findings. File patterns are configurable per end (`checks.endPatterns`) and merged over built-in defaults; the check never blocks on its own.
+- **Review cross-check**: when a review stage runs with both an impact map and a change list, the declared ends are compared with the files that actually changed. An end declared `change` with no matching diff file, and an end declared `no-change`/`not-applicable` that the diff touches, are reported as medium findings. File patterns are configurable per end (`checks.endPatterns`) and merged over built-in defaults. `checks.onMismatch` controls whether a mismatch warns or blocks; withheld sensitive content, missing diff data and truncated file lists always fail closed.
 
 
 - **PRD revision awareness**: with `spec.watchRevision` enabled (default), each stage re-reads the PRD revision before executing. When it changed, the run refreshes the requirement package, records the drift (`from`/`to`), drops the frozen contract and pauses with an explicit message instead of silently building against two versions. The delivery summary shows the PRD revision the run was based on.
-
-### Added
 
 - **Interface write-back v2**: `publish.mode: update` replaces the existing Helios section in place with `str_replace` when the contract hash changed, and skips when the document already carries the current hash. The replaced section is kept in `publish.previous`; failed read-back verification triggers automatic restoration and a second read. Read-back requires exactly one section, the new hash and every endpoint path. A rejected replacement leaves the document untouched and fails the design stage.
 
@@ -126,7 +128,7 @@
 
 ### Tests
 
-- 281 tests across 39 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, and new regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 497 tests across 55 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

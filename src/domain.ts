@@ -199,6 +199,7 @@ export const userConfigSchema = z.object({
   identity: identityOverrideSchema.optional(),
   checks: z.object({
     enabled: z.boolean().optional(),
+    onMismatch: z.enum(['warn', 'block']).optional(),
     endPatterns: z.record(z.string().max(100), z.array(z.string().max(300)).max(50)).optional(),
   }).optional(),
   lanes: z.object({
@@ -254,6 +255,7 @@ export const validationCheckSchema = z.object({
   verification: z.object({
     callId: z.string().min(1).max(200),
     tool: z.string().min(1).max(200),
+    outputHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   }).optional(),
 })
 
@@ -364,6 +366,7 @@ export const lanePlanSchema = z.object({
 
 export const checksConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  onMismatch: z.enum(['warn', 'block']).default('warn'),
   endPatterns: z.record(z.string().max(100), z.array(z.string().max(300)).max(50)).default({}),
 })
 export const lanesConfigSchema = z.object({

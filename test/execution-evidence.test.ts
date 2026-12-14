@@ -13,15 +13,21 @@ const shellCall = (command = 'pnpm test', tool = 'bash') => ({
   type: 'tool/call',
   data: { callId: 'call-1', name: tool, arguments: JSON.stringify({ command }) },
 })
-const shellResult = (isError = false) => ({
+const shellResult = (isError = false, content = '1 passed') => ({
   type: 'tool/result',
-  data: { message: { toolCallId: 'call-1', isError, content: [] } },
+  data: { message: { toolCallId: 'call-1', isError, content, outputHash: 'a'.repeat(64) } },
 })
 
 describe('host-recorded test evidence', () => {
   it('binds a passing check to the matching successful shell call', () => {
     const result = bindPassedChecksToHost(output(), [shellCall(), shellResult()])
-    expect(result.checks[0]?.verification).toEqual({ callId: 'call-1', tool: 'bash' })
+    expect(result.checks[0]?.verification).toEqual({ callId: 'call-1', tool: 'bash', outputHash: 'a'.repeat(64) })
+    expect(result.checks[0]?.output).toBe('1 passed')
+  })
+
+  it('does not preserve model-written output when the host returned no text', () => {
+    const result = bindPassedChecksToHost(output(), [shellCall(), shellResult(false, '')])
+    expect(result.checks[0]?.output).toBeUndefined()
   })
 
   it('rejects missing, mismatched, failed, and non-shell evidence', () => {

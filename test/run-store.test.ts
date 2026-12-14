@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -219,6 +219,29 @@ describe('RunStore schema upgrades', () => {
   })
 })
 
+describe('RunStore local data protection', () => {
+  it.skipIf(process.platform === 'win32')('uses a private data directory and tightens existing database permissions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'helios-store-'))
+    tempDirs.push(dir)
+    const path = join(dir, 'private', 'helios.sqlite')
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const agent = { session: Session.create(SessionId(run.sessionId)) } as Agent
+    const store = new RunStore(path)
+    store.save(agent, run)
+    store.close()
+    expect(statSync(join(dir, 'private')).mode & 0o777).toBe(0o700)
+
+    chmodSync(path, 0o644)
+    const reopened = new RunStore(path)
+    try {
+      expect(reopened.getGlobal(run.id)?.id).toBe(run.id)
+      expect(statSync(path).mode & 0o777).toBe(0o600)
+    } finally {
+      reopened.close()
+    }
+  })
+})
+
 describe('RunStore deletion', () => {
   it('hides deleted runs everywhere and keeps older replay records from restoring them', async () => {
     const path = tempDatabase()
@@ -229,6 +252,16 @@ describe('RunStore deletion', () => {
     const store = new RunStore(path)
     try {
       await store.ensureLoaded(agent)
+      const marker = 'private-content-marker'
+      run.task = marker
+      run.externalContext = { command: marker, status: 'ok', reason: '', text: marker, fetchedAt: run.createdAt }
+      run.spec = { sources: [], content: marker, metadata: {}, sections: [], blankSections: [], decisionTables: 0, findings: [], checkedAt: run.createdAt }
+      run.repositoryTargets = [{ sourcePath: marker, path: marker, isolated: false }]
+      run.preflight = { workspace: marker, stages: [], repositoryCount: 0, repositoryScanComplete: true, hasGitBaseline: true, warnings: [marker], checkedAt: run.createdAt }
+      run.approvalHistory = [{ stage: 'testing', attempt: 1, action: 'approved', outcome: 'passed', target: '@complete', feedback: marker, repositoryRevisions: {}, decidedAt: run.createdAt }]
+      run.stages.testing!.history = [makeExecution(1, {
+        output: { outcome: 'passed', summary: marker, artifact: marker, findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
+      })]
       store.save(agent, run)
       expect(store.listAllItems()).toHaveLength(1)
       olderEvents = session.snapshotEvents()
@@ -240,6 +273,25 @@ describe('RunStore deletion', () => {
       expect(store.list(run.sessionId)).toEqual([])
       expect(store.listAllItems()).toEqual([])
       expect(store.attentionCount()).toBe(0)
+      const database = new DatabaseSync(path)
+      try {
+        const row = database.prepare('SELECT snapshot, task, workspace, summary FROM runs WHERE id = ?').get(run.id) as {
+          snapshot: string
+          task: string
+          workspace: string
+          summary: string | null
+        }
+        expect(row.task).toBe('[deleted]')
+        expect(row.workspace).toBe('')
+        expect(row.summary).toBeNull()
+        expect(row.snapshot).not.toContain('private-content-marker')
+        const tombstone = JSON.parse(row.snapshot) as RunSnapshot
+        expect(tombstone.stages.testing?.history).toEqual([])
+        expect(tombstone.approvalHistory).toEqual([])
+        expect(tombstone.repositoryTargets).toEqual([])
+      } finally {
+        database.close()
+      }
     } finally {
       store.close()
     }

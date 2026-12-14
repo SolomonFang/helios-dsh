@@ -32,7 +32,7 @@ import { applyClarificationAnswers, buildClarifications, formatClarificationFeed
 import { evaluateCoverage } from './coverage.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { buildLanePlan } from './lanes.js'
-import { crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
+import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
 import { evaluateContract } from './contract.js'
 import { discoverRepositories, normalizeRepositoryPath, pathCovers } from './repository.js'
 import { assertDeliveryCheckpoint, checkpointDelivery, createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
@@ -1560,7 +1560,10 @@ export class HeliosService extends TypertRemoteService {
         const problem = reviewChangeSetProblem(run.changes, this.language())
         if (problem) throw new Error(problem)
         const files = run.changes!.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
-        for (const finding of crossCheckCoverage(run.coverage, files, settings.endPatterns, this.language())) {
+        const mismatches = crossCheckCoverage(run.coverage, files, settings.endPatterns, this.language())
+        const mismatchProblem = coverageMismatchProblem(mismatches, settings.onMismatch, this.language())
+        if (mismatchProblem) throw new Error(mismatchProblem)
+        for (const finding of mismatches) {
           if (aggregated.output.findings.length >= 50) break
           aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
         }
@@ -1706,8 +1709,7 @@ export class HeliosService extends TypertRemoteService {
 
   /**
    * Fetch the requirement's external facts once per run and keep them on the
-   * snapshot. Read-only stages cannot run commands, so this is the only way an
-   * RDC bug body or ticket detail reaches them.
+   * snapshot so every stage receives the same auditable reference text.
    */
   private async fetchContext(agent: Agent, requirementId: string, workspace: string): Promise<ExternalContext | undefined> {
     const settings = this.config(agent).context

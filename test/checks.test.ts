@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { crossCheckCoverage, reviewChangeSetProblem } from '../src/checks.js'
+import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from '../src/checks.js'
 import { changeListSchema, coverageSchema, repositoryChangeSetSchema } from '../src/domain.js'
 import { globToRegExp, matchesAny } from '../src/glob.js'
 
@@ -60,6 +60,13 @@ describe('coverage cross-check', () => {
     expect(findings.some(finding => finding.message.includes('custom'))).toBe(false)
     expect(findings.some(finding => finding.message.includes('config'))).toBe(false)
   })
+
+  it('can turn mismatches into a blocking review failure', () => {
+    const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', 'src/app.yml'], {}, 'zh')
+    expect(coverageMismatchProblem(findings, 'warn')).toBeUndefined()
+    expect(coverageMismatchProblem([], 'block')).toBeUndefined()
+    expect(coverageMismatchProblem(findings, 'block')).toMatch(/onMismatch=block.*service/)
+  })
 })
 
 describe('review change-set availability', () => {
@@ -71,6 +78,19 @@ describe('review change-set availability', () => {
     const unreadable = changes()
     unreadable.sets = [repositoryChangeSetSchema.parse({ sourcePath: '/repo', path: '/repo', isolated: false, base: 'HEAD', error: 'git failed' })]
     expect(reviewChangeSetProblem(unreadable)).toMatch(/git failed/)
+  })
+
+  it('fails closed when sensitive file content was withheld from review', () => {
+    const withheld = changes()
+    withheld.sets = [repositoryChangeSetSchema.parse({
+      sourcePath: '/repo',
+      path: '/repo',
+      isolated: false,
+      base: 'HEAD',
+      files: [{ path: '.env', changeType: 'modified', diffPreview: { reason: 'sensitive' } }],
+    })]
+    expect(reviewChangeSetProblem(withheld)).toMatch(/敏感文件/)
+    expect(reviewChangeSetProblem(withheld, 'en')).toMatch(/Sensitive files/)
   })
 
   it('accepts a complete readable change set', () => {

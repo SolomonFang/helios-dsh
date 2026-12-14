@@ -1,7 +1,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { chmodSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
@@ -64,6 +64,28 @@ const maxRetiredOwners = 256
 function clipCardText(value: string, limit: number): string {
   if (value.length <= limit) return value
   return `${value.slice(0, Math.max(0, limit - 20))}…[truncated]`
+}
+
+const tombstoneOptionalFields = [
+  'identity', 'spec', 'externalContext', 'publish', 'contractFreeze', 'coverage', 'specDrift', 'lanes',
+  'feedback', 'error', 'baseRevision', 'initiallyDirty', 'repositoryDiscovery', 'isolationEnabled',
+  'isolationRequired', 'isolationBlockId', 'isolationBlockedPaths', 'originalWorkspaceConsent',
+  'changes', 'integration', 'preflight',
+] as const
+
+/** Keep a replay-suppression tombstone without retaining the run's content. */
+function tombstoneOf(run: RunSnapshot): RunSnapshot {
+  const tombstone: RunSnapshot = {
+    ...run,
+    task: '[deleted]',
+    repositoryTargets: [],
+    approvalHistory: [],
+    clarifications: [],
+    agents: {},
+    stages: Object.fromEntries(Object.keys(run.stages).map(id => [id, { visits: 0, status: 'pending' as const, history: [] }])),
+  }
+  for (const field of tombstoneOptionalFields) delete tombstone[field]
+  return tombstone
 }
 
 /**
@@ -216,8 +238,9 @@ export class RunStore {
   private ensureOpen(): DatabaseSync {
     if (this.disposed) throw new Error('Helios run store is closed.')
     if (this.database) return this.database
-    mkdirSync(dirname(this.databasePath), { recursive: true })
+    mkdirSync(dirname(this.databasePath), { recursive: true, mode: 0o700 })
     const database = new DatabaseSync(this.databasePath)
+    if (this.databasePath !== ':memory:') chmodSync(this.databasePath, 0o600)
     database.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
@@ -696,11 +719,11 @@ export class RunStore {
     run.updatedAt = new Date().toISOString()
     // The run is a plain JSON snapshot; parsing it directly avoids a second
     // deep clone, and the serialized form is reused by the SQLite upsert.
-    const snapshot = runSnapshotSchema.parse(run)
+    const snapshot = runSnapshotSchema.parse(run.deletedAt ? tombstoneOf(run) : run)
     const expectedVersion = this.versions.get(run) ?? 0
     this.upsert(snapshot, this.ownerId, this.profile, JSON.stringify(snapshot), expectedVersion)
     this.versions.set(run, expectedVersion + 1)
-    this.sessions.get(String(agent.session.id))?.set(run.id, run)
+    this.sessions.get(String(agent.session.id))?.set(run.id, run.deletedAt ? snapshot : run)
     this.touch(String(agent.session.id))
     if (checkpoint === 'journal') return
     // SQLite is the source of truth; the session record only feeds card replay.

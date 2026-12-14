@@ -44,9 +44,9 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **External facts**: the host runs `context.command` (an argv template printing JSON) and injects the result into every stage prompt, so a stage never has to fetch it itself.
 - **Skills**: all six presets mount the local skill provider, so skills on disk enter the session catalog and load through the `skill` tool; installing one is a directory drop, not a plugin change.
 - **Decision-table contracts**: enumerates missing combinations and proposes the nearest defined behaviour as the default assumption.
-- **Impact map**: design declares twelve ends as change / no-change / n/a with rationale; lanes are derived and the interface contract is frozen on approval.
+- **Impact map**: when requirement-package intake is enabled, design declares twelve ends as change / no-change / n/a with rationale; lanes are derived and the interface contract is frozen on approval.
 - **Interface write-back**: renders the contract into the linked document (preview, append or in-place update). Failed read-back verification restores the exact pre-write section and verifies it again; rollback failure is surfaced explicitly.
-- **Review cross-check**: compares the declared impact map with the real diff.
+- **Review cross-check**: compares the declared impact map with the real diff. Mismatches warn by default; `checks.onMismatch=block` rejects the review. Missing or truncated diffs and sensitive files withheld from review also block a complete-review result.
 
 ## Delivery modes
 
@@ -105,6 +105,7 @@ lanes:
   owners: { frontend: Alice, service: Bob }
 checks:
   enabled: true
+  onMismatch: warn        # warn | block; block rejects a mismatched review
 ```
 
 | Section | Purpose |
@@ -113,7 +114,7 @@ checks:
 | `spec` | Requirement package reading and revision watching |
 | `publish` | Interface document write-back |
 | `lanes` | Lane owners (end first, repository path second) |
-| `checks` | Impact-map cross-check and per-end file patterns |
+| `checks` | Impact-map cross-check, warn/block policy and per-end file patterns |
 | `agents` / `workflows` | Custom prompts, models and workflows |
 
 ### Skills
@@ -146,7 +147,11 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 
 ## Security
 
-Worktrees isolate the working tree, **not** the machine. Child agents still receive the original repository path. Requirements, design and review have no `write` / `edit` tools, but they do have Shell and network access; their read-only persona is not an OS boundary because Shell can still modify files. Use the Host filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` filters common environment, credential and key files.
+Worktrees isolate the working tree, **not** the machine. Child agents still receive the original repository path. Requirements, design and review have no `write` / `edit` tools, but they do have Shell and network access; their read-only persona is not an OS boundary because Shell can still modify files. Use the Host filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` filters common environment, credential and key files; withheld sensitive content blocks a complete-review result.
+
+PRD text, external facts and upstream artifacts are labeled as data rather than instructions, but that label is not a prompt-injection security boundary. Shell-evidence binding proves that a command ran without a tool-reported error. Check output comes from bounded host-captured text with a SHA-256 of the full result rather than model-written claims; it still does not independently prove business behavior or every acceptance criterion.
+
+New Helios data directories use `0700` and the SQLite database uses `0600` where platform permissions permit. Deleting a run clears content from the current SQLite snapshot and removes stage artifacts while retaining a minimal tombstone against replay resurrection. Historical Host session-log events and physical SQLite pages are not guaranteed to be securely erased.
 
 ## Development
 

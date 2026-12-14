@@ -113,7 +113,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 设计门禁
 
-- 必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
+- 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
 - 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
@@ -124,9 +124,10 @@ requirements → design → [人工批准] → development → review → testin
 
 - 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。只读环境无法执行、必须由人工在真实环境验证的标准标 `deferred`；带 `deferred` 的通过结论强制暂停为人工审批门禁（工作流未配置 approval 时也生效），人工拒绝按该阶段的重做分支（review→development、testing→development）回退。
 - 开发完成后先采集真实变更清单，再进入评审；清单缺失、读取失败或截断会阻塞评审，不能静默跳过交叉核对。
-- 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding（不阻塞）；其他仓库的文件不能抵消本仓矛盾。
+- 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding；其他仓库的文件不能抵消本仓矛盾。`checks.onMismatch=warn` 默认仅告警，`block` 会阻止评审通过。
+- 文件清单缺失、读取失败或截断会阻塞评审；敏感文件未披露内容时同样阻塞，不能宣称完成了完整评审。
 - 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据；`deferred` 项同样强制人工确认后才完成。
-- 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool`，模型仅填写成功文本不能通过。该 `tool/call` / `tool/result` 来自子 Agent 存活期采集的会话事件（结果返回时子 Agent 已注销），无匹配证据时仍抛出“无宿主记录”的原因并失败。
+- 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool + outputHash`，并用实际 Shell 文本（限长）替换模型自行填写的输出，模型仅填写成功文本不能通过。该 `tool/call` / `tool/result` 来自子 Agent 存活期采集的会话事件（结果返回时子 Agent 已注销），无匹配证据时仍抛出“无宿主记录”的原因并失败。
 - 阶段失败详情优先级：`result.diagnostic` → 存活期采集到的最末 `turn/end` provider 错误（`<code>: <message>`）→ 通用兜底句；只要写入了 `<stage>-<attempt>-text-only.md`，文案就追加 `; its text reply was saved to <path>`。兜底文本取 `result.output` 的文本块，缺失时回退到已采集的 `assistant/attempt` 流式文本或最近一条 committed 消息文本。
 
 ## 6. 关键算法
@@ -145,7 +146,7 @@ identity: { require, titlePattern, branchPatterns, baseline, cardCheck }
 spec:     { enabled, cli, timeoutMs, onUnreadable, maxChars, watchRevision }
 publish:  { mode, cli, timeoutMs }
 lanes:    { owners }
-checks:   { enabled, endPatterns }
+checks:   { enabled, onMismatch, endPatterns }
 agents:   { <id>: { description, instructions, preset, backend, provider, model, reasoningEffort, maxTokens, timeoutMs } }
 workflows:{ <id>: { entry, stages } }
 ```
@@ -168,6 +169,9 @@ workflows:{ <id>: { entry, stages } }
 - 需要强隔离时同时启用 Host 的文件系统/Shell 沙箱与审批策略。
 - `helios_git_diff` 过滤常见环境变量、凭据、密钥文件（按路径名尽力而为）。
 - 审批与交付动作仅人类可触发；模型无审批/重试工具。
+- PRD、外部事实和上游产物仅以“数据而非指令”的提示词标签注入，这不是提示词注入的系统级防线；不可信内容仍需 Host 沙箱、命令审批与网络策略收口。
+- 测试证据绑定证明指定 Shell 命令在子会话中执行且工具未报错，不独立证明业务语义或每条验收标准均已满足。
+- 新建 Helios 数据目录使用 `0700`，SQLite 数据库文件使用 `0600`（受平台权限语义影响）。删除运行会清空当前 SQLite 快照中的正文数据并删除阶段产物，同时保留最小墓碑防止旧回放恢复；DSH 历史会话日志和 SQLite 物理页不属于插件可保证的安全擦除范围。
 
 ## 10. 测试与质量门
 

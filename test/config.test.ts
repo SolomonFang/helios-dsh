@@ -102,6 +102,12 @@ describe('loadResolvedConfig', () => {
     expect(config.workflows.default?.stages.testing?.freshStages).toEqual(['review'])
     expect(config.agents.design?.preset).toBe('helios-design')
     expect(config.agents.design?.instructions).toContain('优先复用项目现有模块')
+    expect(config.checks.onMismatch).toBe('warn')
+  })
+
+  it('allows strict impact-map mismatches to block review', () => {
+    writeFileSync(join(project, '.helios.yml'), 'checks:\n  onMismatch: block\n')
+    expect(loadResolvedConfig(project).checks.onMismatch).toBe('block')
   })
 
   it('ships a configurable conflict-fix agent outside the workflow stages', () => {

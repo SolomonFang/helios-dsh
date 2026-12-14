@@ -41,7 +41,7 @@ const bashCall = (seq: number, callId = 'call-test'): Record<string, unknown> =>
 const bashResult = (seq: number, callId = 'call-test'): Record<string, unknown> => ({
   type: 'tool/result',
   seq,
-  data: { turn: 1, step: 1, message: { toolCallId: callId, isError: false, content: [] } },
+  data: { turn: 1, step: 1, message: { toolCallId: callId, isError: false, content: [{ type: 'text', text: '1 passed' }] } },
 })
 
 describe('child event projection', () => {
@@ -58,7 +58,7 @@ describe('child event projection', () => {
     expect(projectChildEvent(bashResult(4))).toEqual({
       type: 'tool/result',
       seq: 4,
-      data: { message: { toolCallId: 'call-test', isError: false } },
+      data: { message: { toolCallId: 'call-test', isError: false, outputHash: expect.any(String), content: '1 passed' } },
     })
     expect(projectChildEvent(malformed(5))).toEqual({
       type: 'turn/end',

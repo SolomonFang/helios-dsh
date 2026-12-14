@@ -1,4 +1,4 @@
-import type { ChangeList, CoverageCell, Coverage } from './domain.js'
+import type { ChangeList, ChecksConfig, CoverageCell, Coverage } from './domain.js'
 import { matchesAny } from './glob.js'
 import { pick, type HeliosLanguage } from './language.js'
 
@@ -38,7 +38,28 @@ export function reviewChangeSetProblem(changes: ChangeList | undefined, language
   if (changes.truncated) {
     return L('真实 diff 文件清单被截断，不能据此完成改动面评审；请缩小交付范围或提高清单上限。', 'The real diff file list is truncated, so it cannot support a complete coverage review; reduce the delivery scope or raise the file-list limit.')
   }
+  const sensitive = changes.sets.flatMap(set => set.files
+    .filter(file => file.diffPreview?.reason === 'sensitive')
+    .map(file => `${set.sourcePath}: ${file.path}`))
+  if (sensitive.length) {
+    return L(
+      `交付含有未向评审披露内容的敏感文件，不能判定为完整评审：${sensitive.slice(0, 3).join('；')}。请移除敏感更改后重试。`,
+      `Sensitive files were withheld from review, so this is not a complete review: ${sensitive.slice(0, 3).join('; ')}. Remove the sensitive changes and retry.`,
+    )
+  }
   return undefined
+}
+
+export function coverageMismatchProblem(
+  findings: CheckFinding[],
+  policy: ChecksConfig['onMismatch'],
+  language: 'zh' | 'en' = 'zh',
+): string | undefined {
+  if (policy !== 'block' || !findings.length) return undefined
+  const detail = findings.slice(0, 3).map(finding => finding.message).join(language === 'zh' ? '；' : '; ')
+  return language === 'zh'
+    ? `改动面与真实 diff 不一致，已按 checks.onMismatch=block 阻止评审通过：${detail}`
+    : `The impact map differs from the real diff; checks.onMismatch=block rejected the review: ${detail}`
 }
 
 function patternsFor(end: string, overrides: Record<string, string[]>): string[] {
