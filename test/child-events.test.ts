@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   captureChildEvents,
   failureDetailOf,
+  projectAgentError,
   projectChildEvent,
   salvageTextOf,
+  structuredOutputFailureOf,
   textOfChildEvent,
   type CapturedChildEvent,
 } from '../src/child-events.js'
@@ -76,6 +78,23 @@ describe('child event projection', () => {
     expect(failureDetailOf([])).toBeUndefined()
   })
 
+  it('retains an uncommitted agent error until a later turn ends', () => {
+    const failure = projectAgentError({
+      agent: { id: 'child-1' },
+      error: { code: 'TRANSPORT', message: 'socket reset', status: 503, requestId: 'req-42' },
+    })!
+    expect(failureDetailOf([failure])).toBe('TRANSPORT: socket reset (HTTP 503, request req-42)')
+    expect(failureDetailOf([failure, projectChildEvent(completedTurn(10))!])).toBeUndefined()
+  })
+
+  it('extracts structured-output validation feedback', () => {
+    const events = [
+      projectChildEvent({ type: 'tool/call', seq: 1, data: { callId: 'output-1', name: 'structured_output', arguments: '{}' } })!,
+      projectChildEvent({ type: 'tool/result', seq: 2, data: { message: { toolCallId: 'output-1', isError: true, content: [{ type: 'text', text: 'Error: invalid arguments: outcome is required' }] } } })!,
+    ]
+    expect(structuredOutputFailureOf(events)).toBe('structured_output tool call failed: invalid arguments: outcome is required')
+  })
+
   it('salvages streamed text before committed text', () => {
     expect(salvageTextOf({ attempts: ['partial progress'], messages: ['full reply'] })).toBe('partial progress')
     expect(salvageTextOf({ attempts: ['   '], messages: ['older', 'newest reply'] })).toBe('newest reply')
@@ -124,6 +143,19 @@ describe('child event capture', () => {
     emit(ctx, 'child-1', malformed(4))
     expect(capture.events()).toHaveLength(3)
     expect(() => capture.dispose()).not.toThrow()
+  })
+
+  it('captures agent errors that never reached the session log', () => {
+    const ctx = new Context()
+    const capture = captureChildEvents(ctx, 'child-1')
+    ctx.emit('agent/error', {
+      agent: { id: 'child-1', session: { id: 'child-1' } },
+      turn: 1,
+      step: 1,
+      error: Object.assign(new Error('connection reset'), { code: 'TRANSPORT' }),
+    } as never)
+    expect(capture.failureDetail()).toBe('TRANSPORT: connection reset')
+    capture.dispose()
   })
 
   it('keeps buffers isolated per child', () => {

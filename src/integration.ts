@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { agentStopDetail, errorMessage } from './agent-failure.js'
 import type { AgentDefinition, ChangeList, IntegrationAction, IntegrationResumePoint, IntegrationState, RepositoryTarget, RunSnapshot } from './domain.js'
 import { collectRunChanges } from './changes.js'
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
@@ -667,7 +668,7 @@ export async function resolveConflictWithAgent(
         return {
           status: 'failed',
           stopReason: result.stopReason,
-          error: `The conflict-fix agent stopped with ${result.stopReason}${result.diagnostic ? `: ${result.diagnostic}` : ''}.`,
+          error: `The conflict-fix agent stopped with ${result.stopReason}: ${agentStopDetail(result, { failureDetail: () => undefined, structuredOutputFailure: () => undefined })}.`,
           ...(activation.childId ? { childSessionId: activation.childId } : {}),
           ...(model ? { model } : {}),
         }
@@ -683,7 +684,7 @@ export async function resolveConflictWithAgent(
   } catch (error) {
     return {
       status: 'failed',
-      error: error instanceof Error ? error.message : String(error),
+      error: `Conflict-fix agent could not start or complete: ${errorMessage(error)}`,
       ...(model ? { model } : {}),
     }
   }

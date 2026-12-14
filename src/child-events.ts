@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 
 /**
@@ -21,7 +22,7 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** The evidence-relevant subset of one child session event. */
 export interface CapturedChildEvent {
-  readonly type: 'tool/call' | 'tool/result' | 'turn/end'
+  readonly type: 'tool/call' | 'tool/result' | 'turn/end' | 'agent/error'
   readonly seq?: number
   readonly data: unknown
 }
@@ -36,8 +37,10 @@ export interface ChildEventCapture {
   readonly childId: string
   /** Collected own events in arrival order (backfilled events first). */
   events(): readonly CapturedChildEvent[]
-  /** Last `turn/end` provider error formatted as `<code>: <message>`. */
+  /** Latest provider error, including an `agent/error` without a committed turn end. */
   failureDetail(): string | undefined
+  /** Last failed structured-output call, including its validation feedback. */
+  structuredOutputFailure(): string | undefined
   /** Salvageable assistant text: newest attempt stream, else newest message. */
   salvageText(): string | undefined
   /** Release the subscription; idempotent on every activation exit path. */
@@ -86,24 +89,56 @@ function projectToolCall(data: unknown): unknown | undefined {
 }
 
 function projectToolResult(data: unknown): unknown | undefined {
-  const record = data as { message?: { toolCallId?: unknown; isError?: unknown } } | undefined
-  const callId = record?.message?.toolCallId
+  const record = data as { message?: { toolCallId?: unknown; isError?: unknown; content?: unknown } } | undefined
+  const message = record?.message
+  const callId = message?.toolCallId
   if (typeof callId !== 'string') return undefined
-  return { message: { toolCallId: callId, isError: record?.message?.isError === true } }
+  const content = message?.isError === true && Array.isArray(message.content)
+    ? message.content.flatMap(block => {
+      const text = (block as { type?: unknown; text?: unknown } | undefined)
+      return text?.type === 'text' && typeof text.text === 'string' ? [text.text] : []
+    }).join('\n').slice(0, 4000)
+    : ''
+  return { message: { toolCallId: callId, isError: message?.isError === true, ...(content ? { content } : {}) } }
+}
+
+interface ProjectedFailure {
+  code?: string
+  message?: string
+  status?: number
+  requestId?: string
+}
+
+function projectFailure(value: unknown): ProjectedFailure | undefined {
+  if (value === undefined || value === null) return undefined
+  const record = value as { code?: unknown; message?: unknown; failure?: unknown; status?: unknown; requestId?: unknown; name?: unknown }
+  const failure = record.failure && typeof record.failure === 'object' ? record.failure as ProjectedFailure : record
+  const code = typeof failure.code === 'string' ? failure.code : undefined
+  const fallback = typeof record.name === 'string' ? record.name : String(value)
+  const message = typeof failure.message === 'string' ? failure.message : fallback
+  const status = typeof failure.status === 'number' ? failure.status : undefined
+  const requestId = typeof failure.requestId === 'string' ? failure.requestId : undefined
+  if (!code && !message && status === undefined && !requestId) return undefined
+  return { ...(code ? { code } : {}), ...(message ? { message } : {}), ...(status === undefined ? {} : { status }), ...(requestId ? { requestId } : {}) }
 }
 
 function projectTurnEnd(data: unknown): unknown | undefined {
   const reason = (data as { reason?: unknown } | undefined)?.reason
   if (!reason || typeof reason !== 'object') return undefined
-  const detail = reason as { kind?: unknown; error?: { code?: unknown; message?: unknown } }
-  const code = typeof detail.error?.code === 'string' ? detail.error.code : undefined
-  const message = typeof detail.error?.message === 'string' ? detail.error.message : undefined
+  const detail = reason as { kind?: unknown; error?: unknown }
+  const error = projectFailure(detail.error)
   return {
     reason: {
       ...(typeof detail.kind === 'string' ? { kind: detail.kind } : {}),
-      ...(code === undefined && message === undefined ? {} : { error: { ...(code === undefined ? {} : { code }), ...(message === undefined ? {} : { message }) } }),
+      ...(error ? { error } : {}),
     },
   }
+}
+
+export function projectAgentError(payload: unknown): CapturedChildEvent | undefined {
+  const record = payload as { error?: unknown } | undefined
+  const error = projectFailure(record?.error)
+  return error ? { type: 'agent/error', data: { error } } : undefined
 }
 
 /** Join the streamed text deltas of one attempt record list. */
@@ -149,23 +184,52 @@ export function textOfChildEvent(event: unknown): { source: 'attempt' | 'message
   return undefined
 }
 
+function formatFailure(error: ProjectedFailure | undefined): string | undefined {
+  if (!error) return undefined
+  const detail = [error.code, error.message].filter(Boolean).join(': ')
+  const metadata = [
+    error.status === undefined ? '' : `HTTP ${error.status}`,
+    error.requestId ? `request ${error.requestId}` : '',
+  ].filter(Boolean).join(', ')
+  return [detail, metadata ? `(${metadata})` : ''].filter(Boolean).join(' ') || undefined
+}
+
 /**
- * Last `turn/end` provider error as `<code>: <message>`.
+ * Latest failure as `<code>: <message>`, with provider metadata when present.
  *
- * Only the last `turn/end` counts: when it is not an error the turn finished,
- * and an earlier failed attempt must not be reported as this run's cause.
+ * A later turn ending supersedes an earlier transient `agent/error`, matching
+ * DSH's own local-result capture. An `agent/error` after the last committed turn
+ * is retained because it is precisely the failure that could not reach the log.
  */
 export function failureDetailOf(events: readonly CapturedChildEvent[]): string | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
+    if (event?.type === 'agent/error') {
+      return formatFailure((event.data as { error?: ProjectedFailure }).error)
+    }
     if (!event || event.type !== 'turn/end') continue
-    const reason = (event.data as { reason?: { kind?: unknown; error?: { code?: unknown; message?: unknown } } } | undefined)?.reason
-    if (reason?.kind !== 'error') return undefined
-    const code = typeof reason.error?.code === 'string' ? reason.error.code : ''
-    const message = typeof reason.error?.message === 'string' ? reason.error.message : ''
-    return [code, message].filter(Boolean).join(': ') || undefined
+    const reason = (event.data as { reason?: { kind?: unknown; error?: ProjectedFailure } } | undefined)?.reason
+    return reason?.kind === 'error' ? formatFailure(reason.error) : undefined
   }
   return undefined
+}
+
+export function structuredOutputFailureOf(events: readonly CapturedChildEvent[]): string | undefined {
+  const calls = new Map<string, string>()
+  let failure: string | undefined
+  for (const event of events) {
+    if (event.type === 'tool/call') {
+      const data = event.data as { callId?: unknown; name?: unknown }
+      if (typeof data.callId === 'string' && typeof data.name === 'string') calls.set(data.callId, data.name)
+    } else if (event.type === 'tool/result') {
+      const message = (event.data as { message?: { toolCallId?: unknown; isError?: unknown; content?: unknown } }).message
+      const callId = typeof message?.toolCallId === 'string' ? message.toolCallId : ''
+      if (message?.isError !== true || calls.get(callId) !== 'structured_output') continue
+      const content = typeof message.content === 'string' ? message.content.trim().replace(/^Error:\s*/, '') : ''
+      failure = `structured_output tool call failed${content ? `: ${content}` : '; its arguments were rejected or the tool execution was interrupted'}`
+    }
+  }
+  return failure
 }
 
 /** Newest attempt stream text wins; otherwise the newest committed message. */
@@ -234,27 +298,30 @@ export function captureChildEvents(ctx: Context, childId: string | number): Chil
   const seqs = new Set<number>()
   const attempts: string[] = []
   const messages: string[] = []
-  let released: (() => boolean) | undefined
+  const releases: Array<() => boolean> = []
   let disposed = false
   let trimmed = false
 
-  const absorb = (event: unknown) => {
-    const projected = projectChildEvent(event)
-    if (projected) {
-      if (projected.seq !== undefined) {
-        if (seqs.has(projected.seq)) return
-        seqs.add(projected.seq)
-      }
-      events.push(projected)
-      if (events.length > MAX_EVENTS) {
-        const dropped = events.shift()
-        if (dropped?.seq !== undefined) seqs.delete(dropped.seq)
-        if (!trimmed) {
-          trimmed = true
-          ctx.logger.warn('Helios child event buffer for %s exceeded %d events; the oldest evidence was dropped.', id, MAX_EVENTS)
-        }
+  const append = (projected: CapturedChildEvent): boolean => {
+    if (projected.seq !== undefined) {
+      if (seqs.has(projected.seq)) return false
+      seqs.add(projected.seq)
+    }
+    events.push(projected)
+    if (events.length > MAX_EVENTS) {
+      const dropped = events.shift()
+      if (dropped?.seq !== undefined) seqs.delete(dropped.seq)
+      if (!trimmed) {
+        trimmed = true
+        ctx.logger.warn('Helios child event buffer for %s exceeded %d events; the oldest evidence was dropped.', id, MAX_EVENTS)
       }
     }
+    return true
+  }
+
+  const absorb = (event: unknown) => {
+    const projected = projectChildEvent(event)
+    if (projected && !append(projected)) return
     const text = textOfChildEvent(event)
     if (!text) return
     const list = text.source === 'attempt' ? attempts : messages
@@ -268,7 +335,7 @@ export function captureChildEvents(ctx: Context, childId: string | number): Chil
   const session = readChildSession(ctx, id)
 
   try {
-    released = ctx.on('session/event', (emitting: Session, event: SessionEvent) => {
+    releases.push(ctx.on('session/event', (emitting: Session, event: SessionEvent) => {
       try {
         // The plugin listens on the shared bus; only its own child matters.
         if (String(emitting?.id) !== id) return
@@ -277,7 +344,17 @@ export function captureChildEvents(ctx: Context, childId: string | number): Chil
       } catch (error) {
         ctx.logger.warn('Helios child event capture failed: %o', error)
       }
-    })
+    }))
+    releases.push(ctx.on('agent/error', (payload: { agent: Agent; turn: number; step: number; error: unknown }) => {
+      try {
+        const agent = payload.agent as Agent & { session?: { id?: unknown } }
+        if (String(agent.session?.id ?? agent.id) !== id) return
+        const projected = projectAgentError(payload)
+        if (projected) append(projected)
+      } catch (error) {
+        ctx.logger.warn('Helios child error capture failed: %o', error)
+      }
+    }))
   } catch (error) {
     ctx.logger.warn('Helios could not observe child session %s: %o', id, error)
   }
@@ -290,14 +367,17 @@ export function captureChildEvents(ctx: Context, childId: string | number): Chil
     childId: id,
     events: () => events,
     failureDetail: () => failureDetailOf(events),
+    structuredOutputFailure: () => structuredOutputFailureOf(events),
     salvageText: () => salvageTextOf({ attempts, messages }),
     dispose: () => {
       if (disposed) return
       disposed = true
-      try {
-        released?.()
-      } catch {
-        // The Host may already have reclaimed the listener.
+      for (const release of releases) {
+        try {
+          release()
+        } catch {
+          // The Host may already have reclaimed the listener.
+        }
       }
     },
   }

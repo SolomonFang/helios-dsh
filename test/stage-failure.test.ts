@@ -21,9 +21,11 @@ interface ActivationScript {
   stopReason?: string
   diagnostic?: string
   /** Events the child emits while alive, dispatched before the result settles. */
-  dispatch?: (ctx: Context, childId: string) => void
+  dispatch?: (ctx: Context, childId: string) => void | Promise<void>
   /** A readable session handle for backfill / fork-seed tests. */
   session?: Record<string, unknown>
+  startError?: Error
+  resultError?: Error
 }
 
 const malformedTurn = (seq = 9): Record<string, unknown> => ({
@@ -54,14 +56,19 @@ describe('stage failure reporting', () => {
       // child dispatches its events first and resolves while still 'alive'.
       startActivation: async (options: { prompt: Array<{ text: string }> } & Record<string, unknown>) => {
         prompts.push(options.prompt.map(part => part.text).join('\n'))
+        if (script.startError) throw script.startError
         activationCount += 1
         const childId = `child-${activationCount}`
         return {
           childId,
-          result: new Promise(resolve => {
-            setTimeout(() => {
+          result: new Promise((resolve, reject) => {
+            setTimeout(async () => {
               hooksDuringActivation = hookCount(ctx)
-              script.dispatch?.(ctx, childId)
+              await script.dispatch?.(ctx, childId)
+              if (script.resultError) {
+                reject(script.resultError)
+                return
+              }
               resolve({
                 stopReason: script.stopReason ?? 'error',
                 output: script.output ?? [],
@@ -109,11 +116,11 @@ describe('stage failure reporting', () => {
   })
 
   it('explains a text-only reply and keeps the text', async () => {
-    const agent = setup({ output: [{ type: 'text', text: '# 需求规格\n\n完整产物正文' }] })
+    const agent = setup({ stopReason: 'completed', output: [{ type: 'text', text: '# 需求规格\n\n完整产物正文' }] })
     const run = await service!.start(agent, 'er-1001【260100】【中控】城市显示错误')
     const paused = await waitForPaused(agent, run.id)
     expect(paused?.status).toBe('paused')
-    expect(paused?.error).toContain('without calling the structured output tool')
+    expect(paused?.error).toContain('without a successful structured_output tool call')
     const saved = join(root, 'home', 'helios-artifacts', run.id, 'requirements-1-text-only.md')
     expect(paused?.error).toContain(saved)
     expect(existsSync(saved)).toBe(true)
@@ -170,7 +177,7 @@ describe('stage failure reporting', () => {
     })
     const run = await service!.start(agent, 'er-1001【260100】【中控】城市显示错误')
     const paused = await waitForPaused(agent, run.id)
-    expect(paused?.error).toBe('Agent stopped with error: the agent finished without calling the structured output tool')
+    expect(paused?.error).toContain('Agent stopped with error: the model request or transport failed, but DSH emitted no provider diagnostic')
   })
 
   it('saves streamed text when the committed message has no text', async () => {
@@ -188,7 +195,7 @@ describe('stage failure reporting', () => {
     const saved = join(root, 'home', 'helios-artifacts', run.id, 'requirements-1-text-only.md')
     expect(existsSync(saved)).toBe(true)
     expect(readFileSync(saved, 'utf8')).toBe('已完成只读探索与设计。')
-    expect(paused?.error).toContain('without calling the structured output tool; its text reply was saved to ')
+    expect(paused?.error).toContain('DSH emitted no provider diagnostic')
     expect(paused?.error).toContain(saved)
   })
 
@@ -198,7 +205,101 @@ describe('stage failure reporting', () => {
     const run = await service!.start(agent, 'er-1001【260100】【中控】城市显示错误')
     const paused = await waitForPaused(agent, run.id)
     expect(paused?.status).toBe('paused')
-    expect(paused?.error).toBe('Agent stopped with error: the agent finished without calling the structured output tool')
+    expect(paused?.error).toBe('Agent stopped with error: the model request or transport failed, but DSH emitted no provider diagnostic; retry the agent and inspect the child session if it recurs')
+  })
+
+  it('surfaces an agent error that has no turn/end event', async () => {
+    const agent = setup({
+      dispatch: (context, childId) => context.emit('agent/error', {
+        agent: { id: childId, session: { id: childId } },
+        turn: 1,
+        step: 1,
+        error: { code: 'TRANSPORT', message: 'connection reset', status: 503, requestId: 'req-stage' },
+      } as never),
+    })
+    const run = await service!.start(agent, 'transport failure')
+    const paused = await waitForPaused(agent, run.id)
+    expect(paused?.error).toBe('Agent stopped with error: TRANSPORT: connection reset (HTTP 503, request req-stage)')
+  })
+
+  it('explains structured-output validation feedback', async () => {
+    const agent = setup({
+      stopReason: 'completed',
+      dispatch: (context, childId) => {
+        context.emit('session/event', { id: childId } as never, {
+          type: 'tool/call', seq: 1,
+          data: { callId: 'output-1', name: 'structured_output', arguments: '{}' },
+        } as never)
+        context.emit('session/event', { id: childId } as never, {
+          type: 'tool/result', seq: 2,
+          data: { message: { toolCallId: 'output-1', isError: true, content: [{ type: 'text', text: 'Error: invalid arguments: outcome is required' }] } },
+        } as never)
+      },
+    })
+    const run = await service!.start(agent, 'invalid output')
+    const paused = await waitForPaused(agent, run.id)
+    expect(paused?.error).toBe('Agent stopped with completed: structured_output tool call failed: invalid arguments: outcome is required')
+  })
+
+  it('distinguishes token limits and interruptions', async () => {
+    const limitedAgent = setup({ stopReason: 'max-tokens' })
+    const limitedRun = await service!.start(limitedAgent, 'token limit')
+    const limited = await waitForPaused(limitedAgent, limitedRun.id)
+    expect(limited?.error).toContain('output-token limit')
+    expect(limited?.error).toContain('maxTokens')
+    service!.store.close()
+
+    const abortedAgent = setup({ stopReason: 'aborted' })
+    const abortedRun = await service!.start(abortedAgent, 'interrupted')
+    const aborted = await waitForPaused(abortedAgent, abortedRun.id)
+    expect(aborted?.error).toContain('interrupted before returning a final result')
+    expect(aborted?.error).toContain('pause, cancellation, timeout, or disposal')
+  })
+
+  it('does not let a structured field hide a provider failure', async () => {
+    const agent = setup({
+      stopReason: 'error',
+      structured: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' },
+    })
+    const run = await service!.start(agent, 'failed result')
+    const paused = await waitForPaused(agent, run.id)
+    expect(paused?.status).toBe('paused')
+    expect(paused?.error).toContain('DSH emitted no provider diagnostic')
+  })
+
+  it('keeps a committed result when an explicit pause races its settlement', async () => {
+    let runId = ''
+    const agent = setup({
+      stopReason: 'aborted',
+      structured: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' },
+      dispatch: async () => { await service!.pause(agent, runId) },
+    })
+    const run = await service!.start(agent, 'pause race')
+    runId = run.id
+    let paused = await waitForPaused(agent, run.id)
+    for (let attempt = 0; attempt < 1000 && !paused?.stages.requirements?.history[0]?.output; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      paused = await service!.get(agent, run.id)
+    }
+    expect(paused?.status).toBe('paused')
+    expect(paused?.error ?? '').not.toContain('Agent stopped')
+    expect(paused?.stages.requirements?.history[0]?.output?.artifact).toContain('# need info')
+  })
+
+  it('adds stage context to activation and infrastructure failures', async () => {
+    const startAgent = setup({ startError: new Error('child limit reached') })
+    const startRun = await service!.start(startAgent, 'start failure')
+    const startFailure = await waitForPaused(startAgent, startRun.id)
+    expect(startFailure?.error).toContain('Could not start stage agent')
+    expect(startFailure?.error).toContain('child limit reached')
+    expect(startFailure?.error).toContain('provider/model configuration')
+    service!.store.close()
+
+    const resultAgent = setup({ resultError: new Error('capture crashed') })
+    const resultRun = await service!.start(resultAgent, 'result failure')
+    const resultFailure = await waitForPaused(resultAgent, resultRun.id)
+    expect(resultFailure?.error).toContain('did not return a result (child child-1)')
+    expect(resultFailure?.error).toContain('capture crashed')
   })
 
   it('releases the subscription after every activation', async () => {

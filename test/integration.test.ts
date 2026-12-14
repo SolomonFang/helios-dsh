@@ -625,6 +625,21 @@ describe('conflict fix', () => {
     }
   })
 
+  it('explains a conflict-fix interruption without a diagnostic', async () => {
+    const { target, run } = await conflicted()
+    try {
+      const fixRunner: FixRunner = async () => ({ result: { stopReason: 'aborted' }, dispose: async () => {} })
+      const dependencies = deps({ fixRunner, fixProfile: () => fixProfile })
+      await startConflictFix(run, dependencies)
+      const resolution = await resolveConflictWithAgent(run, dependencies, { signal: new AbortController().signal })
+      expect(resolution.status).toBe('failed')
+      expect(resolution.error).toContain('interrupted before returning a final result')
+      expect(resolution.error).toContain('pause, cancellation, timeout, or disposal')
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
   it('reports a missing fix runner instead of hanging', async () => {
     const { target, run } = await conflicted()
     try {

@@ -4,6 +4,7 @@ import { type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
+import { agentStopDetail, errorMessage } from './agent-failure.js'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, type AggregatedStageOutput } from './aggregate.js'
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import { stageArtifactDirectory, writeStageArtifact } from './artifacts.js'
@@ -755,10 +756,24 @@ export class HeliosService extends TypertRemoteService {
         delivery: 'caller',
         signal: options.signal,
       })
-      return {
-        result: await activation.result,
-        dispose: () => activation.dispose(),
-        childId: String(activation.childId),
+      const capture = captureChildEvents(this.ctx, activation.childId)
+      try {
+        const result = await activation.result
+        const diagnostic = result.diagnostic?.trim() || capture.failureDetail()
+        return {
+          result: {
+            stopReason: result.stopReason,
+            ...(result.structured === undefined ? {} : { structured: result.structured }),
+            ...(diagnostic ? { diagnostic } : {}),
+          },
+          dispose: () => activation.dispose(),
+          childId: String(activation.childId),
+        }
+      } catch (error) {
+        await activation.dispose().catch(cleanupError => this.ctx.logger.warn('Helios conflict-fix cleanup failed: %o', cleanupError))
+        throw new Error(`Conflict-fix agent did not return a result (child ${activation.childId}): ${capture.failureDetail() ?? errorMessage(error)}`)
+      } finally {
+        capture.dispose()
       }
     }
   }
@@ -1633,6 +1648,8 @@ export class HeliosService extends TypertRemoteService {
         maxDepth: 1,
         delivery: 'caller',
         signal: entry.controller.signal,
+      }).catch(error => {
+        throw new Error(`Could not start stage agent ${definition.agent} for ${target.sourcePath}: ${errorMessage(error)}. Check the provider/model configuration and child-agent capacity, then resume the stage.`)
       })
       // DSH disposes a local child (removing it from ctx.agents) before it
       // settles activation.result, so the child's log must be observed while it
@@ -1641,20 +1658,19 @@ export class HeliosService extends TypertRemoteService {
       const childCapture = capture
       repositoryExecution.childSessionId = String(activation.childId)
       this.store.save(agent, run)
-      const result = await activation.result
-      if (result.stopReason !== 'completed' || result.structured === undefined) {
-        // A local subagent result carries no diagnostic, so use the child's own
-        // turn/end provider error captured during its lifetime; otherwise the
-        // card can only say "stopped with error". A finished turn that never
-        // called the output tool is the other common failure: keep its text
-        // (committed or streamed) so the work is not lost.
+      const result = await activation.result.catch(error => {
+        throw new Error(`Stage agent ${definition.agent} did not return a result (child ${activation!.childId}): ${childCapture.failureDetail() ?? errorMessage(error)}`)
+      })
+      // An abort can race an already committed output-tool result. Keep that
+      // valid output so the outer loop can pause cleanly, but never let a
+      // structured field hide a provider error or another abnormal stop.
+      const completed = result.stopReason === 'completed'
+        || (result.stopReason === 'aborted' && entry.controller.signal.aborted)
+      if (!completed || result.structured === undefined) {
         const text = assistantText(result.output) || childCapture.salvageText() || ''
         const saved = text ? await writeStageArtifact(run.id, stageId, execution.attempt, text, '-text-only') : undefined
-        const detail = result.diagnostic?.trim()
-          || childCapture.failureDetail()
-          || 'the agent finished without calling the structured output tool'
         throw new Error(
-          `Agent stopped with ${result.stopReason}: ${detail}${saved ? `; its text reply was saved to ${saved}` : ''}`,
+          `Agent stopped with ${result.stopReason}: ${agentStopDetail(result, childCapture)}${saved ? `; its text reply was saved to ${saved}` : ''}`,
         )
       }
       const output = parseOutput(result.structured, definition.outcomes)
