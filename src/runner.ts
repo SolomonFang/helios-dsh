@@ -22,18 +22,13 @@ import { expandBranchCandidates, findIssueNumber, parseRequirementIdentity } fro
 import { isAncestor, resolveBaselineBranch } from './identity-git.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
-import { runCrossEndSignal } from './cross-end.js'
-import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
+import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isReviewStage, isTestingStage } from './stage-kind.js'
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from './child-events.js'
-import { applyClarificationAnswers, buildClarifications, formatClarificationFeedback } from './clarify.js'
-import { evaluateCoverage } from './coverage.js'
+import { applyClarificationAnswers, formatClarificationFeedback } from './clarify.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
-import { buildLanePlan } from './lanes.js'
-import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
-import { evaluateContract } from './contract.js'
 import { discoverRepositories } from './repository.js'
 import { assertDeliveryCheckpoint, checkpointDelivery, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
@@ -42,32 +37,12 @@ import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { approvalGateApplies } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, reworkTarget, transition } from './workflow-helpers.js'
+import { enforceContractGate, enforceDesignGates, enforceReviewCrossCheck, type StageGateContext } from './stage-gates.js'
+export { pauseInterruptedStage } from './workflow-helpers.js'
+export type { InterruptionReason } from './workflow-helpers.js'
 
 const maxStageHistory = 50
-
-/**
- * Pick the rework target for an implicit gate raised by deferred criteria.
- *
- * Such a gate has no configured `rejectTo`, so a rejection follows the stage's
- * non-approving transition: review `changes_requested` → development, testing
- * `failed` → development.
- */
-function reworkTarget(definition: WorkflowStage, outcome: string): string | undefined {
-  const approved = definition.on[outcome]
-  return Object.entries(definition.on)
-    .find(([candidate, target]) => candidate !== outcome && target !== approved && !target.startsWith('@'))?.[1]
-}
-
-/** Concatenate the assistant's text blocks; used to salvage a text-only reply. */
-function assistantText(blocks: ReadonlyArray<unknown> | undefined): string {
-  if (!Array.isArray(blocks)) return ''
-  const parts: string[] = []
-  for (const block of blocks) {
-    const record = block as { type?: unknown; text?: unknown }
-    if (record?.type === 'text' && typeof record.text === 'string' && record.text.trim()) parts.push(record.text)
-  }
-  return parts.join('\n\n')
-}
 
 interface ActiveRun {
   parent: Agent
@@ -120,69 +95,6 @@ export function isRootAgent(ctx: Context, agent: Agent): boolean {
     return ctx.subagents.rootOf(agent).session.id === agent.session.id
   } catch {
     return false
-  }
-}
-
-export type InterruptionReason = 'pause' | 'cancel' | 'timeout'
-
-/**
- * Turn an abort that no other code path persisted into an explicit paused state.
- * `pause()` and `cancel()` already write their own status before aborting, so only
- * timeouts (and rare races) reach this helper; leaving the run in `running` would
- * make it look active forever and block `/helios resume`.
- */
-export function pauseInterruptedStage(run: RunSnapshot, stageId: string, reason?: InterruptionReason): void {
-  const definition = run.workflow.stages[stageId]
-  const profile = definition ? run.agents[definition.agent] : undefined
-  run.status = 'paused'
-  run.error = reason === 'timeout'
-    ? `Stage ${stageId} timed out after ${profile?.timeoutMs ?? 0}ms.`
-    : `Stage ${stageId} was interrupted before its state could advance; resume when ready.`
-}
-
-async function mapConcurrent<T>(items: T[], limit: number, operation: (item: T, index: number) => Promise<void>): Promise<void> {
-  let nextIndex = 0
-  let failure: unknown
-  const worker = async () => {
-    while (!failure) {
-      const index = nextIndex++
-      const item = items[index]
-      if (!item) return
-      try {
-        await operation(item, index)
-      } catch (error) {
-        failure ??= error
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  if (failure) throw failure
-}
-
-function normalizeFeedback(value: string | undefined): string | undefined {
-  const feedback = value?.trim()
-  if (feedback && feedback.length > 200000) throw new Error('Feedback exceeds 200,000 characters.')
-  return feedback || undefined
-}
-
-function transition(run: RunSnapshot, outcome: string): string {
-  const target = run.workflow.stages[run.currentStage]?.on[outcome]
-  if (!target) throw new Error(`No transition for ${run.currentStage}.${outcome}`)
-  return target
-}
-
-function flagUnverifiedCrossEnd(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
-  if (isRequirementsStage(stageId, profile.preset) && aggregated.output.outcome === 'needs_clarification') {
-    // Pausing for a human is legitimate, but a cross-platform question left
-    // unverified should at least be visible on the card.
-    const signal = runCrossEndSignal(run)
-    const excluded = (aggregated.output.repositoryExclusions ?? []).filter(entry => entry.reason.trim().length >= 12)
-    if (signal.required && aggregated.output.repositoryPaths.length <= 1 && !excluded.length && aggregated.output.findings.length < 50) {
-      aggregated.output.findings.push({
-        severity: 'medium',
-        message: `端间差异（${signal.labels.join('、') || '跨端'}）未做对端对照：只检查了主仓库，也没有给出排除理由${signal.anchors.length ? `；可用锚点：${signal.anchors.join('、')}` : ''}。`,
-      })
-    }
   }
 }
 
@@ -1439,98 +1351,24 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
+  private stageGateContext(agent: Agent, run: RunSnapshot): StageGateContext {
+    return {
+      language: this.language(),
+      config: current => this.config(current),
+      refreshChanges: () => refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true }),
+    }
+  }
+
   private async enforceDesignGates(agent: Agent, run: RunSnapshot, designLike: boolean, aggregated: AggregatedStageOutput): Promise<void> {
-    if (designLike && run.spec) {
-      if (!aggregated.output.coverage) {
-        throw new Error('Design must return coverage.cells so every required end is accounted for.')
-      }
-      const evaluation = evaluateCoverage(aggregated.output.coverage, this.language())
-      for (const finding of evaluation.findings) {
-        if (aggregated.output.findings.length >= 50) break
-        aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
-      }
-      if (evaluation.missing.length) {
-        throw new Error('Coverage matrix is missing required ends: ' + evaluation.missing.join(', '))
-      }
-      if (aggregated.output.coverage) {
-        run.coverage = aggregated.output.coverage
-        run.lanes = buildLanePlan(aggregated.output.coverage, this.config(agent).lanes.owners)
-      }
-    }
-    const interfaceSource = designLike ? run.spec?.sources.find(source => source.kind === 'interface-doc') : undefined
-    if (interfaceSource) {
-      if (!aggregated.output.interfaces?.length) {
-        throw new Error('Design must return interfaces (name, method, path, request/response fields) because the requirement links an interface document.')
-      }
-      const settings = this.config(agent).publish
-      const publish = await publishInterfaces({
-        endpoints: aggregated.output.interfaces,
-        target: interfaceSource.ref,
-        ...(run.identity ? { identity: run.identity } : {}),
-        settings: { ...settings, mode: settings.mode === 'off' ? 'off' : 'preview' },
-        language: this.language(),
-      })
-      if (publish.status === 'already-written' && run.publish && run.publish.hash && run.publish.hash !== publish.hash) {
-        aggregated.warnings.push(pick(this.language(),
-          '接口契约已变化，但目标文档已存在 Helios 契约段，未自动更新；请删除旧段后重跑。',
-          'The interface contract changed, but the target document already has a Helios section; delete it and rerun to update.',
-        ))
-      }
-      run.publish = publish
-      if (publish.status === 'failed') throw new Error('接口文档回写失败：' + publish.reason)
-      if (publish.reason) aggregated.warnings.push(publish.reason)
-    }
+    return enforceDesignGates(agent, run, designLike, aggregated, this.stageGateContext(agent, run))
   }
 
   private async enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
-    const reviewLike = isReviewStage(stageId, profile.preset)
-    if (reviewLike && run.coverage) {
-      const settings = this.config(agent).checks
-      if (settings.enabled) {
-        await refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true })
-        const problem = reviewChangeSetProblem(run.changes, this.language())
-        if (problem) throw new Error(problem)
-        const files = run.changes!.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
-        const mismatches = crossCheckCoverage(run.coverage, files, settings.endPatterns, this.language())
-        const mismatchProblem = coverageMismatchProblem(mismatches, settings.onMismatch, this.language())
-        if (mismatchProblem) throw new Error(mismatchProblem)
-        for (const finding of mismatches) {
-          if (aggregated.output.findings.length >= 50) break
-          aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
-        }
-      }
-    }
+    return enforceReviewCrossCheck(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
   }
 
   private enforceContractGate(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
-    if (aggregated.output.contract) {
-      const evaluation = evaluateContract(aggregated.output.contract)
-      aggregated.output.contract.undefinedCells = evaluation.undefinedCells
-      for (const finding of evaluation.findings) {
-        if (aggregated.output.findings.length >= 50) break
-        aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
-      }
-      const invalid = evaluation.findings.filter(finding => finding.severity === 'high')
-      if (invalid.length) {
-        throw new Error(pick(this.language(),
-          `决策表契约无效：${invalid.map(finding => finding.message).join('；')}`,
-          `Invalid decision-table contract: ${invalid.map(finding => finding.message).join('; ')}`))
-      }
-      if (evaluation.domainTruncated) {
-        throw new Error(pick(this.language(),
-          '决策表取值组合超过 5000 格，无法完整校验；请缩小取值域或拆分为多张契约后重试。',
-          'The decision table exceeds 5,000 combinations and cannot be checked completely. Reduce the value domains or split the contract before retrying.'))
-      }
-      if (isRequirementsStage(stageId, profile.preset)) {
-        run.clarifications = buildClarifications(aggregated.output.contract, evaluation, this.language())
-      }
-      if (evaluation.undefinedCells.length) {
-        aggregated.warnings.push(pick(this.language(),
-          `决策表有 ${evaluation.undefinedCells.length} 个未定义组合（共 ${evaluation.totalCells} 个），需要澄清或显式标记为假设。`,
-          `The decision table has ${evaluation.undefinedCells.length} undefined combinations out of ${evaluation.totalCells}; clarify them or record them as assumptions.`,
-        ))
-      }
-    }
+    return enforceContractGate(run, stageId, profile, aggregated, this.language())
   }
 
   private async executeRepository(

@@ -1,0 +1,111 @@
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { AggregatedStageOutput } from './aggregate.js'
+import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
+import { buildClarifications } from './clarify.js'
+import { evaluateContract } from './contract.js'
+import { evaluateCoverage } from './coverage.js'
+import type { AgentDefinition, ResolvedConfig, RunSnapshot } from './domain.js'
+import { buildLanePlan } from './lanes.js'
+import { pick, type HeliosLanguage } from './language.js'
+import { publishInterfaces } from './publish.js'
+import { isRequirementsStage, isReviewStage } from './stage-kind.js'
+
+export interface StageGateContext {
+  language: HeliosLanguage
+  config: (agent: Agent) => ResolvedConfig
+  refreshChanges: () => Promise<void>
+}
+
+export async function enforceDesignGates(agent: Agent, run: RunSnapshot, designLike: boolean, aggregated: AggregatedStageOutput, context: StageGateContext): Promise<void> {
+  if (designLike && run.spec) {
+    if (!aggregated.output.coverage) {
+      throw new Error('Design must return coverage.cells so every required end is accounted for.')
+    }
+    const evaluation = evaluateCoverage(aggregated.output.coverage, context.language)
+    for (const finding of evaluation.findings) {
+      if (aggregated.output.findings.length >= 50) break
+      aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+    }
+    if (evaluation.missing.length) {
+      throw new Error('Coverage matrix is missing required ends: ' + evaluation.missing.join(', '))
+    }
+    if (aggregated.output.coverage) {
+      run.coverage = aggregated.output.coverage
+      run.lanes = buildLanePlan(aggregated.output.coverage, context.config(agent).lanes.owners)
+    }
+  }
+  const interfaceSource = designLike ? run.spec?.sources.find(source => source.kind === 'interface-doc') : undefined
+  if (interfaceSource) {
+    if (!aggregated.output.interfaces?.length) {
+      throw new Error('Design must return interfaces (name, method, path, request/response fields) because the requirement links an interface document.')
+    }
+    const settings = context.config(agent).publish
+    const publish = await publishInterfaces({
+      endpoints: aggregated.output.interfaces,
+      target: interfaceSource.ref,
+      ...(run.identity ? { identity: run.identity } : {}),
+      settings: { ...settings, mode: settings.mode === 'off' ? 'off' : 'preview' },
+      language: context.language,
+    })
+    if (publish.status === 'already-written' && run.publish && run.publish.hash && run.publish.hash !== publish.hash) {
+      aggregated.warnings.push(pick(context.language,
+        '接口契约已变化，但目标文档已存在 Helios 契约段，未自动更新；请删除旧段后重跑。',
+        'The interface contract changed, but the target document already has a Helios section; delete it and rerun to update.',
+      ))
+    }
+    run.publish = publish
+    if (publish.status === 'failed') throw new Error('接口文档回写失败：' + publish.reason)
+    if (publish.reason) aggregated.warnings.push(publish.reason)
+  }
+}
+
+export async function enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput, context: StageGateContext): Promise<void> {
+  const reviewLike = isReviewStage(stageId, profile.preset)
+  if (reviewLike && run.coverage) {
+    const settings = context.config(agent).checks
+    if (settings.enabled) {
+      await context.refreshChanges()
+      const problem = reviewChangeSetProblem(run.changes, context.language)
+      if (problem) throw new Error(problem)
+      const files = run.changes!.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
+      const mismatches = crossCheckCoverage(run.coverage, files, settings.endPatterns, context.language)
+      const mismatchProblem = coverageMismatchProblem(mismatches, settings.onMismatch, context.language)
+      if (mismatchProblem) throw new Error(mismatchProblem)
+      for (const finding of mismatches) {
+        if (aggregated.output.findings.length >= 50) break
+        aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+      }
+    }
+  }
+}
+
+export function enforceContractGate(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput, language: HeliosLanguage): void {
+  if (aggregated.output.contract) {
+    const evaluation = evaluateContract(aggregated.output.contract)
+    aggregated.output.contract.undefinedCells = evaluation.undefinedCells
+    for (const finding of evaluation.findings) {
+      if (aggregated.output.findings.length >= 50) break
+      aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+    }
+    const invalid = evaluation.findings.filter(finding => finding.severity === 'high')
+    if (invalid.length) {
+      throw new Error(pick(language,
+        `决策表契约无效：${invalid.map(finding => finding.message).join('；')}`,
+        `Invalid decision-table contract: ${invalid.map(finding => finding.message).join('; ')}`))
+    }
+    if (evaluation.domainTruncated) {
+      throw new Error(pick(language,
+        '决策表取值组合超过 5000 格，无法完整校验；请缩小取值域或拆分为多张契约后重试。',
+        'The decision table exceeds 5,000 combinations and cannot be checked completely. Reduce the value domains or split the contract before retrying.'))
+    }
+    if (isRequirementsStage(stageId, profile.preset)) {
+      run.clarifications = buildClarifications(aggregated.output.contract, evaluation, language)
+    }
+    if (evaluation.undefinedCells.length) {
+      aggregated.warnings.push(pick(language,
+        `决策表有 ${evaluation.undefinedCells.length} 个未定义组合（共 ${evaluation.totalCells} 个），需要澄清或显式标记为假设。`,
+        `The decision table has ${evaluation.undefinedCells.length} undefined combinations out of ${evaluation.totalCells}; clarify them or record them as assumptions.`,
+      ))
+    }
+  }
+}
