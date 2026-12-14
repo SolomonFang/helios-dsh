@@ -10,8 +10,11 @@ import { HeliosRunCardContent } from '../src/client/run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
 import { DiffBody } from '../src/client/diff-drawer.js'
 import { InlineConfirmation } from '../src/client/confirmation.js'
+import { DeliveryIntegration } from '../src/client/integration.js'
+import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from '../src/client/run-center.js'
 import { en, type HeliosKey } from '../src/client/locales/index.js'
 import type { HeliosTranslate } from '../src/client/copy.js'
+import { runCenterItem } from '../src/format.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 const t = ((key: HeliosKey, params: Record<string, unknown> = {}) => {
@@ -24,6 +27,8 @@ let container: HTMLDivElement
 
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -50,8 +55,10 @@ async function click(element: HTMLElement): Promise<void> {
   await act(async () => element.click())
 }
 
-async function change(element: HTMLTextAreaElement | HTMLSelectElement, value: string): Promise<void> {
-  const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype
+async function change(element: HTMLTextAreaElement | HTMLSelectElement | HTMLInputElement, value: string): Promise<void> {
+  const prototype = element instanceof HTMLTextAreaElement
+    ? HTMLTextAreaElement.prototype
+    : element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
   Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(element, value)
   await act(async () => {
     element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
@@ -212,5 +219,152 @@ describe('diff and confirmation DOM interactions', () => {
     await act(async () => root.unmount())
     expect(document.activeElement).toBe(trigger)
     trigger.remove()
+  })
+})
+
+
+function deliveryRun() {
+  const base = '1'.repeat(40)
+  const head = '2'.repeat(40)
+  const run = makeRun({
+    status: 'completed',
+    currentStage: 'testing',
+    deliveryState: 'pending',
+    repositoryTargets: [{
+      sourcePath: '/repo',
+      path: '/worktree',
+      isolated: true,
+      checkpointed: true,
+      baseHead: base,
+      deliveryBase: base,
+      deliveryHead: head,
+      deliveryBranch: 'helios/test-delivery',
+      sourceBranch: 'refs/heads/main',
+    }],
+  })
+  run.changes = {
+    capturedAt: run.updatedAt,
+    preview: false,
+    truncated: false,
+    sets: [{
+      sourcePath: '/repo',
+      path: '/worktree',
+      isolated: true,
+      base,
+      head,
+      files: [{ path: 'src/a.ts', changeType: 'modified', additions: 1, deletions: 1, diffPreview: { text: '@@ -1 +1 @@\n-old\n+new' } }],
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+      binaryFiles: 0,
+      truncated: false,
+      warnings: [],
+    }],
+    totalFiles: 1,
+    totalAdditions: 1,
+    totalDeletions: 1,
+    warnings: [],
+  }
+  return run
+}
+
+describe('delivery integration DOM interactions', () => {
+  it('requires confirmation before applying or discarding a delivery', async () => {
+    const run = deliveryRun()
+    const onSend = vi.fn()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend, t }))
+
+    await click(button(t('card.integration.fastForward')))
+    expect(onSend).not.toHaveBeenCalled()
+    await click(button(t('card.integration.mergeConfirm')))
+    expect(onSend).toHaveBeenNthCalledWith(1, '/helios merge')
+
+    await click(button(t('card.integration.discard')))
+    await click(button(t('card.cancel.dismiss')))
+    expect(onSend).toHaveBeenCalledTimes(1)
+    await click(button(t('card.integration.discard')))
+    await click(button(t('card.integration.discardConfirm')))
+    expect(onSend).toHaveBeenNthCalledWith(2, '/helios discard')
+  })
+
+  it('opens and closes a changed-file diff without losing focus', async () => {
+    const run = deliveryRun()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend: vi.fn(), t }))
+    const fileButton = button('src/a.ts')
+    fileButton.focus()
+    await click(fileButton)
+    const dialog = container.querySelector('dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.textContent).toContain('+new')
+    await click(dialog.querySelector('button')!)
+    expect(container.querySelector('dialog')).toBeNull()
+    expect(document.activeElement).toBe(fileButton)
+  })
+})
+
+
+function centerHarness(run = waitingRun()) {
+  run.preflight = {
+    workspace: '/workspace',
+    stages: [],
+    repositoryCount: 1,
+    repositoryScanComplete: true,
+    hasGitBaseline: true,
+    warnings: [],
+    checkedAt: run.createdAt,
+  }
+  run.identity = { requirementId: 'er-1002', iterationId: '260100', title: run.task, baselineCandidates: [], warnings: [] }
+  const item = runCenterItem(run)
+  const query = vi.fn(async (_sessionId: string, filters: RunCenterQuery): Promise<{ runs: CenterItem[]; attentionCount: number }> => ({
+    runs: filters.requirementId === 'er-missing' ? [] : [item],
+    attentionCount: filters.requirementId === 'er-missing' ? 0 : 1,
+  }))
+  const driver: RunCenterDriver = {
+    query,
+    attentionCount: vi.fn(async () => 1),
+    inspect: vi.fn(async () => run),
+    execute: vi.fn(async () => ''),
+    openSession: vi.fn(),
+  }
+  return { run, item, driver, query, store: new RunCenterStore() }
+}
+
+describe('run center DOM interactions', () => {
+  it('queries filters and opens and closes the inspected run detail', async () => {
+    const { run, driver, query, store } = centerHarness()
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+    expect(container.textContent).toContain(run.task)
+
+    const requirement = container.querySelector<HTMLInputElement>(`input[aria-label="${t('center.filters.requirementId')}"]`)!
+    await change(requirement, 'er-missing')
+    expect(query).toHaveBeenCalledWith(run.sessionId, { requirementId: 'er-missing' }, false)
+    expect(container.textContent).toContain(t('center.empty.filteredTitle'))
+    await click(button(t('center.actions.clearFilters')))
+    expect(container.textContent).toContain(run.task)
+
+    const detailButton = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.item.detailAria', { task: run.task })}"]`)!
+    await click(detailButton)
+    expect(driver.inspect).toHaveBeenCalledWith(run.sessionId, run.id)
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain(run.task)
+
+    const close = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.detail.close')}"]`)!
+    await click(close)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(detailButton)
+  })
+
+  it('deletes a terminal run only after confirmation', async () => {
+    const completed = makeRun({ status: 'completed', currentStage: 'testing', deliveryState: 'discarded' })
+    const { driver, store } = centerHarness(completed)
+    await render(createElement(RunCenterView, { sessionId: completed.sessionId, driver, store, t }))
+    const remove = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.item.deleteAria', { task: completed.task })}"]`)!
+    expect(remove.disabled).toBe(false)
+    await click(remove)
+    expect(driver.execute).not.toHaveBeenCalled()
+
+    const confirmation = container.querySelector<HTMLElement>('[role="group"]')!
+    await click(confirmation.querySelector('button')!)
+    expect(driver.execute).toHaveBeenCalledWith(completed.sessionId, `/helios delete --run ${completed.id}`)
   })
 })
