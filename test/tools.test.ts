@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdtempDisposableSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
-import { isHeliosStartAllowed } from '../src/tools.js'
-import { sessionCwd } from '../src/runner.js'
+import { isHeliosStartAllowed, registerTools } from '../src/tools.js'
+import { sessionCwd, type HeliosService } from '../src/runner.js'
+import { makeExecution, makeRun } from './helpers.js'
 
 const agent = (agentPreset?: string) => ({
   session: { id: 'session-tools', header: { agentPreset } },
@@ -49,5 +54,115 @@ describe('sessionCwd', () => {
 
   it('falls back to the header when the projection throws', () => {
     expect(sessionCwd(projection(() => { throw new Error('unavailable') }), session('/workspace'))).toBe('/workspace')
+  })
+})
+
+
+interface RegisteredTool {
+  name: string
+  execute: (args: unknown, exec: unknown) => Promise<unknown>
+}
+
+function toolHarness(cwd = '/workspace', autoDispatch = false) {
+  const run = makeRun()
+  run.stages.requirements!.history = [makeExecution(1, {
+    output: { outcome: 'completed', summary: 'Requirements ready', artifact: '# Requirements', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
+  })]
+  const currentAgent = { session: { id: 'tool-session', header: { cwd, agentPreset: 'helios' } } } as unknown as Agent
+  const registrations = new Map<string, { definition: RegisteredTool; when: (input: { agent: Agent }) => boolean }>()
+  const ctx = {
+    subagents: { rootOf: (candidate: Agent) => candidate.session.id === 'nested' ? currentAgent : candidate },
+    tools: {
+      register: (definition: RegisteredTool, options: { when: (input: { agent: Agent }) => boolean }) => {
+        registrations.set(definition.name, { definition, when: options.when })
+      },
+    },
+    get: () => undefined,
+  } as unknown as Context
+  const service = {
+    start: vi.fn(async () => run),
+    get: vi.fn(async () => run),
+    listRuns: vi.fn(async () => [run]),
+    config: vi.fn(() => ({ agents: { requirements: { description: 'Requirements' } }, workflows: { default: { entry: 'requirements' } }, sources: ['test'] })),
+    reviewRange: vi.fn(() => undefined),
+    hasRunTarget: vi.fn(() => false),
+  } as unknown as HeliosService
+  registerTools(ctx, service, { autoDispatch: () => autoDispatch })
+  const execute = (name: string, args: unknown, agent: Agent | undefined = currentAgent) => {
+    const registration = registrations.get(name)
+    if (!registration) throw new Error(`Tool not registered: ${name}`)
+    return registration.definition.execute(args, { agent })
+  }
+  const visible = (name: string, agent = currentAgent) => registrations.get(name)?.when({ agent })
+  return { run, currentAgent, registrations, service, execute, visible }
+}
+
+describe('registered Helios tools', () => {
+  it('registers every public tool and forwards start, status, list and artifact arguments', async () => {
+    const { run, currentAgent, registrations, service, execute } = toolHarness()
+    expect([...registrations.keys()]).toEqual(['helios_git_diff', 'helios_start', 'helios_status', 'helios_list', 'helios_artifact'])
+
+    const started = await execute('helios_start', { task: 'Deliver feature', workflow: 'default', mode: 'strict' }) as { id: string }
+    expect(started.id).toBe(run.id)
+    expect(service.start).toHaveBeenCalledWith(currentAgent, 'Deliver feature', 'default', 'strict')
+
+    await execute('helios_status', { run_id: run.id })
+    expect(service.get).toHaveBeenCalledWith(currentAgent, run.id)
+    expect(await execute('helios_list', { kind: 'runs' })).toMatchObject({ runs: [{ id: run.id }] })
+    expect(await execute('helios_list', { kind: 'agents' })).toMatchObject({ sources: ['test'] })
+    expect(await execute('helios_artifact', { stage: 'requirements', run_id: run.id })).toMatchObject({
+      runId: run.id,
+      stage: 'requirements',
+      artifact: '# Requirements',
+    })
+    await expect(execute('helios_artifact', { stage: 'design', run_id: run.id })).rejects.toThrow('No artifact for stage design')
+    await expect(execute('helios_status', {}, null as unknown as Agent)).rejects.toThrow('active agent')
+  })
+
+  it('uses the auto-dispatch setting and root-agent boundary for tool visibility', () => {
+    const { currentAgent, visible } = toolHarness('/workspace', false)
+    expect(visible('helios_start')).toBe(true)
+    expect(visible('helios_status')).toBe(true)
+    expect(visible('helios_list')).toBe(true)
+    expect(visible('helios_artifact')).toBe(true)
+    expect(visible('helios_git_diff')).toBe(true)
+
+    const ordinary = { session: { id: 'ordinary', header: { cwd: '/workspace', agentPreset: 'standard' } } } as unknown as Agent
+    expect(visible('helios_start', ordinary)).toBe(false)
+    const nested = { session: { id: 'nested', header: { cwd: '/workspace', agentPreset: 'standard' } } } as unknown as Agent
+    expect(visible('helios_status', nested)).toBe(false)
+  })
+
+  it('allows ordinary modes to dispatch only when auto-dispatch is enabled', () => {
+    const { currentAgent, visible } = toolHarness('/workspace', true)
+    const ordinary = { session: { id: 'ordinary', header: { cwd: currentAgent.session.header.cwd, agentPreset: 'standard' } } } as unknown as Agent
+    expect(visible('helios_start', ordinary)).toBe(true)
+  })
+})
+
+
+describe('helios_git_diff execution', () => {
+  it('returns the real workspace diff without modifying the repository', async () => {
+    const temp = mkdtempDisposableSync(join(tmpdir(), 'helios-tool-diff-'))
+    try {
+      const cwd = temp.path
+      const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+      git('init', '-q')
+      writeFileSync(join(cwd, 'app.txt'), 'before\n')
+      git('add', 'app.txt')
+      git('-c', 'user.name=Helios', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline')
+      writeFileSync(join(cwd, 'app.txt'), 'after\n')
+      const { currentAgent, service, execute } = toolHarness(cwd)
+
+      const result = await execute('helios_git_diff', {}) as { head: string; status: string; diff: string; complete: boolean }
+      expect(result.head).toBe(git('rev-parse', 'HEAD'))
+      expect(result.status).toContain('M app.txt')
+      expect(result.diff).toContain('+after')
+      expect(result.complete).toBe(true)
+      expect(service.reviewRange).toHaveBeenCalledWith(currentAgent)
+      expect(git('status', '--porcelain')).toBe('M app.txt')
+    } finally {
+      temp.remove()
+    }
   })
 })
