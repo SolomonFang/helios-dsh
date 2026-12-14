@@ -132,7 +132,7 @@
 
 ### Tests
 
-- 508 tests across 56 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
+- 510 tests across 56 files, including real Git worktree/rebase/apply/conflict tests, command parsing, tool exposure, strict impact-map gates, local data protection, and regressions for fork replay, corrupt rows, custom `@pause`, mode precedence, Git environment/timeouts, card replay, sensitive renames, and legacy apply gates.
 
 ## 0.1.3
 

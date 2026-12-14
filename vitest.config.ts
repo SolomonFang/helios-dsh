@@ -18,7 +18,7 @@ export default defineConfig({
         '**/src/integration.ts': { statements: 84, branches: 70, functions: 87, lines: 86 },
         '**/src/isolation.ts': { statements: 80, branches: 67, functions: 90, lines: 84 },
         '**/src/run-store.ts': { statements: 86, branches: 78, functions: 95, lines: 89 },
-        '**/src/client/**': { statements: 41, branches: 36, functions: 38, lines: 42 },
+        '**/src/client/**': { statements: 59, branches: 49, functions: 51, lines: 63 },
       },
     },
   },
