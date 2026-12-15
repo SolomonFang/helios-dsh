@@ -2,24 +2,74 @@
 export const deliveryStyles = `
 .helios-changes {
   display: grid;
-  gap: 12px;
-  padding: 14px;
+  gap: 10px;
+  padding: 12px 14px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-3);
 }
-.helios-changes-header {
+.helios-changes-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
 }
-.helios-changes-title {
+.helios-changes-toggle {
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
+  flex: 1 1 260px;
+  flex-wrap: wrap;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.helios-changes-toggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+.helios-changes-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 9%, transparent);
+  color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
+}
+.helios-changes-heading {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.helios-changes-title {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 19px;
+}
+.helios-changes-status {
+  flex: 0 0 auto;
+  border: 1px solid;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.helios-changes-chevron {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform .15s ease;
 }
 .helios-changes-actions {
   display: flex;
@@ -62,6 +112,13 @@ export const deliveryStyles = `
   color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
 }
+.helios-changes-body {
+  display: grid;
+  gap: 10px;
+}
+.helios-changes-body[hidden] {
+  display: none;
+}
 .helios-changes-empty {
   padding: 12px;
   border-radius: var(--dsw-radius-md);
@@ -72,35 +129,91 @@ export const deliveryStyles = `
 }
 .helios-change-groups {
   display: grid;
-  gap: 10px;
+  gap: 0;
 }
 .helios-change-group {
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  overflow: hidden;
-  background: var(--dsw-alias-bg-layer-1);
+  display: grid;
+  gap: 7px;
+  padding: 10px 0;
+}
+.helios-change-group:first-child {
+  padding-top: 0;
+}
+.helios-change-group + .helios-change-group {
+  border-top: 1px solid var(--dsw-alias-border-l2);
 }
 .helios-change-group-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 8px 10px;
-  background: var(--dsw-alias-interactive-bg-hover);
 }
-.helios-change-group-head strong {
+.helios-change-repo-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.helios-change-repo-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.helios-change-repo-title strong {
   font-size: 12px;
-  overflow-wrap: anywhere;
+  max-width: min(100%, 360px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.helios-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  padding: 0 6px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.helios-change-repo-path {
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.helios-change-repo-stats {
+  padding-top: 1px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.helios-change-repo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 1.5;
 }
 .helios-change-list {
   margin: 0;
-  padding: 6px 10px;
+  padding: 0;
   list-style: none;
   display: grid;
-  gap: 2px;
-  max-height: 320px;
-  overflow: auto;
+  gap: 0;
 }
 .helios-diff-drawer {
   position: fixed;
@@ -142,6 +255,12 @@ export const deliveryStyles = `
 @media (max-width: 560px) {
   .helios-diff-drawer { width: 100%; }
   .helios-diff-header button { min-width: 44px; min-height: 44px; }
+  .helios-changes-head { align-items: stretch; }
+  .helios-changes-toggle { flex-basis: 100%; }
+  .helios-changes-actions { width: 100%; }
+  .helios-change-repo-stats { white-space: normal; }
+  .helios-change-item { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .helios-change-chevron { display: none; }
 }
 .helios-change-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .helios-change-item {
@@ -153,21 +272,48 @@ export const deliveryStyles = `
   color: inherit;
   font: inherit;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 8px;
-  padding: 4px 2px;
+  padding: 6px 4px;
   font-size: 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent);
+}
+.helios-change-item:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
+  border-radius: var(--dsw-radius-sm);
 }
 .helios-change-list > li:last-child .helios-change-item {
   border-bottom: 0;
 }
 .helios-change-path {
-  overflow-wrap: anywhere;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
 }
-.helios-change-path del {
+.helios-change-dir {
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+}
+.helios-change-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.helios-change-arrow {
+  flex: 0 0 auto;
+  margin: 0 4px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.helios-change-chevron {
+  flex: 0 0 auto;
   color: var(--dsw-alias-label-tertiary);
 }
 .helios-change-badge {

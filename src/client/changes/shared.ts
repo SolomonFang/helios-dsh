@@ -1,0 +1,94 @@
+import type { ChangeFile, RunSnapshot } from '../../domain.js'
+import type { IntegrationBlockReason, IntegrationNoticeKind } from '../../integration-rules.js'
+import type { HeliosTranslate } from '../copy.js'
+import type { CardKey } from '../locales/card.js'
+import { theme } from '../theme.js'
+
+export const reasonKeys: Record<IntegrationBlockReason, CardKey> = {
+  runNotCompleted: 'card.integration.reason.runNotCompleted',
+  deliveryApplied: 'card.integration.reason.deliveryApplied',
+  deliveryDiscarded: 'card.integration.reason.deliveryDiscarded',
+  deliveryNotPending: 'card.integration.reason.deliveryNotPending',
+  noIsolation: 'card.integration.reason.noIsolation',
+  operationInProgress: 'card.integration.reason.operationInProgress',
+  recoveryRequired: 'card.integration.reason.recoveryRequired',
+  resolveConflictFirst: 'card.integration.reason.resolveConflictFirst',
+  reapprovalRequired: 'card.integration.reason.reapprovalRequired',
+  noActiveOperation: 'card.integration.reason.noActiveOperation',
+  fixLimitReached: 'card.integration.reason.fixLimitReached',
+}
+
+export const changeTypeKeys: Record<ChangeFile['changeType'], CardKey> = {
+  added: 'card.changes.type.added',
+  modified: 'card.changes.type.modified',
+  deleted: 'card.changes.type.deleted',
+  renamed: 'card.changes.type.renamed',
+}
+
+export const noticeTitleKeys: Record<Exclude<IntegrationNoticeKind, 'none' | 'inProgress'>, CardKey> = {
+  rebaseConflict: 'card.integration.notice.rebaseConflict',
+  rebaseFailed: 'card.integration.notice.rebaseFailed',
+  mergeFailed: 'card.integration.notice.mergeFailed',
+  fixFailed: 'card.integration.notice.fixFailed',
+  succeeded: 'card.integration.notice.succeeded',
+  aborted: 'card.integration.notice.aborted',
+}
+
+export function reasonText(t: HeliosTranslate, availability: { reason?: IntegrationBlockReason }): string | undefined {
+  return availability.reason ? t(reasonKeys[availability.reason]) : undefined
+}
+
+export function noticeTone(kind: IntegrationNoticeKind): string {
+  if (kind === 'mergeFailed' || kind === 'rebaseFailed' || kind === 'fixFailed') return theme.error
+  if (kind === 'succeeded') return theme.success
+  if (kind === 'inProgress') return theme.business
+  return theme.warning
+}
+
+export function noticeIcon(kind: IntegrationNoticeKind): 'check' | 'alert' | 'sparkles' | 'refresh' {
+  if (kind === 'succeeded') return 'check'
+  if (kind === 'inProgress') return 'sparkles'
+  if (kind === 'aborted') return 'refresh'
+  return 'alert'
+}
+
+export function shortSourceBranch(ref: string | undefined): string {
+  return ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref ?? ''
+}
+
+export function basename(value: string): string {
+  const parts = value.split(/[\\/]/).filter(Boolean)
+  return parts.at(-1) ?? value
+}
+
+export interface ChangeStatusInfo {
+  label: string
+  color: string
+}
+
+/** The compact status shown in the changed-files header. */
+export function changeStatus(run: RunSnapshot, t: HeliosTranslate): ChangeStatusInfo | undefined {
+  if (run.deliveryState === 'applied') return { label: t('card.status.applied'), color: theme.success }
+  if (run.deliveryState === 'discarded') return { label: t('card.status.discarded'), color: theme.tertiary }
+  const integration = run.integration
+  if (integration?.status === 'conflict') return { label: t('card.changes.status.conflict'), color: theme.error }
+  if (integration?.status === 'failed') {
+    return {
+      label: integration.action === 'rebase' ? t('card.changes.status.rebaseFailed') : t('card.changes.status.mergeFailed'),
+      color: theme.error,
+    }
+  }
+  if (integration?.status === 'rebasing' || integration?.status === 'merging' || integration?.status === 'fixing') {
+    return { label: t('card.changes.status.inProgress'), color: theme.business }
+  }
+  if (integration?.status === 'aborted') return { label: t('card.changes.status.aborted'), color: theme.warning }
+  if (integration?.status === 'succeeded' && run.deliveryState === 'pending') {
+    return {
+      label: integration.action === 'rebase' ? t('card.changes.status.rebasedPending') : t('card.changes.status.pending'),
+      color: theme.warning,
+    }
+  }
+  if (run.status !== 'completed') return { label: t('card.changes.status.preview'), color: theme.secondary }
+  if (run.deliveryState === 'pending') return { label: t('card.changes.status.pending'), color: theme.warning }
+  return undefined
+}

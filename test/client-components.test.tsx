@@ -287,6 +287,34 @@ describe('delivery integration DOM interactions', () => {
     expect(onSend).toHaveBeenNthCalledWith(2, '/helios discard')
   })
 
+  it('collapses an applied delivery and keeps its change list behind the header', async () => {
+    const run = deliveryRun()
+    run.deliveryState = 'applied'
+    run.integration = { action: 'merge', status: 'succeeded', attempt: 1, conflicts: [], fixAttempts: [] }
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend: vi.fn(), t }))
+
+    const toggle = container.querySelector<HTMLButtonElement>('.helios-changes-toggle')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.textContent).toContain(t('card.status.applied'))
+    expect(container.querySelector('.helios-integration-notice')).toBeNull()
+    expect([...container.querySelectorAll('button')].some(item => item.textContent?.includes('src/a.ts'))).toBe(false)
+
+    await click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect([...container.querySelectorAll('button')].some(item => item.textContent?.includes('src/a.ts'))).toBe(true)
+  })
+
+  it('shows the pending-apply state while the isolated delivery is still open', async () => {
+    const run = deliveryRun()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend: vi.fn(), t }))
+    expect(container.textContent).toContain(t('card.changes.status.pending'))
+    expect(container.querySelector<HTMLButtonElement>('.helios-changes-toggle')!.getAttribute('aria-expanded')).toBe('true')
+
+    run.integration = { action: 'rebase', status: 'succeeded', attempt: 1, conflicts: [], fixAttempts: [] }
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend: vi.fn(), t }))
+    expect(container.textContent).toContain(t('card.changes.status.rebasedPending'))
+  })
+
   it('opens and closes a changed-file diff without losing focus', async () => {
     const run = deliveryRun()
     await render(createElement(DeliveryIntegration, { run, busy: false, onSend: vi.fn(), t }))
