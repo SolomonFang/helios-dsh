@@ -2,7 +2,9 @@ import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Session, SessionId, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset, buildSessionHeader, checkSessionLog } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, type SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RunConflictError, RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
@@ -10,6 +12,31 @@ import { makeExecution, makeRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
 
 const tempDirs: string[] = []
+
+const sessionDataService = {
+  getState: () => undefined,
+  getStates: () => ({ asOfSeq: -1, states: {}, meta: {} }),
+  getStatesFromCache: () => undefined,
+} as unknown as SessionDataService
+
+function newSession(id: ReturnType<typeof SessionId>): Session {
+  const header = buildSessionHeader(id)
+  const log = checkSessionLog(id, header, undefined, undefined, 'detached')
+  return Session.fromData(new ArraySessionData(log, sessionDataService), { mode: 'create' })
+}
+
+function restoreSession(
+  id: ReturnType<typeof SessionId>,
+  header: ReturnType<typeof buildSessionHeader>,
+  events: readonly import('@deepseek-ai/dsh-session').SessionEvent[],
+): Session {
+  const log = checkSessionLog(id, header, events, SessionLogOffset(0), 'snapshot')
+  return Session.fromData(new ArraySessionData(log, sessionDataService), { mode: 'restore' })
+}
+
+function testAgent(session: Session): Agent {
+  return { session } as unknown as Agent
+}
 
 function tempDatabase(): string {
   const dir = mkdtempSync(join(tmpdir(), 'helios-store-'))
@@ -68,6 +95,7 @@ describe('ownerIsAlive', () => {
   })
 
   it('checks the process and rejects a stale heartbeat', () => {
+    expect(ownerIsAlive('4242-abc', null, now, () => true)).toBe(true)
     expect(ownerIsAlive('4242-abc', '2026-12-01T00:00:00.000Z', now, () => true)).toBe(true)
     expect(ownerIsAlive('4242-abc', '2026-12-01T00:00:00.000Z', now, () => false)).toBe(false)
     expect(ownerIsAlive('4242-abc', '2026-11-30T23:50:00.000Z', now, () => true)).toBe(false)
@@ -78,7 +106,7 @@ describe('RunStore optimistic concurrency', () => {
   it('rejects a stale writer and reloads the newer snapshot', async () => {
     const path = tempDatabase()
     const run = makeRun({ status: 'completed', currentStage: 'testing' })
-    const agent = { session: Session.create(SessionId(run.sessionId)) } as Agent
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
     const first = new RunStore(path)
     const second = new RunStore(path)
     try {
@@ -106,7 +134,7 @@ describe('RunStore optimistic concurrency', () => {
   it('refreshes latest and list when another store creates a run', async () => {
     const path = tempDatabase()
     const older = makeRun({ status: 'completed', currentStage: 'testing', createdAt: '2026-12-01T00:00:00.000Z' })
-    const agent = { session: Session.create(SessionId(older.sessionId)) } as Agent
+    const agent = testAgent(newSession(SessionId(older.sessionId)))
     const first = new RunStore(path)
     const second = new RunStore(path)
     try {
@@ -147,7 +175,7 @@ describe('RunStore run-center filters', () => {
       identity: { requirementId: 'er-2000', iterationId: '260200', platform: 'H5', title: 'Login', baselineCandidates: [], warnings: [] },
     })
     const legacy = makeRun({ id: '00000000-0000-4000-8000-000000000003', task: 'Legacy maintenance' })
-    const agent = { session: Session.create(SessionId(first.sessionId)) } as Agent
+    const agent = testAgent(newSession(SessionId(first.sessionId)))
     const store = new RunStore(path)
     try {
       await store.ensureLoaded(agent)
@@ -203,7 +231,7 @@ describe('RunStore schema upgrades', () => {
     const store = new RunStore(path)
     try {
       expect(store.getGlobal(run.id)?.id).toBe(run.id)
-      const agent = { session: Session.create(SessionId(run.sessionId)) } as Agent
+      const agent = testAgent(newSession(SessionId(run.sessionId)))
       await store.ensureLoaded(agent)
       store.save(agent, store.get(run.sessionId, run.id)!)
       const upgraded = new DatabaseSync(path)
@@ -225,7 +253,7 @@ describe('RunStore local data protection', () => {
     tempDirs.push(dir)
     const path = join(dir, 'private', 'helios.sqlite')
     const run = makeRun({ status: 'completed', currentStage: 'testing' })
-    const agent = { session: Session.create(SessionId(run.sessionId)) } as Agent
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
     const store = new RunStore(path)
     store.save(agent, run)
     store.close()
@@ -246,8 +274,8 @@ describe('RunStore deletion', () => {
   it('hides deleted runs everywhere and keeps older replay records from restoring them', async () => {
     const path = tempDatabase()
     const run = makeRun({ status: 'completed', currentStage: 'testing' })
-    const session = Session.create(SessionId(run.sessionId))
-    const agent = { session } as Agent
+    const session = newSession(SessionId(run.sessionId))
+    const agent = testAgent(session)
     let olderEvents: ReturnType<typeof session.snapshotEvents> = []
     const store = new RunStore(path)
     try {
@@ -298,7 +326,7 @@ describe('RunStore deletion', () => {
 
     const restored = new RunStore(path)
     try {
-      await restored.ensureLoaded({ session: Session.create(session.id, olderEvents, session.header) } as Agent)
+      await restored.ensureLoaded(testAgent(restoreSession(session.id, session.header, olderEvents)))
       expect(restored.list(run.sessionId)).toEqual([])
       expect(restored.listAllItems()).toEqual([])
       expect(restored.getGlobal(run.id)).toBeUndefined()
@@ -465,7 +493,7 @@ describe('RunStore owner generation', () => {
   it('treats an owner retired by a closed store as dead even in the same process', () => {
     const path = tempDatabase()
     const store = new RunStore(path)
-    const agent = { session: Session.create(SessionId('owner-session')) } as Agent
+    const agent = testAgent(newSession(SessionId('owner-session')))
     const run = makeRun({ sessionId: 'owner-session' })
     try {
       store.save(agent, run)
@@ -484,7 +512,7 @@ describe('RunStore owner generation', () => {
   it('pauses queued runs when the store closes so a reload can resume them', () => {
     const path = tempDatabase()
     const store = new RunStore(path)
-    const agent = { session: Session.create(SessionId('queued-session')) } as Agent
+    const agent = testAgent(newSession(SessionId('queued-session')))
     const run = makeRun({ sessionId: 'queued-session', status: 'queued' })
     store.save(agent, run)
     store.close()
@@ -536,8 +564,8 @@ describe('profile isolation', () => {
   it('scopes newly written runs to the profile that saved them', async () => {
     const path = tempDatabase()
     const run = makeRun({ status: 'completed', currentStage: 'testing' })
-    const session = Session.create(SessionId(run.sessionId))
-    const agent = { session } as Agent
+    const session = newSession(SessionId(run.sessionId))
+    const agent = testAgent(session)
     const web = new RunStore(path, 'web')
     try {
       await web.ensureLoaded(agent)

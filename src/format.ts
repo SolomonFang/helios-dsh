@@ -23,7 +23,7 @@ export function formatValidationCheck(check: ValidationCheck): string {
 }
 
 export function commandWithRunId(command: string, runId: string): string {
-  const match = /^\/helios\s+(approve|reject|clarify|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
+  const match = /^\/helios\s+(approve|reject|clarify|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|revalidate|branches|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
   if (!match) return command
   const [, action, rest = ''] = match
   // Only a leading --run is a pin: the command parser reads that first
@@ -299,9 +299,15 @@ export function renderRun(run: RunSnapshot): string {
   else if (run.integration?.status === 'failed') lines.push('Next: /helios abort to roll back, then retry the operation.')
   if (run.deliveryState === 'pending') {
     const legacyRebase = run.repositoryTargets.some(target => target.isolated && !target.checkpointed)
-    lines.push(legacyRebase
-      ? 'Next: /helios rebase to rebase legacy changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.'
-      : 'Next: /helios merge to fast-forward the approved delivery, or /helios discard to remove it. If the source baseline advanced, start a new run and re-approve it.')
+    const pendingRevalidation = run.repositoryTargets.some(target =>
+      target.isolated && target.deliveryRebase?.contentChanged && !target.deliveryRebase.revalidatedAt)
+    if (pendingRevalidation) {
+      lines.push('Next: /helios revalidate to confirm the rebase result before applying, or /helios discard to remove the delivery.')
+    } else if (legacyRebase) {
+      lines.push('Next: /helios rebase [branch...] to rebase legacy changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.')
+    } else {
+      lines.push('Next: /helios merge to fast-forward the approved delivery, /helios rebase [branch...] to move it onto a source branch, or /helios discard to remove it.')
+    }
   }
   else if (run.status === 'completed') lines.push('Next: /helios summary to view the run result summary.')
   return lines.join('\n')

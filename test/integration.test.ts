@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runSnapshotSchema, type AgentDefinition, type IntegrationState, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
-import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixRunner, type IntegrationDependencies } from '../src/integration.js'
+import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixRunner, type IntegrationDependencies } from '../src/integration.js'
 import { historicalFileDiff } from '../src/historical-diff.js'
-import { fixAvailability } from '../src/integration-rules.js'
+import { fixAvailability, mergeAvailability, revalidateAvailability } from '../src/integration-rules.js'
 import { checkpointDelivery, createRepositoryTarget, applyPreparedTarget, applyRepositoryTargets, mergeInProgress, prepareRepositoryApply, rebaseInProgress, rebaseRepositoryTarget, removeRepositoryTargets } from '../src/isolation.js'
 import { captureRevision } from '../src/revision.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -972,7 +972,8 @@ describe('checkpointed delivery', () => {
     await mergeRun(run, deps())
     expect(run.integration?.status).toBe('failed')
     git(repo, ['switch', '-q', '-'])
-    await expect(rebaseRun(run, deps())).rejects.toThrow(/new run/)
+    await rebaseRun(run, deps())
+    expect(run.integration?.status).toBe('succeeded')
     await mergeRun(run, deps())
     expect(run.deliveryState).toBe('applied')
     expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
@@ -1018,5 +1019,238 @@ describe('checkpointed delivery', () => {
     await abortRun(resumed, deps())
     expect(resumed.integration?.rollback?.complete).toBe(true)
     expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
+  })
+
+  it('switches the source branch and rebases the approved delivery onto it', async () => {
+    const target = await ready(repo)
+    try {
+      const originalHead = target.deliveryHead!
+      const execution = makeExecution(1, {
+        repositoryRevisions: { [repo]: originalHead },
+        repositoryExecutions: [{
+          sourcePath: repo,
+          path: target.path,
+          isolated: true,
+          status: 'completed',
+          revision: originalHead,
+          startedAt: '2026-12-01T00:01:00.000Z',
+          endedAt: '2026-12-01T00:02:00.000Z',
+        }],
+      })
+      const run = completedRun([target])
+      run.stages.development = { visits: 1, status: 'completed', history: [execution] }
+      run.approvalHistory.push({
+        stage: 'testing',
+        attempt: 1,
+        action: 'approved',
+        outcome: 'passed',
+        target: '@complete',
+        repositoryRevisions: { [repo]: originalHead },
+        decidedAt: '2026-12-01T00:03:00.000Z',
+      })
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      git(repo, ['switch', '-qc', 'release'])
+      writeFileSync(join(repo, 'release.txt'), 'release line\n')
+      commitRepo(repo, 'release advance')
+      const releaseHead = git(repo, ['rev-parse', 'HEAD']).trim()
+      git(repo, ['switch', '-q', baseBranch])
+
+      await rebaseRun(run, deps(), { branches: ['release'] })
+      const updated = run.repositoryTargets[0]!
+
+      expect(run.integration?.status).toBe('succeeded')
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe('release')
+      expect(updated.sourceBranch).toBe('refs/heads/release')
+      expect(updated.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'release']))
+      expect(updated.deliveryHead).not.toBe(originalHead)
+      expect(updated.deliveryBase).toBe(releaseHead)
+      expect(updated.baseHead).toBe(releaseHead)
+      expect(updated.deliveryRebase).toMatchObject({
+        fromHead: originalHead,
+        toHead: updated.deliveryHead,
+        contentChanged: false,
+      })
+      expect(execution.repositoryRevisions[repo]).toBe(updated.deliveryHead)
+      expect(execution.repositoryExecutions[0]?.revision).toBe(updated.deliveryHead)
+      expect(run.approvalHistory[0]?.repositoryRevisions[repo]).toBe(updated.deliveryHead)
+      expect(mergeAvailability(run)).toEqual({ enabled: true })
+      expect(revalidateAvailability(run).enabled).toBe(false)
+
+      await mergeRun(run, deps())
+      expect(run.deliveryState).toBe('applied')
+      expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(updated.deliveryHead)
+      expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('delivered\n')
+      expect(readFileSync(join(repo, 'release.txt'), 'utf8')).toBe('release line\n')
+      expectPersistable(run)
+    } finally {
+      if (existsSync(target.path)) await removeRepositoryTargets([target])
+    }
+  })
+
+  it('requires confirmation when conflict resolution changes the approved content', async () => {
+    const target = await ready(repo)
+    try {
+      const originalHead = target.deliveryHead!
+      writeFileSync(join(repo, 'app.txt'), 'source\n')
+      commitRepo(repo, 'source edit')
+      const run = reviewed([target])
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('conflict')
+
+      await startConflictFix(run, deps())
+      writeFileSync(join(target.path, 'app.txt'), 'resolved\n')
+      await completeConflictFix(run, deps(), { status: 'succeeded' })
+
+      const updated = run.repositoryTargets[0]!
+      expect(run.integration?.status).toBe('succeeded')
+      expect(updated.deliveryHead).not.toBe(originalHead)
+      expect(updated.deliveryRebase).toMatchObject({ contentChanged: true, fromHead: originalHead })
+      expect(updated.deliveryRebase?.revalidatedAt).toBeUndefined()
+      expect(run.stages.development?.history[0]?.repositoryRevisions[repo]).toBe(originalHead)
+      expect(mergeAvailability(run)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+      expect(revalidateAvailability(run)).toEqual({ enabled: true })
+      await expect(mergeRun(run, deps())).rejects.toThrow(/must be confirmed/)
+      const recordedToHead = updated.deliveryRebase!.toHead
+      updated.deliveryRebase!.toHead = 'f'.repeat(40)
+      await expect(revalidateRun(run, deps())).rejects.toThrow(/no longer matches/)
+      updated.deliveryRebase!.toHead = recordedToHead
+
+      await revalidateRun(run, deps())
+      expect(updated.deliveryRebase?.revalidatedAt).toBeTruthy()
+      expect(run.stages.development?.history[0]?.repositoryRevisions[repo]).toBe(updated.deliveryHead)
+      expect(mergeAvailability(run)).toEqual({ enabled: true })
+
+      await mergeRun(run, deps())
+      expect(run.deliveryState).toBe('applied')
+      expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('resolved\n')
+      expectPersistable(run)
+    } finally {
+      if (existsSync(target.path)) await removeRepositoryTargets([target])
+    }
+  })
+
+  it('aborts a checkpointed rebase conflict without losing the delivery commit', async () => {
+    const target = await ready(repo)
+    try {
+      const originalHead = target.deliveryHead!
+      writeFileSync(join(repo, 'app.txt'), 'source\n')
+      commitRepo(repo, 'source edit')
+      const run = reviewed([target])
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('conflict')
+      expect(await rebaseInProgress(target.path)).toBe(true)
+
+      await abortRun(run, deps())
+
+      const updated = run.repositoryTargets[0]!
+      expect(run.integration?.status).toBe('aborted')
+      expect(await rebaseInProgress(target.path)).toBe(false)
+      expect(updated.deliveryHead).toBe(originalHead)
+      expect(updated.deliveryRebase).toBeUndefined()
+      expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('delivered\n')
+      expect(run.deliveryState).toBe('pending')
+      expectPersistable(run)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('refreshes local branch choices and omits branches used by other worktrees', async () => {
+    const target = await ready(repo)
+    try {
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      git(repo, ['branch', 'feature'])
+      const run = reviewed([target])
+      await refreshBranchLists(run, deps())
+      const updated = run.repositoryTargets[0]!
+      expect(updated.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'feature']))
+      expect(updated.sourceBranches).not.toContain(updated.deliveryBranch)
+      expectPersistable(run)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('blocks an unavailable rebase branch before changing any source checkout', async () => {
+    const target = await ready(repo)
+    try {
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      const run = reviewed([target])
+      await rebaseRun(run, deps(), { branches: ['does-not-exist'] })
+      expect(run.integration?.status).toBe('failed')
+      expect(run.integration?.message).toMatch(/Branch is not available/)
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(baseBranch)
+      expect((run.repositoryTargets[0] as RepositoryTarget).deliveryHead).toBe(target.deliveryHead)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('blocks switching to a rebase branch while the source repository is dirty', async () => {
+    const target = await ready(repo)
+    try {
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      git(repo, ['branch', 'release'])
+      writeFileSync(join(repo, 'app.txt'), 'user edit\n')
+      const run = reviewed([target])
+      await rebaseRun(run, deps(), { branches: ['release'] })
+      expect(run.integration?.status).toBe('failed')
+      expect(run.integration?.message).toMatch(/uncommitted changes/)
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(baseBranch)
+      expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('user edit\n')
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('keeps the selected current branch for the dash placeholder and on a repeated rebase', async () => {
+    const target = await ready(repo)
+    try {
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      writeFileSync(join(repo, 'other.txt'), 'advance\n')
+      commitRepo(repo, 'advance')
+      const sourceHead = git(repo, ['rev-parse', 'HEAD']).trim()
+      const run = reviewed([target])
+      await rebaseRun(run, deps(), { branches: ['-'] })
+      expect(run.integration?.status).toBe('succeeded')
+      const updated = run.repositoryTargets[0]!
+      expect(updated.sourceBranch).toBe(`refs/heads/${baseBranch}`)
+      expect(updated.deliveryBase).toBe(sourceHead)
+
+      await rebaseRun(run, deps(), { branches: [baseBranch] })
+      expect(run.integration?.status).toBe('succeeded')
+      expect(updated.sourceBranch).toBe(`refs/heads/${baseBranch}`)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('reports a source HEAD moved while cancelling a checkpointed rebase', async () => {
+    const target = await ready(repo)
+    try {
+      writeFileSync(join(repo, 'app.txt'), 'source\n')
+      commitRepo(repo, 'source edit')
+      const run = reviewed([target])
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('conflict')
+      writeFileSync(join(repo, 'later.txt'), 'later\n')
+      commitRepo(repo, 'later')
+      await abortRun(run, deps())
+      expect(run.integration?.rollback).toMatchObject({ attempted: true, complete: false })
+      expect(run.integration?.message).toMatch(/did not fully complete/)
+      expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('delivered\n')
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('rejects confirming a rebase when no result is waiting', async () => {
+    const target = await ready(repo)
+    try {
+      const run = reviewed([target])
+      await expect(revalidateRun(run, deps())).rejects.toThrow(/no rebase result waiting/)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
   })
 })

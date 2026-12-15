@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, createReadStream, existsSync, mkdirSync } from 'node:fs'
+import { constants, createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -81,8 +81,12 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
   const sourceBranch = (await gitResult(sourcePath, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
   try {
     await git(sourcePath, ['-c', hooksPathConfig(), 'worktree', 'add', '-b', deliveryBranch, path, baseHead])
+    let sourceBranches: string[] | undefined
+    try { sourceBranches = await listSourceBranches(sourcePath) } catch { /* The selector stays empty until refresh. */ }
     return { sourcePath, path, isolated: true, checkpointed: true, baseRevision: baseline.revision, baseHead,
-      deliveryBase: baseHead, deliveryHead: baseHead, deliveryBranch, ...(sourceBranch ? { sourceBranch } : {}) }
+      deliveryBase: baseHead, deliveryHead: baseHead, deliveryBranch,
+      ...(sourceBranches?.length ? { sourceBranches } : {}),
+      ...(sourceBranch ? { sourceBranch } : {}) }
   } catch (error) {
     throw new Error(`Unable to create isolated worktree for ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -197,6 +201,118 @@ export async function captureSourceStatus(cwd: string): Promise<string[]> {
   return parseStatusEntries(cwd, result.stdout)
 }
 
+/** Current source branch ref, or `undefined` for a detached HEAD. */
+export async function captureSourceBranch(cwd: string): Promise<string | undefined> {
+  const result = await gitResult(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  return result.stdout.trim() || undefined
+}
+
+/**
+ * Local branches that the source checkout can safely switch to.
+ *
+ * A branch checked out in another worktree is omitted: Git refuses to check it
+ * out twice. The source repository's own branch stays available, while each
+ * Helios delivery branch (checked out in its run worktree) disappears from the
+ * list automatically.
+ */
+export async function listSourceBranches(cwd: string): Promise<string[]> {
+  const [branches, worktrees] = await Promise.all([
+    gitResult(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']),
+    gitResult(cwd, ['worktree', 'list', '--porcelain']),
+  ])
+  if (!branches.ok) throw new Error(`Unable to list branches in ${cwd}: ${combinedOutput(branches.stderr, branches.stdout)}`)
+  const used = new Set<string>()
+  if (worktrees.ok) {
+    // `git worktree list` reports resolved paths (/private/... on macOS), while
+    // the configured repository root may keep its symlinked form. Compare the
+    // real paths so the main checkout keeps its own branch in the selector.
+    const canonical = (path: string): string => {
+      let value = path
+      try { value = realpathSync(path) } catch { value = resolve(path) }
+      return process.platform === 'win32' ? value.toLowerCase() : value
+    }
+    const own = canonical(cwd)
+    let worktree = ''
+    for (const line of worktrees.stdout.split('\n')) {
+      if (line.startsWith('worktree ')) {
+        worktree = line.slice('worktree '.length).trim()
+        continue
+      }
+      if (!line.startsWith('branch ')) continue
+      if (worktree && canonical(worktree) !== own) used.add(line.slice('branch '.length).replace(/^refs\/heads\//, ''))
+    }
+  }
+  return [...new Set(branches.stdout.split('\n').map(branch => branch.trim()).filter(Boolean))]
+    .filter(branch => !used.has(branch))
+    .sort((left, right) => left.localeCompare(right))
+    .slice(0, 200)
+}
+
+/** Refresh the branch choices shown on the run card. */
+export async function refreshSourceBranches(target: RepositoryTarget): Promise<void> {
+  if (!target.isolated) return
+  target.sourceBranches = await listSourceBranches(target.sourcePath)
+}
+
+/**
+ * Switch the main checkout to another branch before rebasing a delivery onto it.
+ * The branch must exist, not be checked out elsewhere, and the source checkout
+ * must be clean so no user change is carried across by accident.
+ */
+export async function switchSourceBranch(target: RepositoryTarget, branch: string): Promise<string> {
+  if (!branch || branch.startsWith('-') || /[\s\0]/.test(branch)) throw new Error(`Invalid branch name: ${branch}`)
+  const ref = `refs/heads/${branch}`
+  const format = await gitResult(target.sourcePath, ['check-ref-format', ref])
+  if (!format.ok) throw new Error(`Invalid branch name: ${branch}`)
+  const exists = await gitResult(target.sourcePath, ['rev-parse', '--verify', '--quiet', ref])
+  if (!exists.ok) throw new Error(`Branch does not exist: ${branch} (${target.sourcePath})`)
+  const current = (await gitResult(target.sourcePath, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
+  if (current !== ref) {
+    if ((await captureSourceStatus(target.sourcePath)).length) {
+      throw new Error(`The source repository has uncommitted changes, so switching branches was blocked: ${target.sourcePath}. Commit or stash them first.`)
+    }
+    if (await rebaseInProgress(target.sourcePath) || await mergeInProgress(target.sourcePath)) {
+      throw new Error(`A Git operation is already in progress in the source repository: ${target.sourcePath}`)
+    }
+    const available = await listSourceBranches(target.sourcePath)
+    if (!available.includes(branch)) {
+      throw new Error(`Branch is not available for checkout (missing or checked out in another worktree): ${branch} (${target.sourcePath})`)
+    }
+    const switched = await gitResult(target.sourcePath, ['-c', hooksPathConfig(), 'switch', branch])
+    if (!switched.ok) {
+      throw new Error(`Unable to switch ${target.sourcePath} to ${branch}: ${combinedOutput(switched.stderr, switched.stdout)}`)
+    }
+  }
+  target.sourceBranch = ref
+  try { target.sourceBranches = await listSourceBranches(target.sourcePath) } catch { /* Keep the previous selector list. */ }
+  return (await captureGitHead(target.sourcePath)) ?? ''
+}
+
+/**
+ * Compare the patch introduced by two delivery commits.
+ *
+ * Hunk headers and blob ids are normalised away so a clean replay with shifted
+ * line numbers still counts as the same delivery. Any added/removed line or
+ * binary payload difference keeps the two patches different.
+ */
+export async function sameDeliveryPatch(
+  cwd: string,
+  before: { base?: string; head?: string },
+  after: { base?: string; head?: string },
+): Promise<boolean> {
+  const signature = async (range: { base?: string; head?: string }): Promise<string> => {
+    // An empty delivery has no commit to compare: its patch is empty on both sides.
+    if (!range.base || !range.head || range.base === range.head) return ''
+    const result = await gitResult(cwd, [
+      'diff', '-U0', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--find-renames',
+      range.base, range.head, '--',
+    ], 16 * 1024 * 1024)
+    if (!result.ok) throw new Error(`Unable to compare delivery patches in ${cwd}: ${combinedOutput(result.stderr, result.stdout)}`)
+    return result.stdout.replace(/^@@[^\n]*$/gm, '').replace(/^index [^\n]*$/gm, '')
+  }
+  return await signature(before) === await signature(after)
+}
+
 export interface RebaseResult {
   status: 'succeeded' | 'conflict' | 'failed'
   branch?: string
@@ -216,6 +332,60 @@ export interface RebaseOptions {
   message: string
 }
 
+/** Replay the single approved delivery commit of a checkpointed worktree. */
+async function rebaseCheckpointedDelivery(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
+  const branch = target.deliveryBranch
+  try {
+    // The worktree must still carry exactly the recorded delivery commit. This
+    // also rejects uncommitted edits and a rebase that is already in progress.
+    await assertDeliveryCheckpoint(target)
+  } catch (error) {
+    return {
+      status: 'failed',
+      ...(branch ? { branch } : {}),
+      committed: false,
+      conflicts: [],
+      output: '',
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+  const rebase = await gitResult(target.path, [
+    '-c', hooksPathConfig(), '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
+    'rebase', options.targetHead,
+  ], 16 * 1024 * 1024, 600_000)
+  const output = combinedOutput(rebase.stdout, rebase.stderr)
+  if (rebase.ok) {
+    const head = await captureGitHead(target.path)
+    return {
+      status: 'succeeded',
+      ...(branch ? { branch } : {}),
+      committed: false,
+      ...(head ? { deliveryHead: head } : {}),
+      deliveryBase: options.targetHead,
+      conflicts: [],
+      output,
+    }
+  }
+  if (await rebaseInProgress(target.path)) {
+    return {
+      status: 'conflict',
+      ...(branch ? { branch } : {}),
+      committed: false,
+      conflicts: await captureUnmergedFiles(target.path),
+      output,
+      message: `Rebase stopped on a conflict in ${target.path}.`,
+    }
+  }
+  return {
+    status: 'failed',
+    ...(branch ? { branch } : {}),
+    committed: false,
+    conflicts: await captureUnmergedFiles(target.path),
+    output,
+    message: `git rebase failed in ${target.path}.`,
+  }
+}
+
 /**
  * Move the delivery changes of an isolated worktree onto `targetHead`.
  *
@@ -223,9 +393,12 @@ export interface RebaseOptions {
  * on a temporary branch before `git rebase`; the source repository is never
  * touched. On a conflict the delivery commit stays reachable through the branch
  * and the rebase left in progress so the caller can fix or abort it.
+ *
+ * A checkpointed worktree already has its approved delivery commit on a
+ * dedicated branch, so it is replayed directly instead of creating a new one.
  */
 export async function rebaseRepositoryTarget(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
-  if (target.checkpointed) throw new Error('变基会改变已批准的提交。请基于当前源 HEAD 新建运行并重新批准。')
+  if (target.checkpointed) return rebaseCheckpointedDelivery(target, options)
   const branch = options.branch
   const created = await gitResult(target.path, ['-c', hooksPathConfig(), 'switch', '-c', branch])
   if (!created.ok) {
@@ -375,7 +548,6 @@ export interface ContinueRebaseOptions {
  * unmerged index entries, so checking afterwards can never fail.
  */
 export async function continueRepositoryRebase(target: RepositoryTarget, options: ContinueRebaseOptions = {}): Promise<RebaseResult> {
-  if (target.checkpointed) throw new Error('变基后的交付需要重新批准。')
   const inProgress = await rebaseInProgress(target.path)
   const unmerged = await captureUnmergedFiles(target.path)
   const limit = conflictLimitError(unmerged)

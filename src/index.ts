@@ -8,7 +8,7 @@ import { detectLanguage } from './i18n.js'
 import type { LanguageSetting } from './language.js'
 
 export const name = 'helios'
-export const inject = ['commands', 'tools', 'subagents', 'sessionPersistence', 'systemPrompt']
+export const inject = ['agents', 'commands', 'tools', 'subagents', 'sessionPersistence', 'systemPrompt']
 
 export const AGENT_IDS = ['requirements', 'design', 'development', 'review', 'testing'] as const
 export type BuiltinAgentId = typeof AGENT_IDS[number]

@@ -58,24 +58,30 @@ describe('sessionCwd', () => {
 })
 
 
-interface RegisteredTool {
-  name: string
-  execute: (args: unknown, exec: unknown) => Promise<unknown>
-}
-
 function toolHarness(cwd = '/workspace', autoDispatch = false) {
   const run = makeRun()
   run.stages.requirements!.history = [makeExecution(1, {
     output: { outcome: 'completed', summary: 'Requirements ready', artifact: '# Requirements', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
   })]
   const currentAgent = { session: { id: 'tool-session', header: { cwd, agentPreset: 'helios' } } } as unknown as Agent
-  const registrations = new Map<string, { definition: RegisteredTool; when: (input: { agent: Agent }) => boolean }>()
+  const liveAgents: Agent[] = [currentAgent]
+  const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const ctx = {
     subagents: { rootOf: (candidate: Agent) => candidate.session.id === 'nested' ? currentAgent : candidate },
-    tools: {
-      register: (definition: RegisteredTool, options: { when: (input: { agent: Agent }) => boolean }) => {
-        registrations.set(definition.name, { definition, when: options.when })
-      },
+    agents: {
+      list: () => liveAgents,
+      get: (id: unknown) => liveAgents.find(agent => String(agent.session.id) === String(id)),
+    },
+    tools: { include: () => () => {} },
+    on: (event: string, handler: (...args: unknown[]) => unknown) => {
+      const list = handlers.get(event) ?? []
+      list.push(handler)
+      handlers.set(event, list)
+      return () => {}
+    },
+    effect: (callback: () => unknown) => {
+      const result = callback()
+      return typeof result === 'function' ? result : () => {}
     },
     get: () => undefined,
   } as unknown as Context
@@ -87,25 +93,24 @@ function toolHarness(cwd = '/workspace', autoDispatch = false) {
     reviewRange: vi.fn(() => undefined),
     hasRunTarget: vi.fn(() => false),
   } as unknown as HeliosService
-  registerTools(ctx, service, { autoDispatch: () => autoDispatch })
+  const registration = registerTools(ctx, service, { autoDispatch: () => autoDispatch })
   const execute = (name: string, args: unknown, agent: Agent | undefined = currentAgent) => {
-    const registration = registrations.get(name)
-    if (!registration) throw new Error(`Tool not registered: ${name}`)
-    return registration.definition.execute(args, { agent })
+    const definition = registration.tools.getAll().find(tool => tool.name === name)
+    if (!definition) throw new Error(`Tool not registered for agent: ${name}`)
+    return definition.execute(args as never, { agent } as never)
   }
-  const visible = (name: string, agent = currentAgent) => registrations.get(name)?.when({ agent })
-  return { run, currentAgent, registrations, service, execute, visible }
+  const visible = (name: string, agent = currentAgent) => registration.tools.getAll(agent as never).some(tool => tool.name === name)
+  return { run, currentAgent, liveAgents, handlers, registration, service, execute, visible, sync: registration.sync }
 }
 
 describe('registered Helios tools', () => {
   it('registers every public tool and forwards start, status, list and artifact arguments', async () => {
-    const { run, currentAgent, registrations, service, execute } = toolHarness()
-    expect([...registrations.keys()]).toEqual(['helios_git_diff', 'helios_start', 'helios_status', 'helios_list', 'helios_artifact'])
+    const { run, currentAgent, registration, service, execute } = toolHarness()
+    expect(registration.tools.getAll().map(tool => tool.name)).toEqual(['helios_git_diff', 'helios_start', 'helios_status', 'helios_list', 'helios_artifact'])
 
     const started = await execute('helios_start', { task: 'Deliver feature', workflow: 'default', mode: 'strict' }) as { id: string }
     expect(started.id).toBe(run.id)
     expect(service.start).toHaveBeenCalledWith(currentAgent, 'Deliver feature', 'default', 'strict')
-
     await execute('helios_status', { run_id: run.id })
     expect(service.get).toHaveBeenCalledWith(currentAgent, run.id)
     expect(await execute('helios_list', { kind: 'runs' })).toMatchObject({ runs: [{ id: run.id }] })
@@ -120,7 +125,7 @@ describe('registered Helios tools', () => {
   })
 
   it('uses the auto-dispatch setting and root-agent boundary for tool visibility', () => {
-    const { currentAgent, visible } = toolHarness('/workspace', false)
+    const { currentAgent, visible, sync } = toolHarness('/workspace', false)
     expect(visible('helios_start')).toBe(true)
     expect(visible('helios_status')).toBe(true)
     expect(visible('helios_list')).toBe(true)
@@ -128,15 +133,45 @@ describe('registered Helios tools', () => {
     expect(visible('helios_git_diff')).toBe(true)
 
     const ordinary = { session: { id: 'ordinary', header: { cwd: '/workspace', agentPreset: 'standard' } } } as unknown as Agent
+    sync(ordinary)
     expect(visible('helios_start', ordinary)).toBe(false)
     const nested = { session: { id: 'nested', header: { cwd: '/workspace', agentPreset: 'standard' } } } as unknown as Agent
+    sync(nested)
     expect(visible('helios_status', nested)).toBe(false)
   })
 
   it('allows ordinary modes to dispatch only when auto-dispatch is enabled', () => {
-    const { currentAgent, visible } = toolHarness('/workspace', true)
+    const { currentAgent, visible, sync } = toolHarness('/workspace', true)
     const ordinary = { session: { id: 'ordinary', header: { cwd: currentAgent.session.header.cwd, agentPreset: 'standard' } } } as unknown as Agent
+    sync(ordinary)
     expect(visible('helios_start', ordinary)).toBe(true)
+  })
+
+  it('recomputes visibility when an agent is created, its preset changes, or a step starts', async () => {
+    const { liveAgents, handlers, registration, visible } = toolHarness()
+    const header = { cwd: '/workspace', agentPreset: 'standard' }
+    const ordinary = { session: { id: 'ordinary', header } } as unknown as Agent
+    liveAgents.push(ordinary)
+    for (const handler of handlers.get('agent/created') ?? []) handler({ agent: ordinary })
+    expect(visible('helios_start', ordinary)).toBe(false)
+
+    header.agentPreset = 'helios'
+    for (const handler of handlers.get('session/event') ?? []) {
+      handler({ id: 'ordinary' }, { type: 'agent-preset/selected' })
+    }
+    expect(visible('helios_start', ordinary)).toBe(true)
+
+    header.agentPreset = 'standard'
+    const decision = { kind: 'continue' }
+    for (const handler of handlers.get('agent/pre-step') ?? []) {
+      await expect(handler(
+        { agent: ordinary, signal: new AbortController().signal },
+        async () => decision,
+      )).resolves.toBe(decision)
+    }
+    expect(visible('helios_start', ordinary)).toBe(false)
+    const rendered = registration.tools.getAll()[0]!.output.render({}, { ok: true })
+    expect(rendered).toEqual([{ type: 'text', text: '{\n  "ok": true\n}' }])
   })
 })
 

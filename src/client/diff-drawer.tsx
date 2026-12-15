@@ -55,7 +55,7 @@ export function DiffDrawer({ file, sourcePath, trigger, getHistoricalDiff, onClo
   )
 }
 
-export function DiffBody({ file, sourcePath, getHistoricalDiff, t, content }: Pick<Props, 'file' | 'sourcePath' | 'getHistoricalDiff' | 't'> & { content?: React.RefObject<HTMLPreElement> }) {
+export function DiffBody({ file, sourcePath, getHistoricalDiff, t, content }: Pick<Props, 'file' | 'sourcePath' | 'getHistoricalDiff' | 't'> & { content?: React.RefObject<HTMLPreElement | null> }) {
   const [history, setHistory] = useState<string | null>()
   const [reload, setReload] = useState(0)
   const preview = diffSource(file, !!getHistoricalDiff)

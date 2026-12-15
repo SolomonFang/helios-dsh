@@ -300,6 +300,39 @@ describe('delivery integration DOM interactions', () => {
     expect(container.querySelector('dialog')).toBeNull()
     expect(document.activeElement).toBe(fileButton)
   })
+
+  it('lets the user pick a source branch and rebase an approved delivery', async () => {
+    const run = deliveryRun()
+    run.repositoryTargets[0]!.sourceBranches = ['main', 'release']
+    const onSend = vi.fn()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend, t }))
+
+    const select = container.querySelector('select')!
+    await change(select, 'release')
+    await click(button(t('card.integration.rebase')))
+    await click(button(t('card.integration.rebaseConfirm')))
+    expect(onSend).toHaveBeenCalledWith('/helios rebase release')
+
+    await click(button(t('card.integration.refreshBranches')))
+    expect(onSend).toHaveBeenLastCalledWith('/helios branches')
+  })
+
+  it('asks the user to confirm a rebase that changed the approved content', async () => {
+    const run = deliveryRun()
+    const head = run.repositoryTargets[0]!.deliveryHead!
+    run.repositoryTargets[0]!.deliveryRebase = {
+      fromHead: '3'.repeat(40),
+      toHead: head,
+      contentChanged: true,
+      recordedAt: run.updatedAt,
+    }
+    const onSend = vi.fn()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend, t }))
+
+    await click(button(t('card.integration.revalidate')))
+    await click(button(t('card.integration.revalidateConfirm')))
+    expect(onSend).toHaveBeenCalledWith('/helios revalidate')
+  })
 })
 
 

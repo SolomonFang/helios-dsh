@@ -32,9 +32,12 @@ describe('commandWithRunId', () => {
 
   it('pins the run id on the integration commands', () => {
     expect(commandWithRunId('/helios rebase', 'run-1')).toBe('/helios rebase --run run-1')
+    expect(commandWithRunId('/helios rebase release', 'run-1')).toBe('/helios rebase --run run-1 release')
     expect(commandWithRunId('/helios merge', 'run-1')).toBe('/helios merge --run run-1')
     expect(commandWithRunId('/helios fix', 'run-1')).toBe('/helios fix --run run-1')
     expect(commandWithRunId('/helios abort', 'run-1')).toBe('/helios abort --run run-1')
+    expect(commandWithRunId('/helios revalidate', 'run-1')).toBe('/helios revalidate --run run-1')
+    expect(commandWithRunId('/helios branches', 'run-1')).toBe('/helios branches --run run-1')
     expect(commandWithRunId('/helios changes', 'run-1')).toBe('/helios changes --run run-1')
   })
 })

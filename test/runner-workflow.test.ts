@@ -490,6 +490,41 @@ describe('HeliosService workflow contracts', () => {
     expect(git(workspace, 'log', '-1', '--pretty=%B')).toBe('feat(er-123456): 修复支付回调重复入账')
   })
 
+  it('switches source branches and rebases a completed delivery through the service', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+  delivery:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: development}
+      development:
+        agent: development
+        outcomes: [completed]
+        on: {completed: '@complete'}
+`)
+    initRepository()
+    setup({ requirements: [completed()], development: [completed([criterion('met', ['code'])])] })
+    const run = await service!.start(agent, 'rebase service control', 'delivery')
+    await waitFor(run.id, candidate => candidate.status === 'completed')
+    const baseBranch = git(workspace, 'branch', '--show-current')
+    git(workspace, 'switch', '-c', 'release')
+    writeFileSync(join(workspace, 'release.txt'), 'release\n')
+    git(workspace, 'add', '-A')
+    git(workspace, 'commit', '-qm', 'release advance')
+    const releaseHead = git(workspace, 'rev-parse', 'HEAD')
+    git(workspace, 'switch', baseBranch)
+
+    const branches = await service!.refreshBranches(agent, run.id)
+    expect(branches.repositoryTargets[0]?.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'release']))
+    const rebased = await service!.rebase(agent, run.id, ['release'])
+    expect(rebased.integration?.status).toBe('succeeded')
+    expect(git(workspace, 'branch', '--show-current')).toBe('release')
+    expect(rebased.repositoryTargets[0]?.deliveryBase).toBe(releaseHead)
+    await expect(service!.revalidate(agent, run.id)).rejects.toThrow(/no rebase result waiting/)
+  })
+
   it('pauses for human approval when review defers a criterion, then completes', async () => {
     const baseline = [
       criterion('pending'),

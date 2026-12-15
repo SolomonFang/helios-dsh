@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **DSH 0.3.0-rc.2 compatibility**: the plugin now targets the 0.3.0-rc.2 package line, Cordis 4.2, Schemastery 3.20 and React 19. Plugin records are written through `@deepseek-ai/dsh-session-store`, per-Agent tool visibility uses `AgentToolRegistry` and reacts to agent creation, preset changes, working-directory changes and each model step, and the session replay tests construct Sessions from SessionData. The `engines.dsh` range now accepts `>=0.3.0-rc.2 <0.4.0`.
+
 - **Storage, target-preparation and workflow-rule boundaries**: card replay projection and deletion redaction now live in `run-projection.ts`, repository authorization and Worktree target preparation in `target-preparation.ts`, pure state/concurrency helpers in `workflow-helpers.ts`, design/review/contract gates in `stage-gates.ts`, and approval decisions plus revision freshness checks in `approval.ts`. Existing public exports, serialized command behavior and state transitions remain unchanged; per-module coverage baselines follow the new file boundaries.
 
 
@@ -25,6 +27,8 @@
 - **Empty diff in isolated review**: `helios_git_diff` and `reviewRange` now resolve the Session's effective working directory (the `workingDirectory` projection) instead of `session.header.cwd`, which records only the directory the subagent was created in. A stage spawned into an isolated worktree used to inspect the original workspace repository, so the tool returned an empty diff with `complete: true` while the development commit sat in the worktree.
 
 ### Added
+
+- **Rebase approved deliveries onto a selected source branch**: completed isolated deliveries now expose local source branches on the card. Choosing another branch switches the clean source checkout to it and replays the approved delivery commit there; an unchanged patch carries development, review and approval revision records to the new commit. A conflict fix that changes delivered content leaves approvals pinned and requires an explicit “Confirm rebase result” (`/helios revalidate`) before apply. `/helios branches` refreshes the selector, and `/helios rebase [branch...]` remains available from the command line. Legacy uncheckpointed rebases keep their existing behavior.
 
 - **Host tool-execution tests**: registered `helios_start`, `status`, `list` and `artifact` calls are executed through `defineTool`, checking argument forwarding, run ids, missing agents and root/auto-dispatch visibility. `helios_git_diff` also runs against a real temporary repository and verifies both returned content and an unchanged worktree.
 

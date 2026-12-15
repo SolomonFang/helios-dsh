@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -63,8 +64,49 @@ function requireAgent(exec: { agent?: Agent }): Agent {
   return exec.agent
 }
 
-export function registerTools(ctx: Context, service: HeliosService, options: ToolOptions = {}): void {
-  ctx.tools.register(defineTool({
+export interface ToolRegistration {
+  tools: AgentToolRegistry
+  sync: (agent: Agent) => void
+  syncAll: () => void
+}
+
+export function registerTools(ctx: Context, service: HeliosService, options: ToolOptions = {}): ToolRegistration {
+  const tools = new AgentToolRegistry()
+  // Tool visibility is a per-Agent decision now. Recompute it at load, when an
+  // Agent is created, when its preset or working directory changes, and before
+  // each model step so run targets that appeared or disappeared are reflected.
+  const last = new WeakMap<Agent, string>()
+  const sync = (agent: Agent): void => {
+    const names: string[] = []
+    if (isRootAgent(ctx, agent)) {
+      names.push('helios_git_diff', 'helios_status', 'helios_list', 'helios_artifact')
+      if (isHeliosStartAllowed(ctx, agent, options.autoDispatch?.() ?? true)) names.push('helios_start')
+    } else {
+      const cwd = sessionCwd(ctx, agent)
+      if (isHeliosStageAgent(ctx, agent) || isHeliosWorktree(cwd) || (cwd ? service.hasRunTarget(agent, cwd) : false)) {
+        names.push('helios_git_diff')
+      }
+    }
+    names.sort()
+    const signature = names.join('\0')
+    if (last.get(agent) === signature) return
+    last.set(agent, signature)
+    tools.set(agent, names)
+  }
+  const syncAll = (): void => { for (const agent of ctx.agents.list()) sync(agent) }
+  ctx.on('agent/created', ({ agent }) => { sync(agent) })
+  ctx.on('session/event', (session, event) => {
+    const type = event.type as string
+    if (type !== 'agent-preset/selected' && type !== 'working-directory/change') return
+    const agent = ctx.agents.get(session.id)
+    if (agent) sync(agent)
+  })
+  ctx.on('agent/pre-step', async ({ agent }, next) => {
+    sync(agent)
+    return next()
+  })
+
+  ctx.effect(() => tools.register(defineTool({
     name: 'helios_git_diff',
     description: 'Read Git HEAD, status and a bounded textual diff without modifying the repository or following untracked symbolic links. Check complete and warnings; an incomplete diff must not be treated as a complete review.',
     parameters: {},
@@ -73,15 +115,9 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
       const agent = requireAgent(exec)
       return json(await captureWorkspaceDiff(sessionCwd(ctx, agent), await service.reviewRange(agent)))
     },
-  }), {
-    when: ({ agent }) => {
-      const cwd = sessionCwd(ctx, agent)
-      return isRootAgent(ctx, agent) || isHeliosStageAgent(ctx, agent) || isHeliosWorktree(cwd)
-        || (cwd ? service.hasRunTarget(agent, cwd) : false)
-    },
-  })
+  })), 'helios:helios_git_diff')
 
-  ctx.tools.register(defineTool({
+  ctx.effect(() => tools.register(defineTool({
     name: 'helios_start',
     description: 'Start a configurable multi-agent software delivery workflow. Use this instead of writing code directly when the task changes the repository. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
     parameters: {
@@ -93,9 +129,9 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
     async execute(args, exec) {
       return publicRun(await service.start(requireAgent(exec), args.task, args.workflow, args.mode))
     },
-  }), { when: ({ agent }) => isRootAgent(ctx, agent) && isHeliosStartAllowed(ctx, agent, options.autoDispatch?.() ?? true) })
+  })), 'helios:helios_start')
 
-  ctx.tools.register(defineTool({
+  ctx.effect(() => tools.register(defineTool({
     name: 'helios_status',
     description: 'Read the current Helios workflow status, stage, summary and error. Approval, rejection, pause, resume and cancellation are human-only slash commands.',
     parameters: {
@@ -105,9 +141,9 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
     async execute(args, exec) {
       return publicRun(await service.get(requireAgent(exec), args.run_id))
     },
-  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+  })), 'helios:helios_status')
 
-  ctx.tools.register(defineTool({
+  ctx.effect(() => tools.register(defineTool({
     name: 'helios_list',
     description: 'List effective Helios agents, workflows, or runs in the current session.',
     parameters: {
@@ -122,9 +158,9 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
       const config = service.config(agent)
       return json(args.kind === 'agents' ? { agents: config.agents, sources: config.sources } : { workflows: config.workflows, sources: config.sources })
     },
-  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+  })), 'helios:helios_list')
 
-  ctx.tools.register(defineTool({
+  ctx.effect(() => tools.register(defineTool({
     name: 'helios_artifact',
     description: 'Read a structured Markdown artifact produced by an Helios workflow stage.',
     parameters: {
@@ -139,5 +175,9 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
       if (!output) throw new Error(`No artifact for stage ${stage}.`)
       return json({ runId: run.id, stage, ...output })
     },
-  }), { when: ({ agent }) => isRootAgent(ctx, agent) })
+  })), 'helios:helios_artifact')
+
+  ctx.tools.include(tools)
+  syncAll()
+  return { tools, sync, syncAll }
 }

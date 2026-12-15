@@ -353,6 +353,7 @@ const RepositoryTargets = memo(function RepositoryTargets({ run, t }: { run: Run
               <span>{target.isolated ? t('card.repository.isolated') : t('card.repository.original')}</span>
             </div>
             {target.checkpointed && target.deliveryBranch && target.deliveryHead ? <div className="helios-path">{t('card.repository.branchCommit', { branch: target.deliveryBranch, commit: target.deliveryHead.slice(0, 12) })}</div> : null}
+            {target.sourceBranch ? <div className="helios-path">{t('card.repository.sourceBranch', { branch: target.sourceBranch.replace(/^refs\/heads\//, '') })}</div> : null}
             {target.isolated ? <div className="helios-path">{t('card.repository.executionDir', { path: target.path })}</div> : null}
             {target.baseRevision ? <div className="helios-repository-meta">{t('card.repository.baseRevision', { revision: target.baseRevision.slice(0, 12) })}</div> : null}
             {target.warning ? <div className="helios-repository-warning">{target.warning}</div> : null}

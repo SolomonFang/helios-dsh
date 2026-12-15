@@ -47,6 +47,8 @@ function harness() {
     merge: method('merge', makeRun()),
     fix: method('fix', makeRun()),
     abort: method('abort', makeRun()),
+    revalidate: method('revalidate', makeRun()),
+    refreshBranches: method('refreshBranches', makeRun()),
     refreshChanges: method('refreshChanges', makeRun()),
     config: (...args: unknown[]) => {
       calls.push({ method: 'config', args })
@@ -127,14 +129,24 @@ describe('/helios command parsing', () => {
       ['merge run-1', 'merge'],
       ['fix run-1', 'fix'],
       ['abort run-1', 'abort'],
+      ['revalidate run-1', 'revalidate'],
+      ['branches run-1', 'refreshBranches'],
       ['changes run-1', 'refreshChanges'],
     ] as const
     for (const [input, method] of actions) {
       const result = await run(`/helios ${input}`)
       expect(result.kind, `${input}: ${result.kind === 'error' ? result.text : ''}`).toBe('success')
       expect(calls.at(-1)?.method).toBe(method)
-      expect(method === 'approve' ? calls.at(-1)?.args[1] : calls.at(-1)?.args.at(-1)).toBe('run-1')
+      const args = calls.at(-1)?.args ?? []
+      const runId = method === 'approve' || method === 'rebase' ? args[1] : args.at(-1)
+      expect(runId).toBe('run-1')
     }
+  })
+
+  it('forwards selected rebase branches', async () => {
+    const { run, calls, agent } = harness()
+    await run('/helios rebase --run run-1 main release')
+    expect(calls.at(-1)).toEqual({ method: 'rebase', args: [agent, 'run-1', ['main', 'release']] })
   })
 
   it('renders status, run lists, configuration, artifacts and the result summary', async () => {

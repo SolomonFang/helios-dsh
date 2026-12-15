@@ -27,6 +27,35 @@ export const deliveryStyles = `
   gap: 8px;
   flex-wrap: wrap;
 }
+.helios-rebase-branches {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.helios-rebase-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-tertiary);
+}
+.helios-rebase-branch span {
+  overflow-wrap: anywhere;
+}
+.helios-rebase-branch select {
+  min-height: 32px;
+  max-width: 220px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  padding: 4px 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+}
 .helios-changes-summary {
   font-size: 11px;
   line-height: 1.6;

@@ -1,4 +1,4 @@
-import type { RunSnapshot } from './domain.js'
+import type { RepositoryTarget, RunSnapshot } from './domain.js'
 
 /**
  * Pure availability rules shared by the host (it must reject the same actions)
@@ -64,6 +64,15 @@ function operationBlock(run: RunSnapshot): IntegrationBlockReason | undefined {
   return undefined
 }
 
+/** True while a rebase changed the approved content and awaits confirmation. */
+export function deliveryRevalidationRequired(target: RepositoryTarget): boolean {
+  return target.deliveryRebase?.contentChanged === true && !target.deliveryRebase.revalidatedAt
+}
+
+export function hasPendingRevalidation(run: RunSnapshot): boolean {
+  return isolatedTargets(run).some(deliveryRevalidationRequired)
+}
+
 export function rebaseAvailability(run: RunSnapshot): Availability {
   if (run.status !== 'completed') return { enabled: false, reason: 'runNotCompleted' }
   const delivery = deliveryBlock(run)
@@ -73,7 +82,7 @@ export function rebaseAvailability(run: RunSnapshot): Availability {
   if (run.integration?.resumePoints?.some(point => point.action === 'merge')) return { enabled: false, reason: 'recoveryRequired' }
   if (run.integration?.status === 'conflict') return { enabled: false, reason: 'resolveConflictFirst' }
   if (!hasIsolatedTargets(run)) return { enabled: false, reason: 'noIsolation' }
-  if (isolatedTargets(run).some(target => target.checkpointed)) return { enabled: false, reason: 'reapprovalRequired' }
+  if (hasPendingRevalidation(run)) return { enabled: false, reason: 'reapprovalRequired' }
   const pending = pendingBlock(run)
   if (pending) return { enabled: false, reason: pending }
   return { enabled: true }
@@ -88,8 +97,24 @@ export function mergeAvailability(run: RunSnapshot): Availability {
   if (run.integration?.resumePoints?.some(point => point.action === 'merge')) return { enabled: false, reason: 'recoveryRequired' }
   if (run.integration?.status === 'conflict') return { enabled: false, reason: 'resolveConflictFirst' }
   if (!hasIsolatedTargets(run)) return { enabled: false, reason: 'noIsolation' }
+  if (hasPendingRevalidation(run)) return { enabled: false, reason: 'reapprovalRequired' }
   const pending = pendingBlock(run)
   if (pending) return { enabled: false, reason: pending }
+  return { enabled: true }
+}
+
+export function revalidateAvailability(run: RunSnapshot): Availability {
+  if (run.status !== 'completed') return { enabled: false, reason: 'runNotCompleted' }
+  const delivery = deliveryBlock(run)
+  if (delivery) return { enabled: false, reason: delivery }
+  const operation = operationBlock(run)
+  if (operation) return { enabled: false, reason: operation }
+  if (run.integration?.resumePoints?.some(point => point.action === 'merge')) return { enabled: false, reason: 'recoveryRequired' }
+  if (run.integration?.status === 'conflict') return { enabled: false, reason: 'resolveConflictFirst' }
+  if (!hasIsolatedTargets(run)) return { enabled: false, reason: 'noIsolation' }
+  const pending = pendingBlock(run)
+  if (pending) return { enabled: false, reason: pending }
+  if (!hasPendingRevalidation(run)) return { enabled: false, reason: 'noActiveOperation' }
   return { enabled: true }
 }
 
@@ -155,7 +180,7 @@ export function integrationNoticeKind(run: RunSnapshot): IntegrationNoticeKind {
 }
 
 /** Human-readable host error for a rejected integration action. */
-export function integrationBlockMessage(reason: IntegrationBlockReason | undefined, action: 'rebase' | 'merge' | 'fix' | 'abort'): string {
+export function integrationBlockMessage(reason: IntegrationBlockReason | undefined, action: 'rebase' | 'merge' | 'fix' | 'abort' | 'revalidate'): string {
   switch (reason) {
     case 'runNotCompleted': return `Cannot ${action} a run that is not completed.`
     case 'deliveryApplied': return `Cannot ${action}: the delivery was already merged into the source repositories.`
@@ -164,9 +189,9 @@ export function integrationBlockMessage(reason: IntegrationBlockReason | undefin
     case 'noIsolation': return `Cannot ${action}: this run has no isolated worktree, so there is nothing safe to rebase or merge.`
     case 'operationInProgress': return `Cannot ${action}: another integration operation is still running. Wait for it to finish.`
     case 'recoveryRequired': return `Cancel the interrupted merge before starting another ${action}.`
-    case 'reapprovalRequired': return 'Cannot rebase checkpointed delivery commits; start a new run on the current source HEAD and re-approve the delivery.'
+    case 'reapprovalRequired': return 'Cannot continue: the rebased delivery changed content and must be confirmed first; confirm the rebase result before applying or rebasing again.'
     case 'resolveConflictFirst': return `Cannot ${action}: the rebase is still conflicted. Resolve it with AI fix or cancel the edit first.`
-    case 'noActiveOperation': return `Cannot ${action}: there is no conflicted or failed rebase/merge to recover.`
+    case 'noActiveOperation': return `Cannot ${action}: there is no conflicted or failed rebase/merge to recover and no rebase result waiting for confirmation.`
     case 'fixLimitReached': return `Cannot ${action}: the conflict fix reached its ${MAX_FIX_ATTEMPTS}-attempt limit. Cancel the edit and retry.`
     default: return `Cannot ${action} this run.`
   }

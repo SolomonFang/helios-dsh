@@ -10,27 +10,35 @@ import {
   isolatedTargets,
   mergeAvailability,
   rebaseAvailability,
+  revalidateAvailability,
 } from './integration-rules.js'
 import {
   abortRepositoryRebase,
   applyPreparedTarget,
+  assertDeliveryCheckpoint,
   availableDeliveryBranch,
   captureConflictFingerprints,
   captureGitHead,
+  captureSourceBranch,
   captureSourceStatus,
   captureUnmergedFiles,
   conflictLimitError,
   continueRepositoryRebase,
+  mergeInProgress,
   parentCommit,
   prepareRepositoryApply,
+  rebaseInProgress,
   rebaseRepositoryTarget,
   recoverCopiedFiles,
+  refreshSourceBranches,
   removePatchFile,
   removePreparedPatch,
   removeRepositoryTargets,
   reversePatchFile,
   rollbackDelivery,
   rollbackPreparedTarget,
+  sameDeliveryPatch,
+  switchSourceBranch,
   verifyConflictResolution,
   type ApplyPlan,
 } from './isolation.js'
@@ -165,12 +173,136 @@ function conflictTarget(run: RunSnapshot): RepositoryTarget | undefined {
 }
 
 /**
- * Rebase the delivery changes of every isolated worktree onto the current HEAD
- * of its source repository. The source repository is never written, and any
- * failure is recorded on `run.integration` instead of thrown so the card can
- * render a readable explanation.
+ * Validate every selected rebase branch before changing the source checkouts.
+ * A `-` entry keeps the repository on its current HEAD (also valid for a
+ * detached checkout); omitted entries behave the same way.
  */
-export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
+async function selectRebaseBranches(targets: RepositoryTarget[], branches: string[]): Promise<void> {
+  if (!branches.length) return
+  const requested = targets.map((target, index) => ({
+    target,
+    branch: branches[index] && branches[index] !== '-' ? branches[index] : undefined,
+  }))
+  const current = new Map<RepositoryTarget, string | undefined>()
+  for (const target of targets) {
+    try { await refreshSourceBranches(target) } catch { /* Keep the previous selector list. */ }
+    current.set(target, await captureSourceBranch(target.sourcePath))
+  }
+  for (const { target, branch } of requested) {
+    if (!branch || current.get(target) === `refs/heads/${branch}`) continue
+    if (!target.sourceBranches?.includes(branch)) {
+      throw new Error(`Branch is not available for checkout: ${branch} (${target.sourcePath}). Refresh the branch list or create the branch first.`)
+    }
+    if ((await captureSourceStatus(target.sourcePath)).length) {
+      throw new Error(`The source repository has uncommitted changes, so switching to ${branch} was blocked before any write: ${target.sourcePath}. Commit or stash them first.`)
+    }
+    if (await rebaseInProgress(target.sourcePath) || await mergeInProgress(target.sourcePath)) {
+      throw new Error(`A Git operation is already in progress in the source repository: ${target.sourcePath}`)
+    }
+  }
+  for (const { target, branch } of requested) {
+    if (!branch || current.get(target) === `refs/heads/${branch}`) continue
+    await switchSourceBranch(target, branch)
+  }
+}
+
+/** Point recorded stage/approval revisions at the replayed commit. */
+function reanchorDeliveryRevisions(run: RunSnapshot, target: RepositoryTarget, fromHead: string, toHead: string): void {
+  if (fromHead === toHead) return
+  // `revision` is the first repository's revision in the decision/execution
+  // record. Only re-anchor it when this target really is that first repository,
+  // so another repository that happens to share the same commit SHA is untouched.
+  const primary = run.repositoryTargets[0]?.sourcePath
+  const reanchorPrimary = target.sourcePath === primary
+  for (const stage of Object.values(run.stages)) {
+    for (const execution of stage.history) {
+      if (execution.repositoryRevisions[target.sourcePath] === fromHead) {
+        execution.repositoryRevisions[target.sourcePath] = toHead
+      }
+      if (reanchorPrimary && execution.revision === fromHead) execution.revision = toHead
+      for (const item of execution.repositoryExecutions) {
+        if (item.sourcePath === target.sourcePath && item.revision === fromHead) item.revision = toHead
+      }
+    }
+  }
+  for (const decision of run.approvalHistory) {
+    if (decision.repositoryRevisions[target.sourcePath] === fromHead) {
+      decision.repositoryRevisions[target.sourcePath] = toHead
+    }
+    if (reanchorPrimary && decision.revision === fromHead) decision.revision = toHead
+  }
+}
+
+/**
+ * Record the outcome of a checkpointed delivery rebase.
+ *
+ * When the patch is unchanged the approval evidence stays valid and is
+ * re-anchored to the new commit. Conflict resolution that changes the patch
+ * leaves approvals pinned to the old commit and blocks apply until the user
+ * confirms the rebase result.
+ */
+async function finalizeCheckpointedRebase(
+  run: RunSnapshot,
+  target: RepositoryTarget,
+  state: IntegrationState,
+  sourceHead: string,
+  sourceBranch: string | undefined,
+  newHead: string,
+  revisionAfter: string | undefined,
+  deps: IntegrationDependencies,
+): Promise<boolean> {
+  const previousHead = target.deliveryHead
+  const previousBase = target.deliveryBase
+  if (!previousHead) throw new Error(`Missing the previous delivery commit for ${target.path}`)
+  let contentChanged = true
+  try {
+    const oldBase = previousBase
+      ?? (previousHead === target.baseHead ? previousHead : await parentCommit(target.path, previousHead))
+    contentChanged = !(await sameDeliveryPatch(
+      target.path,
+      { ...(oldBase ? { base: oldBase } : {}), head: previousHead },
+      { base: sourceHead, head: newHead },
+    ))
+  } catch (error) {
+    deps.logger?.warn('Helios could not compare delivery patches after rebase: %o', error)
+  }
+  target.deliveryHead = newHead
+  target.deliveryBase = sourceHead
+  target.baseHead = sourceHead
+  if (sourceBranch) target.sourceBranch = sourceBranch
+  else delete target.sourceBranch
+  delete target.pendingDeliveryHead
+  if (revisionAfter) target.deliveryBaseRevision = revisionAfter
+  target.deliveryRebase = {
+    fromHead: previousHead,
+    ...(previousBase ? { fromBase: previousBase } : {}),
+    toHead: newHead,
+    toBase: sourceHead,
+    contentChanged,
+    recordedAt: nowIso(deps),
+  }
+  if (contentChanged) {
+    setMessage(state, `The rebase changed the approved delivery while resolving conflicts. Confirm the rebase result before applying: ${target.sourcePath}`)
+  } else {
+    reanchorDeliveryRevisions(run, target, previousHead, newHead)
+  }
+  return contentChanged
+}
+
+export interface RebaseRunOptions {
+  /** One branch name (or `-` to keep HEAD) per isolated target, in target order. */
+  branches?: string[]
+}
+
+/**
+ * Rebase the delivery changes of every isolated worktree onto the selected
+ * branch (or the current HEAD) of its source repository. Selecting another
+ * branch first switches the clean source checkout; the delivery only lands in
+ * the source repository after an explicit apply. Any failure is recorded on
+ * `run.integration` instead of thrown so the card can render a readable
+ * explanation.
+ */
+export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies, options: RebaseRunOptions = {}): Promise<void> {
   const availability = rebaseAvailability(run)
   if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'rebase'))
   const state = ensureIntegration(run)
@@ -190,6 +322,17 @@ export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies)
   delete state.conflictUnmerged
   clearOutput(state)
   deps.persist()
+  try {
+    await selectRebaseBranches(isolatedTargets(run), options.branches ?? [])
+  } catch (error) {
+    state.status = 'failed'
+    state.stage = 'precheck'
+    setMessage(state, error instanceof Error ? error.message : String(error))
+    state.conflicts = []
+    state.endedAt = nowIso(deps)
+    deps.persist()
+    return
+  }
 
   await rebaseRemainingTargets(run, deps, 0)
 }
@@ -226,6 +369,44 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
         branch,
         message: deliveryCommitMessage(run, target.sourcePath),
       })
+      if (target.checkpointed) {
+        target.deliveryBranch = result.branch ?? branch
+        if (result.status === 'succeeded') {
+          const revisionAfter = await captureRevision(target.sourcePath)
+          if (baselineRevision && revisionAfter !== baselineRevision) {
+            state.status = 'failed'
+            state.stage = 'rebase'
+            setMessage(state, `The source repository changed while the rebase was running; the new baseline was not recorded: ${target.sourcePath}. Cancel the edit and retry.`)
+            setOutput(state, result.output)
+            state.endedAt = nowIso(deps)
+            deps.persist()
+            return
+          }
+          const head = result.deliveryHead ?? await captureGitHead(target.path)
+          const parent = head ? await parentCommit(target.path, head) : undefined
+          if (!head || (head !== sourceHead && parent !== sourceHead)) {
+            state.status = 'failed'
+            state.stage = 'rebase'
+            setMessage(state, `The rebased worktree HEAD is neither the rebase target ${sourceHead.slice(0, 12)} nor a delivery commit on top of it (HEAD ${head ? head.slice(0, 12) : 'unknown'}, parent ${parent ? parent.slice(0, 12) : 'unknown'}); the new baseline was not recorded: ${target.path}. Cancel the edit and retry the rebase.`)
+            setOutput(state, result.output)
+            state.endedAt = nowIso(deps)
+            deps.persist()
+            return
+          }
+          await finalizeCheckpointedRebase(
+            run, target, state, sourceHead, await captureSourceBranch(target.sourcePath), head, revisionAfter, deps,
+          )
+          continue
+        }
+        state.status = result.status === 'conflict' ? 'conflict' : 'failed'
+        state.stage = result.status === 'conflict' ? 'conflict' : 'rebase'
+        setMessage(state, result.message ?? `Rebase failed in ${target.sourcePath}.`)
+        setOutput(state, result.output)
+        state.conflicts = clipConflicts(result.conflicts.map(path => ({ sourcePath: target.sourcePath, path })))
+        state.endedAt = nowIso(deps)
+        deps.persist()
+        return
+      }
       target.deliveryBranch = result.branch ?? branch
       if (result.deliveryHead) target.deliveryHead = result.deliveryHead
       // A conflict or failure still records a usable patch baseline (the parent
@@ -475,6 +656,17 @@ export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies):
           point.patchState = 'reversed'
           deps.persist('journal')
         } catch (error) { errors.push(String(error)) }
+      } else if (point?.action === 'rebase' || await rebaseInProgress(target.path) || await mergeInProgress(target.path)) {
+        const result = await abortRepositoryRebase(target)
+        if (result.aborted || result.errors.length) attempted = true
+        errors.push(...result.errors)
+        if (result.output) outputs.push(result.output)
+        if (point?.base) {
+          const head = await captureGitHead(target.sourcePath)
+          if (head && head !== point.base) {
+            errors.push(`The source repository HEAD moved from ${point.base.slice(0, 12)} to ${head.slice(0, 12)}; the delivery was kept unchanged: ${target.sourcePath}`)
+          }
+        }
       }
       continue
     }
@@ -571,10 +763,53 @@ export function reconcileInterruptedIntegration(run: RunSnapshot, activeFix: boo
   return true
 }
 
+/**
+ * Confirm that a conflict-resolved rebase may replace the approved delivery
+ * with the replayed commit. This is the explicit re-approval that keeps apply
+ * available without rerunning every stage.
+ */
+export async function revalidateRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
+  const availability = revalidateAvailability(run)
+  if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'revalidate'))
+  const state = ensureIntegration(run)
+  for (const target of isolatedTargets(run)) {
+    const rebase = target.deliveryRebase
+    if (!rebase?.contentChanged || rebase.revalidatedAt) continue
+    await assertDeliveryCheckpoint(target)
+    if (rebase.toHead !== target.deliveryHead) {
+      throw new Error(`The recorded rebase result no longer matches the delivery commit: ${target.sourcePath}`)
+    }
+    reanchorDeliveryRevisions(run, target, rebase.fromHead, rebase.toHead)
+    rebase.revalidatedAt = nowIso(deps)
+  }
+  if (state.message?.startsWith('The rebase changed the approved delivery while resolving conflicts.')) {
+    setMessage(state, undefined)
+  }
+  state.endedAt = nowIso(deps)
+  deps.persist()
+}
+
+/** Refresh the source branch selectors without changing the delivery. */
+export async function refreshBranchLists(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
+  let changed = false
+  for (const target of isolatedTargets(run)) {
+    const before = target.sourceBranches?.join('\0')
+    try {
+      await refreshSourceBranches(target)
+    } catch (error) {
+      deps.logger?.warn('Helios branch list refresh failed: %o', error)
+      continue
+    }
+    if (before !== target.sourceBranches?.join('\0')) changed = true
+  }
+  if (changed) deps.persist()
+}
+
 /** Collect the real Git change list for the card. */
 export async function refreshChanges(run: RunSnapshot, deps: IntegrationDependencies, options: { throwOnError?: boolean } = {}): Promise<void> {
   if (!run.repositoryTargets.length) return
   if (run.deliveryState === 'discarded' || run.deliveryState === 'applied') return
+  await refreshBranchLists(run, deps)
   try {
     const preview = run.status !== 'completed'
     const changes: ChangeList = await collectRunChanges(run.repositoryTargets, { preview })
@@ -768,10 +1003,29 @@ export async function completeConflictFix(run: RunSnapshot, deps: IntegrationDep
     deps.persist()
     const resumed = await continueRepositoryRebase(target, { ...(resumePoint?.base ? { expectedBase: resumePoint.base } : {}) })
     if (resumed.status === 'succeeded') {
-      if (resumed.deliveryHead) target.deliveryHead = resumed.deliveryHead
       const base = resumePoint?.base
-      if (base) target.deliveryBase = base
       const revision = await captureRevision(target.sourcePath)
+      if (target.checkpointed) {
+        const head = resumed.deliveryHead ?? await captureGitHead(target.path)
+        if (!base || !head) throw new Error(`The continued rebase did not record a delivery commit: ${target.path}`)
+        settleAttempt(run, resolution, deps)
+        state.status = 'rebasing'
+        state.stage = 'rebase'
+        state.conflicts = []
+        delete state.conflictFingerprints
+        delete state.conflictUnmerged
+        setMessage(state, undefined)
+        setOutput(state, resumed.output)
+        await finalizeCheckpointedRebase(
+          run, target, state, base, await captureSourceBranch(target.sourcePath), head, revision, deps,
+        )
+        deps.persist()
+        const index = isolatedTargets(run).findIndex(item => item.sourcePath === target.sourcePath)
+        await rebaseRemainingTargets(run, deps, index + 1)
+        return
+      }
+      if (resumed.deliveryHead) target.deliveryHead = resumed.deliveryHead
+      if (base) target.deliveryBase = base
       if (revision) target.deliveryBaseRevision = revision
       settleAttempt(run, resolution, deps)
       state.status = 'rebasing'

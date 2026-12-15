@@ -8,6 +8,7 @@ import {
   integrationNoticeKind,
   mergeAvailability,
   rebaseAvailability,
+  revalidateAvailability,
 } from '../src/integration-rules.js'
 import type { RepositoryTarget, RunSnapshot } from '../src/domain.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -40,10 +41,28 @@ describe('button availability', () => {
     expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
   })
 
-  it('requires a fresh approval instead of rebasing checkpointed deliveries', () => {
+  it('rebases checkpointed deliveries and requires confirmation only when content changed', () => {
     const run = completedRun({ repositoryTargets: [{ ...target, checkpointed: true }] })
-    expect(rebaseAvailability(run)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
-    expect(integrationBlockMessage('reapprovalRequired', 'rebase')).toContain('new run')
+    expect(rebaseAvailability(run)).toEqual({ enabled: true })
+    expect(mergeAvailability(run)).toEqual({ enabled: true })
+    expect(revalidateAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
+
+    const pending = completedRun({
+      repositoryTargets: [{
+        ...target,
+        checkpointed: true,
+        deliveryRebase: {
+          fromHead: 'old',
+          toHead: 'new',
+          contentChanged: true,
+          recordedAt: '2026-12-01T00:00:00.000Z',
+        },
+      }],
+    })
+    expect(rebaseAvailability(pending)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+    expect(mergeAvailability(pending)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+    expect(revalidateAvailability(pending)).toEqual({ enabled: true })
+    expect(integrationBlockMessage('reapprovalRequired', 'merge')).toContain('confirmed')
   })
 
   it('blocks everything until the run completes', () => {

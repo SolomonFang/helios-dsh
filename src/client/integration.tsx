@@ -5,9 +5,11 @@ import {
   changesVisibility,
   discardAvailability,
   fixAvailability,
+  hasPendingRevalidation,
   integrationNoticeKind,
   mergeAvailability,
   rebaseAvailability,
+  revalidateAvailability,
   type Availability,
   type IntegrationBlockReason,
   type IntegrationNoticeKind,
@@ -290,6 +292,10 @@ function IntegrationNotice({ run, kind, fix, abort, rebase, merge, busy, onSend,
   )
 }
 
+function shortSourceBranch(ref: string | undefined): string {
+  return ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref ?? ''
+}
+
 export interface DeliveryIntegrationProps {
   getHistoricalDiff?: HistoricalDiffReader | undefined
   run: RunSnapshot
@@ -305,15 +311,18 @@ export interface DeliveryIntegrationProps {
  */
 export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }: DeliveryIntegrationProps) {
   const visibility = changesVisibility(run)
-  const [confirm, setConfirm] = useState<'rebase' | 'merge' | 'discard' | null>(null)
+  const [confirm, setConfirm] = useState<'rebase' | 'merge' | 'discard' | 'revalidate' | null>(null)
+  const [branchChoice, setBranchChoice] = useState<Record<string, string>>({})
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
 
   useEffect(() => {
     setConfirm(null)
+    setBranchChoice({})
     setExpanded(new Set())
   }, [run.id])
   useEffect(() => {
     setConfirm(null)
+    setBranchChoice({})
   }, [run.integration?.status, run.deliveryState])
 
   if (!visibility.visible) return null
@@ -324,10 +333,21 @@ export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }:
   const discard = discardAvailability(run)
   const fix = fixAvailability(run)
   const abort = abortAvailability(run)
+  const revalidate = revalidateAvailability(run)
+  const pendingRevalidation = hasPendingRevalidation(run)
   const notice = integrationNoticeKind(run)
   const status = run.integration?.status
   const progress = status === 'rebasing' || status === 'merging' || status === 'fixing'
   const hideActions = visibility.mode === 'preview' || visibility.mode === 'discarded' || run.deliveryState === 'applied'
+  const branchChoices = (run.repositoryTargets ?? []).filter(target => target.isolated).map(target => {
+    const current = shortSourceBranch(target.sourceBranch)
+    const value = branchChoice[target.sourcePath] ?? current
+    const branches = target.sourceBranches ?? []
+    return { target, value, options: value && !branches.includes(value) ? [value, ...branches] : branches }
+  })
+  const branchSelection = branchChoices
+    .map(({ target, value }) => `${target.sourcePath} → ${value || t('card.integration.rebaseKeepHead')}`)
+    .join('; ')
   const reasons = [...new Set([rebase.reason, merge.reason, discard.reason].filter((reason): reason is IntegrationBlockReason => Boolean(reason)))]
   const toggleGroup = (sourcePath: string) => {
     setExpanded(current => {
@@ -338,14 +358,21 @@ export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }:
     })
   }
   const confirmExplain = confirm === 'rebase'
-    ? t('card.integration.rebaseExplain')
-    : confirm === 'merge' ? t(checkpointed ? 'card.integration.fastForwardExplain' : 'card.integration.mergeExplain') : t('card.integration.discardExplain')
+    ? [t('card.integration.rebaseExplain'), branchChoices.length ? branchSelection : ''].filter(Boolean).join(' ')
+    : confirm === 'merge' ? t(checkpointed ? 'card.integration.fastForwardExplain' : 'card.integration.mergeExplain')
+      : confirm === 'revalidate' ? t('card.integration.revalidateExplain')
+        : t('card.integration.discardExplain')
   const confirmConfirm = confirm === 'rebase'
     ? t('card.integration.rebaseConfirm')
-    : confirm === 'merge' ? t('card.integration.mergeConfirm') : t('card.integration.discardConfirm')
+    : confirm === 'merge' ? t('card.integration.mergeConfirm')
+      : confirm === 'revalidate' ? t('card.integration.revalidateConfirm')
+        : t('card.integration.discardConfirm')
   const confirmDialog = confirm === 'rebase'
     ? t('card.integration.rebaseDialog')
-    : confirm === 'merge' ? t('card.integration.mergeDialog') : t('card.integration.discardDialog')
+    : confirm === 'merge' ? t('card.integration.mergeDialog')
+      : confirm === 'revalidate' ? t('card.integration.revalidateDialog')
+        : t('card.integration.discardDialog')
+  const branchControlsDisabled = busy || progress || run.status !== 'completed' || run.deliveryState !== 'pending'
 
   return (
     <section className="helios-changes" aria-label={t('card.changes.aria')} aria-busy={busy || progress}>
@@ -364,20 +391,27 @@ export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }:
         </div>
         {!hideActions ? (
           <div className="helios-changes-actions">
+            {pendingRevalidation ? <button
+              type="button"
+              style={buttonStyle('primary', busy || !revalidate.enabled)}
+              disabled={busy || !revalidate.enabled}
+              title={reasonText(t, revalidate)}
+              onClick={() => setConfirm('revalidate')}
+            ><Icon name="check" size={14} />{t('card.integration.revalidate')}</button> : null}
             <button
               type="button"
-              style={buttonStyle('primary', busy || !merge.enabled)}
+              style={buttonStyle(pendingRevalidation ? 'secondary' : 'primary', busy || !merge.enabled)}
               disabled={busy || !merge.enabled}
               title={reasonText(t, merge)}
               onClick={() => setConfirm('merge')}
             ><Icon name="check" size={14} />{t(checkpointed ? 'card.integration.fastForward' : 'card.integration.merge')}</button>
-            {!checkpointed && <button
+            <button
               type="button"
               style={buttonStyle('secondary', busy || !rebase.enabled)}
               disabled={busy || !rebase.enabled}
               title={reasonText(t, rebase) ?? t('card.integration.rebaseHint')}
               onClick={() => setConfirm('rebase')}
-            ><Icon name="refresh" size={14} />{t('card.integration.rebase')}</button>}
+            ><Icon name="refresh" size={14} />{t('card.integration.rebase')}</button>
             <button
               type="button"
               style={buttonStyle('danger', busy || !discard.enabled)}
@@ -388,6 +422,31 @@ export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }:
           </div>
         ) : null}
       </div>
+
+      {!hideActions && branchChoices.length ? (
+        <div className="helios-rebase-branches">
+          {branchChoices.map(({ target, value, options }) => (
+            <label key={target.sourcePath} className="helios-rebase-branch">
+              <span>{t('card.integration.rebaseTarget')}{branchChoices.length > 1 ? ` · ${target.sourcePath}` : ''}</span>
+              <select
+                aria-label={t('card.integration.rebaseTarget')}
+                value={value}
+                disabled={branchControlsDisabled}
+                onChange={event => {
+                  const next = event.currentTarget.value
+                  setBranchChoice(current => ({ ...current, [target.sourcePath]: next }))
+                }}
+              >
+                {value === '' ? <option value="">{t('card.integration.rebaseKeepHead')}</option> : null}
+                {options.map(branch => <option key={branch} value={branch}>{branch}</option>)}
+              </select>
+            </label>
+          ))}
+          <button type="button" className="helios-link-button" disabled={busy || progress} onClick={() => onSend('/helios branches')}>
+            {t('card.integration.refreshBranches')}
+          </button>
+        </div>
+      ) : null}
 
       {!hideActions && checkpointed && <div className="helios-changes-summary">{t('card.integration.newBaseline')}</div>}
       {!hideActions && reasons.length ? (
@@ -400,12 +459,18 @@ export function DeliveryIntegration({ run, busy, onSend, getHistoricalDiff, t }:
           description={confirmExplain}
           confirmLabel={confirmConfirm}
           dismissLabel={t('card.cancel.dismiss')}
-          kind={confirm === 'discard' ? 'danger' : confirm === 'merge' ? 'primary' : 'secondary'}
+          kind={confirm === 'discard' ? 'danger' : confirm === 'merge' || confirm === 'revalidate' ? 'primary' : 'secondary'}
           busy={busy}
           onConfirm={() => {
             const action = confirm
             setConfirm(null)
-            if (action) onSend(`/helios ${action}`)
+            if (!action) return
+            if (action === 'rebase') {
+              const tokens = branchChoices.map(({ value }) => value || '-')
+              onSend(`/helios rebase${tokens.length ? ` ${tokens.join(' ')}` : ''}`)
+            } else {
+              onSend(`/helios ${action}`)
+            }
           }}
           onDismiss={() => setConfirm(null)}
         />

@@ -23,6 +23,8 @@ cd helios-dsh && pnpm install && pnpm build
 dsh plugin --profile web add "$PWD"
 ```
 
+This release targets DSH `>=0.3.0-rc.2 <0.4.0` (Cordis 4.2 / React 19).
+
 Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.tgz`.
 
 ## Quick start
@@ -75,12 +77,13 @@ requirements → design → [approval] → development → review → testing �
 - Preflight: repository scan, Git baseline, requirement identity, package status and warnings.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
 - Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.
+- Completed isolated deliveries list local source branches so you can rebase the accepted delivery onto a chosen branch before applying; conflicts remain fixable with AI, and a content-changing rebase requires confirming its result.
 - The run center filters exactly by requirement or iteration ID and searches tasks, summaries and IDs; legacy runs without requirement identity remain visible.
 
 ## Isolated delivery
 
 - **Apply**: fast-forward the source branch to the delivery commit when it is still on the baseline.
-- **Advanced baseline**: checkpointed delivery commits are immutable. Start a new run on the current source HEAD and approve the new delivery; `/helios rebase` is retained only for legacy uncheckpointed runs.
+- **Advanced baseline / switching target branch**: choose a target branch on the run card and rebase the accepted delivery onto that branch HEAD. The clean source checkout switches to the branch when needed. An unchanged patch carries approval records to the replayed commit; a conflict fix that changes content must be confirmed with `/helios revalidate`. `/helios branches` refreshes the selector. You still need to apply afterwards.
 - **Discard**: remove the worktree; delivery commits remain reachable by SHA.
 
 ## Configuration

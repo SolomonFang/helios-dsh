@@ -63,10 +63,12 @@ const HELP = `Helios commands:
   /helios delete                     Delete a terminal run from the run center
   /helios apply                      Apply isolated changes to source repositories
   /helios discard                    Discard isolated changes and remove worktrees
-  /helios rebase                     Rebase legacy uncheckpointed changes onto the source repository HEAD
+  /helios rebase [--run <runId>] [branch...]  Rebase delivery worktrees onto the selected source branch (or current HEAD)
   /helios merge                      Fast-forward the source branch to the delivery commit (legacy runs apply a patch)
   /helios fix                        Resolve a rebase conflict with a child agent
   /helios abort                      Cancel the current rebase/merge and keep the changes
+  /helios revalidate                 Confirm a rebase whose conflict fix changed the approved content
+  /helios branches                   Refresh the source branches available for rebase
   /helios changes                    Refresh the changed-file list
   /helios agents                     List effective Agent definitions
   /helios workflows                  List effective workflows
@@ -77,7 +79,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
     name: 'helios',
     description: 'Run and control configurable multi-agent delivery workflows',
-    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | cancel | delete | apply | discard | rebase | merge | fix | abort | changes | summary' },
+    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary' },
     recordInput: false,
     async handler({ agent, rawInput }): Promise<CommandResult> {
       try {
@@ -182,14 +184,21 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             return { kind: 'success', text: renderRun(await service.apply(agent, controlRunId ?? rest[0])) }
           case 'discard':
             return { kind: 'success', text: renderRun(await service.discard(agent, controlRunId ?? rest[0])) }
-          case 'rebase':
-            return { kind: 'success', text: renderRun(await service.rebase(agent, controlRunId ?? rest[0])) }
+          case 'rebase': {
+            const branchText = controlRunId ? controlFeedback : rest.slice(1).join(' ')
+            const branches = branchText ? branchText.split(/\s+/).filter(Boolean) : undefined
+            return { kind: 'success', text: renderRun(await service.rebase(agent, controlRunId ?? rest[0], branches)) }
+          }
           case 'merge':
             return { kind: 'success', text: renderRun(await service.merge(agent, controlRunId ?? rest[0])) }
           case 'fix':
             return { kind: 'success', text: renderRun(await service.fix(agent, controlRunId ?? rest[0])) }
           case 'abort':
             return { kind: 'success', text: renderRun(await service.abort(agent, controlRunId ?? rest[0])) }
+          case 'revalidate':
+            return { kind: 'success', text: renderRun(await service.revalidate(agent, controlRunId ?? rest[0])) }
+          case 'branches':
+            return { kind: 'success', text: renderRun(await service.refreshBranches(agent, controlRunId ?? rest[0])) }
           case 'changes':
             return { kind: 'success', text: renderRun(await service.refreshChanges(agent, controlRunId ?? rest[0])) }
           case 'agents':

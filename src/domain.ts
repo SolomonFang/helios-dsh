@@ -457,6 +457,22 @@ export const approvalDecisionSchema = z.object({
   decidedAt: z.string().datetime(),
 })
 
+export const deliveryRebaseSchema = z.object({
+  /** Delivery commit before the rebase; approval records may still reference it. */
+  fromHead: z.string().min(1).max(200),
+  fromBase: z.string().max(200).optional(),
+  /** Delivery commit after the rebase; the patch baseline is `toBase`. */
+  toHead: z.string().min(1).max(200),
+  toBase: z.string().max(200).optional(),
+  /**
+   * True when conflict resolution changed the delivered patch. The approval
+   * records stay pinned to `fromHead` until the user confirms the rebase.
+   */
+  contentChanged: z.boolean(),
+  revalidatedAt: z.string().datetime().optional(),
+  recordedAt: z.string().datetime(),
+})
+
 export const repositoryTargetSchema = z.object({
   sourcePath: z.string().min(1),
   path: z.string().min(1),
@@ -466,6 +482,9 @@ export const repositoryTargetSchema = z.object({
   // New runs pin isolated stage results to commits on a dedicated delivery branch.
   checkpointed: z.boolean().optional(),
   sourceBranch: z.string().optional(),
+  // Local branches that can become the rebase target. Branches checked out in
+  // another worktree are omitted because Git cannot switch to them safely.
+  sourceBranches: z.array(z.string().min(1).max(200)).max(200).optional(),
   pendingDeliveryHead: z.string().optional(),
   warning: z.string().optional(),
   // Recorded when a delivery commit is created in the isolated worktree so the
@@ -478,6 +497,10 @@ export const repositoryTargetSchema = z.object({
   deliveryBaseRevision: z.string().optional(),
   // Temporary branch that carries the delivery commit inside the worktree.
   deliveryBranch: z.string().max(200).optional(),
+  // Latest rebase of an approved delivery commit. A rebase that replayed the
+  // same patch keeps approvals valid by re-anchoring them to `toHead`; changed
+  // content waits for an explicit user confirmation (`revalidatedAt`).
+  deliveryRebase: deliveryRebaseSchema.optional(),
 })
 
 export const changeTypeSchema = z.enum(['added', 'modified', 'deleted', 'renamed'])

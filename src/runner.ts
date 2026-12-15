@@ -31,7 +31,7 @@ import { applyClarificationAnswers, formatClarificationFeedback } from './clarif
 import { discoverRepositories } from './repository.js'
 import { checkpointDelivery, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
-import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshChanges, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
+import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { approvalGateApplies } from './verification.js'
@@ -641,10 +641,26 @@ export class HeliosService extends TypertRemoteService {
     return this.conflictFixProfile(agent)?.timeoutMs ?? 600000
   }
 
-  async rebase(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  async rebase(agent: Agent, runId?: string, branches?: string[]): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      await rebaseRun(run, this.integrationDeps(agent, run))
+      await rebaseRun(run, this.integrationDeps(agent, run), branches?.length ? { branches } : {})
+      return run
+    })
+  }
+
+  async revalidate(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      await revalidateRun(run, this.integrationDeps(agent, run))
+      return run
+    })
+  }
+
+  async refreshBranches(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      await refreshBranchLists(run, this.integrationDeps(agent, run))
       return run
     })
   }

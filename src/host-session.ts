@@ -2,11 +2,11 @@
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
-/** The experimental plugin-record writer exported by the Host's own dsh-session. */
+/** The plugin-record writer exported by the Host's own session store. */
 export type AppendPluginRecord = (session: unknown, type: string, data: unknown) => number
 
 /**
- * Load `appendPluginRecord` from the Host's copy of `@deepseek-ai/dsh-session`.
+ * Load `appendPluginRecord` from the Host's own session store.
  *
  * A bundled copy cannot be used: the function reaches the Session's private
  * `#appendRecord`, and a Session created by the Host's class copy throws
@@ -28,8 +28,16 @@ export function hostAppendPluginRecord(): AppendPluginRecord | undefined {
   for (const anchor of anchors) {
     try {
       const require = createRequire(anchor)
-      const module = require('@deepseek-ai/dsh-session') as { appendPluginRecord?: AppendPluginRecord }
-      if (typeof module.appendPluginRecord === 'function') return module.appendPluginRecord
+      // 0.3 moved the writer to the session store; keep the old package as a
+      // fallback so an older Host still provides a replayed card.
+      for (const name of ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']) {
+        try {
+          const module = require(name) as { appendPluginRecord?: AppendPluginRecord }
+          if (typeof module.appendPluginRecord === 'function') return module.appendPluginRecord
+        } catch {
+          // The package is absent for this Host generation; try the next name.
+        }
+      }
     } catch {
       // Try the next anchor.
     }

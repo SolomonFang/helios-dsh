@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { RepositoryTarget } from '../src/domain.js'
 import {
   MAX_CONFLICT_FILES,
   applyRepositoryTargets,
@@ -11,7 +12,12 @@ import {
   checkpointDelivery,
   conflictLimitError,
   createRepositoryTarget,
+  listSourceBranches,
+  rebaseRepositoryTarget,
+  refreshSourceBranches,
   removeRepositoryTargets,
+  sameDeliveryPatch,
+  switchSourceBranch,
   scanConflictMarkers,
   verifyConflictResolution,
 } from '../src/isolation.js'
@@ -263,5 +269,92 @@ describe('conflict fail-closed limits', () => {
     const verification = await verifyConflictResolution(repo, { conflicts: ['conflict-dir'], fingerprints: {}, unmerged: [] })
     expect(verification.ok).toBe(false)
     expect(verification.unresolved).toEqual(['conflict-dir'])
+  })
+})
+
+
+describe('source branch selection and checkpoint rebase helpers', () => {
+  it('lists available branches and omits branches checked out in worktrees', async () => {
+    const target = await createRepositoryTarget(repo, 'branches', 0, true)
+    try {
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      git(repo, ['branch', 'feature'])
+      const branches = await listSourceBranches(repo)
+      expect(branches).toEqual(expect.arrayContaining([baseBranch, 'feature']))
+      expect(branches).not.toContain(target.deliveryBranch)
+      target.sourceBranches = []
+      await refreshSourceBranches(target)
+      expect(target.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'feature']))
+      const legacy: RepositoryTarget = { sourcePath: repo, path: repo, isolated: false, sourceBranches: ['unchanged'] }
+      await refreshSourceBranches(legacy)
+      expect(legacy.sourceBranches).toEqual(['unchanged'])
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('switches cleanly and rejects bad, missing, unavailable or dirty targets', async () => {
+    const target = await createRepositoryTarget(repo, 'switch', 0, true)
+    try {
+      const baseBranch = git(repo, ['branch', '--show-current']).trim()
+      git(repo, ['branch', 'feature'])
+      await expect(switchSourceBranch(target, 'bad branch')).rejects.toThrow(/Invalid branch name/)
+      await expect(switchSourceBranch(target, 'missing')).rejects.toThrow(/does not exist/)
+      await expect(switchSourceBranch(target, target.deliveryBranch!)).rejects.toThrow(/not available for checkout/)
+      const head = await switchSourceBranch(target, 'feature')
+      expect(head).toBe(git(repo, ['rev-parse', 'HEAD']).trim())
+      expect(target.sourceBranch).toBe('refs/heads/feature')
+      expect(target.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'feature']))
+      writeFileSync(join(repo, 'app.txt'), 'dirty\n')
+      await expect(switchSourceBranch(target, baseBranch)).rejects.toThrow(/uncommitted changes/)
+      git(repo, ['restore', 'app.txt'])
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('compares empty, changed and unreadable delivery patches', async () => {
+    const target = await createRepositoryTarget(repo, 'patches', 0, true)
+    try {
+      const base = target.baseHead!
+      await expect(sameDeliveryPatch(target.path, { base, head: base }, { base, head: base })).resolves.toBe(true)
+      const before = git(repo, ['rev-parse', 'HEAD']).trim()
+      writeFileSync(join(target.path, 'app.txt'), 'delivered\n')
+      await checkpointDelivery(target, 'delivery')
+      const head = target.deliveryHead!
+      await expect(sameDeliveryPatch(target.path, { base: before, head }, { base: before, head })).resolves.toBe(true)
+      await expect(sameDeliveryPatch(target.path, { base: before, head: before }, { base: before, head })).resolves.toBe(false)
+      await expect(sameDeliveryPatch(target.path, { base: 'missing', head }, { base: before, head })).rejects.toThrow(/Unable to compare/)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
+  it('fails a checkpoint rebase safely when the worktree is dirty or the target is invalid', async () => {
+    const target = await createRepositoryTarget(repo, 'rebase-fail', 0, true)
+    try {
+      writeFileSync(join(target.path, 'app.txt'), 'delivered\n')
+      await checkpointDelivery(target, 'delivery')
+      writeFileSync(join(target.path, 'dirty.txt'), 'dirty\n')
+      const dirty = await rebaseRepositoryTarget(target, {
+        targetHead: target.baseHead!,
+        branch: target.deliveryBranch!,
+        message: 'delivery',
+      })
+      expect(dirty.status).toBe('failed')
+      expect(dirty.message).toMatch(/uncommitted changes/)
+      expect(git(target.path, ['status', '--porcelain'])).toContain('dirty.txt')
+      git(target.path, ['clean', '-fd'])
+      const invalid = await rebaseRepositoryTarget(target, {
+        targetHead: 'refs/heads/missing',
+        branch: target.deliveryBranch!,
+        message: 'delivery',
+      })
+      expect(invalid.status).toBe('failed')
+      expect(invalid.message).toMatch(/git rebase failed/)
+      expect(git(target.path, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
   })
 })
