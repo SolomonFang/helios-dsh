@@ -31,7 +31,7 @@ const defaultAgents: Record<string, AgentDefinition> = {
   design: agentDefinitionSchema.parse({
     description: '技术设计：基于仓库现状给出实现方案、影响范围和验证策略',
     preset: 'helios-design',
-    timeoutMs: 900000,
+    timeoutMs: 7200000,
     instructions: '只做只读探索和设计，不修改文件。优先复用现有结构，明确改动文件、接口、数据流、兼容性和测试方案。原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式；当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。上游 contract 由 requirements 定义并只读：不要重新返回 contract；逐格实现位置与验证方式写进 artifact（或 coverage 依据）；未定义的组合必须先澄清，不得自行假设。必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。需求链接了接口文档时，还必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档。',
   }),
   development: agentDefinitionSchema.parse({

@@ -17,7 +17,7 @@ const agentInputSchema = z.object({
   model: z.string().min(1).optional(),
   reasoningEffort: z.string().min(1).optional(),
   maxTokens: z.number().int().positive().optional(),
-  timeoutMs: z.number().int().min(1000).max(3600000).default(600000),
+  timeoutMs: z.number().int().min(1000).max(7200000).default(600000),
 })
 
 export const agentDefinitionSchema = agentInputSchema.superRefine((agent, ctx) => {
@@ -130,7 +130,7 @@ export const agentOverrideSchema = z.object({
   model: z.string().min(1).optional(),
   reasoningEffort: z.string().min(1).optional(),
   maxTokens: z.number().int().positive().optional(),
-  timeoutMs: z.number().int().min(1000).max(3600000).optional(),
+  timeoutMs: z.number().int().min(1000).max(7200000).optional(),
 })
 
 /** Stage overrides follow the same no-defaults rule as {@link agentOverrideSchema}. */

@@ -115,7 +115,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 设计门禁
 
-- 设计默认超时 `900000ms`（15 分钟），以容纳多仓只读探索；超时错误会附带实际的阶段错误，避免只看到 timeout。
+- 设计默认超时 `7200000ms`（2 小时），以容纳大型多仓只读探索；超时错误会附带实际的阶段错误，避免只看到 timeout。
 - 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
