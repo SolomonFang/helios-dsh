@@ -97,7 +97,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
   ctx.on('agent/created', ({ agent }) => { sync(agent) })
   ctx.on('session/event', (session, event) => {
     const type = event.type as string
-    if (type !== 'agent-preset/selected' && type !== 'working-directory/change') return
+    if (type !== 'agent-preset/selected' && type !== 'workspace-root/change') return
     const agent = ctx.agents.get(session.id)
     if (agent) sync(agent)
   })

@@ -73,8 +73,9 @@ function cwdOf(agent: Agent): string {
  * Read the session's effective working directory.
  *
  * `header.cwd` only records the directory the session was created in. A
- * subagent activation that starts elsewhere — an isolated Helios worktree —
- * commits a `working-directory/change` event afterwards, and tools must follow
+ * subagent activation or Host workspace move that starts elsewhere — an
+ * isolated Helios worktree, or a different project selected for the Session —
+ * commits a `workspace-root/change` event afterwards, and tools must follow
  * that projection. Reading the header instead makes `helios_git_diff` inspect
  * the original repository and report an empty diff as `complete: true` while
  * the delivery sits in the worktree.
@@ -127,6 +128,11 @@ export class HeliosService extends TypertRemoteService {
     return this.options.language?.() ?? 'zh'
   }
 
+  /** The workspace captured by a run, or the session's current directory for host-level operations. */
+  private workspaceFor(agent: Agent, run?: RunSnapshot): string {
+    return run?.preflight?.workspace ?? sessionCwd(this.ctx, agent)
+  }
+
   private async serialized<T>(agent: Agent, operation: () => Promise<T>): Promise<T> {
     const sessionId = String(agent.session.id)
     const previous = this.queues.get(sessionId) ?? Promise.resolve()
@@ -143,9 +149,10 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
-  config(agent: Agent) {
+  /** Resolve configuration from the run workspace, or the session's current directory. */
+  config(agent: Agent, workspace: string = sessionCwd(this.ctx, agent)) {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios configuration.')
-    const resolved = structuredClone(loadResolvedConfig(cwdOf(agent), this.options.configPath, this.language()))
+    const resolved = structuredClone(loadResolvedConfig(workspace, this.options.configPath, this.language()))
     resolved.repositoryRoots.push(...(this.options.repositoryRoots?.() ?? []))
     for (const [id, definition] of Object.entries(resolved.agents)) {
       const prompt = this.options.promptFor?.(id).trim()
@@ -180,8 +187,8 @@ export class HeliosService extends TypertRemoteService {
       if (duplicate) {
         throw new Error(`An active run already exists for this task: ${duplicate.id} (${duplicate.status}). Resume or cancel it before starting a duplicate.`)
       }
-      const config = this.config(agent)
-      const workspace = cwdOf(agent)
+      const workspace = sessionCwd(this.ctx, agent)
+      const config = this.config(agent, workspace)
       const resolvedIdentity = await this.resolveIdentity(workspace, task.trim(), config.identity)
       const identity = resolvedIdentity.identity
       const specIntake = config.spec.enabled
@@ -364,7 +371,7 @@ export class HeliosService extends TypertRemoteService {
   private async watchRequirementPackage(agent: Agent, run: RunSnapshot, stageId: string): Promise<void> {
     if (!run.spec) return
     if (stageId === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
-    const settings = this.config(agent).spec
+    const settings = this.config(agent, this.workspaceFor(agent, run)).spec
     if (!settings.enabled || !settings.watchRevision) return
     const source = run.spec.sources.find(item => item.kind === 'prd' && item.status === 'ok')
     if (!source?.ref) return
@@ -399,8 +406,8 @@ export class HeliosService extends TypertRemoteService {
 
   private async runPreflight(agent: Agent, run: RunSnapshot): Promise<void> {
     try {
-      const config = this.config(agent)
-      const workspace = run.preflight?.workspace ?? cwdOf(agent)
+      const workspace = this.workspaceFor(agent, run)
+      const config = this.config(agent, workspace)
       const baseline = run.baseRevision
         ? { revision: run.baseRevision, dirty: run.initiallyDirty ?? false }
         : await captureWorkspaceBaseline(workspace)
@@ -452,7 +459,7 @@ export class HeliosService extends TypertRemoteService {
     const publish = run.publish
     if (publish?.status !== 'publishing') return
     const startedAt = Date.parse(publish.checkedAt)
-    const timeoutMs = this.config(agent).publish.timeoutMs
+    const timeoutMs = this.config(agent, this.workspaceFor(agent, run)).publish.timeoutMs
     if (Number.isFinite(startedAt) && Date.now() - startedAt <= timeoutMs * 4 + 5000) return
     run.publish = {
       ...publish,
@@ -539,17 +546,17 @@ export class HeliosService extends TypertRemoteService {
       agent,
       run,
       language: this.language(),
-      config: () => this.config(agent),
+      config: () => this.config(agent, this.workspaceFor(agent, run)),
       save: () => this.store.save(agent, run),
       drive: () => this.drive(agent, run),
       applyTarget: target => this.applyTarget(agent, run, target),
       primaryTarget: () => this.primaryTarget(agent, run),
-      workspace: () => cwdOf(agent),
+      workspace: () => this.workspaceFor(agent, run),
     }
   }
 
   private primaryTarget(agent: Agent, run: RunSnapshot): RepositoryTarget {
-    return primaryRepositoryTarget(run, cwdOf(agent))
+    return primaryRepositoryTarget(run, this.workspaceFor(agent, run))
   }
 
   private canPrepareTargets(entry: ActiveRun, run: RunSnapshot): boolean {
@@ -563,7 +570,7 @@ export class HeliosService extends TypertRemoteService {
       agent,
       run,
       canPrepare: () => this.canPrepareTargets(entry, run),
-      workspace: () => run.preflight?.workspace ?? cwdOf(agent),
+      workspace: () => this.workspaceFor(agent, run),
       isolationEnabled: () => run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true,
       isolationRequired: () => Boolean(run.isolationRequired),
       save: () => this.store.save(agent, run),
@@ -572,8 +579,8 @@ export class HeliosService extends TypertRemoteService {
     }, selectedPaths)
   }
 
-  private conflictFixProfile(agent: Agent): AgentDefinition | undefined {
-    const config = this.config(agent)
+  private conflictFixProfile(agent: Agent, run: RunSnapshot): AgentDefinition | undefined {
+    const config = this.config(agent, this.workspaceFor(agent, run))
     return resolveConflictFixAgent(config.agents, this.options.conflictFixPrompt?.() ?? '')
   }
 
@@ -633,12 +640,12 @@ export class HeliosService extends TypertRemoteService {
       persist: checkpoint => this.store.save(agent, run, checkpoint),
       logger: this.ctx.logger,
       fixRunner: this.fixRunner(agent),
-      fixProfile: () => this.conflictFixProfile(agent),
+      fixProfile: () => this.conflictFixProfile(agent, run),
     }
   }
 
-  private conflictFixTimeout(agent: Agent): number {
-    return this.conflictFixProfile(agent)?.timeoutMs ?? 600000
+  private conflictFixTimeout(agent: Agent, run: RunSnapshot): number {
+    return this.conflictFixProfile(agent, run)?.timeoutMs ?? 600000
   }
 
   async rebase(agent: Agent, runId?: string, branches?: string[]): Promise<RunSnapshot> {
@@ -697,7 +704,7 @@ export class HeliosService extends TypertRemoteService {
   async fix(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      const timeout = this.conflictFixTimeout(agent)
+      const timeout = this.conflictFixTimeout(agent, run)
       await startConflictFix(run, this.integrationDeps(agent, run))
       const controller = new AbortController()
       this.fixes.set(run.id, controller)
@@ -1201,7 +1208,7 @@ export class HeliosService extends TypertRemoteService {
   private stageGateContext(agent: Agent, run: RunSnapshot): StageGateContext {
     return {
       language: this.language(),
-      config: current => this.config(current),
+      config: current => this.config(current, this.workspaceFor(current, run)),
       refreshChanges: () => refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true }),
     }
   }
@@ -1328,7 +1335,7 @@ export class HeliosService extends TypertRemoteService {
    * snapshot so every stage receives the same auditable reference text.
    */
   private async fetchContext(agent: Agent, requirementId: string, workspace: string): Promise<ExternalContext | undefined> {
-    const settings = this.config(agent).context
+    const settings = this.config(agent, workspace).context
     if (!settings.enabled) return undefined
     return fetchExternalContext(requirementId, settings, this.language(), workspace)
   }
@@ -1341,10 +1348,10 @@ export class HeliosService extends TypertRemoteService {
 
   private async ensureExternalContext(agent: Agent, run: RunSnapshot): Promise<void> {
     if (run.externalContext || !isRootAgent(this.ctx, agent)) return
-    const settings = this.config(agent).context
+    const settings = this.config(agent, this.workspaceFor(agent, run)).context
     if (!settings.enabled) return
     const requirementId = run.identity?.requirementId ?? findIssueNumber(run.task) ?? ''
-    const result = await this.fetchContext(agent, requirementId, run.preflight?.workspace ?? cwdOf(agent))
+    const result = await this.fetchContext(agent, requirementId, this.workspaceFor(agent, run))
     if (!result) return
     run.externalContext = result
     this.store.save(agent, run)

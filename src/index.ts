@@ -1,7 +1,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { registerCommands } from './commands.js'
-import { HeliosService } from './runner.js'
+import { HeliosService, isRootAgent } from './runner.js'
 import { registerTools } from './tools.js'
 import type { DeliveryMode } from './domain.js'
 import { detectLanguage } from './i18n.js'
@@ -63,6 +63,17 @@ const AUTO_DISPATCH_GUIDANCE = `Helios multi-agent delivery is available. When t
 
 Do not start Helios for ordinary Q&A, repository explanation, a small direct edit, a single command, or when the user explicitly asks you to handle the task directly. Use the default workflow unless the user explicitly requests another configured workflow; use helios_list with kind=workflows to discover valid ids and never invent one. For the default workflow, grade the task: fast is for well-defined, low-risk and localized delivery; standard is for normal feature delivery; strict is for high-risk changes involving security, permissions, data integrity or broad regressions. Honor an explicitly requested mode; otherwise omit mode when uncertain to use the configured default. Fast and strict modes do not apply to custom workflows. Before starting, use helios_status when a similar run may already exist and never start a duplicate task; independent tasks may run concurrently or enter the global queue. Once started, briefly tell the user which workflow and delivery mode are running and that the card will show progress and any required human approval. Do not approve, reject, pause, resume, retry or cancel on the user's behalf unless they explicitly request that exact control action.`
 
+/**
+ * Auto-dispatch guidance belongs to the root session that owns helios_start.
+ * Stage subagents receive the global system-prompt layer but have no
+ * helios_start tool, so the guidance must stay empty for them.
+ */
+export function autoDispatchText(ctx: Context, config: Config, sessionId: Parameters<Context['agents']['get']>[0] | undefined): string {
+  if (!config.autoDispatch.get() || !sessionId) return ''
+  const agent = ctx.agents.get(sessionId)
+  return agent !== undefined && isRootAgent(ctx, agent) ? AUTO_DISPATCH_GUIDANCE : ''
+}
+
 export function apply(ctx: Context, config: Config): void {
   const service = new HeliosService(ctx, {
     language: () => detectLanguage(config.language.get()),
@@ -81,7 +92,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: 'helios:auto-dispatch',
     order: 650,
-    text: () => config.autoDispatch.get() ? AUTO_DISPATCH_GUIDANCE : '',
+    text: context => autoDispatchText(ctx, config, context.session?.id),
   })
 }
 

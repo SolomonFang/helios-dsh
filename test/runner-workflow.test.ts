@@ -462,6 +462,28 @@ describe('HeliosService workflow contracts', () => {
     expect(service!.reviewRange(projected)).toEqual({ base: target.baseHead, head: target.deliveryHead })
   })
 
+  it('starts from the effective session working directory instead of the creation header', async () => {
+    const effective = join(root, 'effective')
+    mkdirSync(effective, { recursive: true })
+    writeFileSync(join(effective, '.helios.yml'), `workflows:
+  effective:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: '@complete'}
+`)
+    setup({ requirements: [completed()] })
+    ctx.provide('workingDirectory', { get: () => effective })
+
+    const run = await service!.start(agent, 'start in the effective directory', 'effective')
+    expect(run.preflight?.workspace).toBe(effective)
+    const finished = await waitFor(run.id, candidate => candidate.status === 'completed')
+    expect(finished.status).toBe('completed')
+    expect(activationOptions[0]!.cwd).toBe(effective)
+  })
+
   it('uses requirement branch and commit conventions through the final merge', async () => {
     writeFileSync(join(workspace, '.helios.yml'), `workflows:
   delivery:

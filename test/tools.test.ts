@@ -66,6 +66,7 @@ function toolHarness(cwd = '/workspace', autoDispatch = false) {
   const currentAgent = { session: { id: 'tool-session', header: { cwd, agentPreset: 'helios' } } } as unknown as Agent
   const liveAgents: Agent[] = [currentAgent]
   const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>()
+  let projectedCwd: string | undefined
   const ctx = {
     subagents: { rootOf: (candidate: Agent) => candidate.session.id === 'nested' ? currentAgent : candidate },
     agents: {
@@ -83,7 +84,9 @@ function toolHarness(cwd = '/workspace', autoDispatch = false) {
       const result = callback()
       return typeof result === 'function' ? result : () => {}
     },
-    get: () => undefined,
+    get: (name: string) => name === 'workingDirectory' && projectedCwd !== undefined
+      ? { get: () => projectedCwd }
+      : undefined,
   } as unknown as Context
   const service = {
     start: vi.fn(async () => run),
@@ -100,7 +103,8 @@ function toolHarness(cwd = '/workspace', autoDispatch = false) {
     return definition.execute(args as never, { agent } as never)
   }
   const visible = (name: string, agent = currentAgent) => registration.tools.getAll(agent as never).some(tool => tool.name === name)
-  return { run, currentAgent, liveAgents, handlers, registration, service, execute, visible, sync: registration.sync }
+  const setProjectedCwd = (value: string | undefined) => { projectedCwd = value }
+  return { run, currentAgent, liveAgents, handlers, registration, service, execute, visible, sync: registration.sync, setProjectedCwd }
 }
 
 describe('registered Helios tools', () => {
@@ -172,6 +176,21 @@ describe('registered Helios tools', () => {
     expect(visible('helios_start', ordinary)).toBe(false)
     const rendered = registration.tools.getAll()[0]!.output.render({}, { ok: true })
     expect(rendered).toEqual([{ type: 'text', text: '{\n  "ok": true\n}' }])
+  })
+
+  it('recomputes visibility when the session workspace root changes', () => {
+    const { liveAgents, handlers, visible, service, sync, setProjectedCwd } = toolHarness()
+    const nested = { session: { id: 'nested', header: { cwd: '/workspace', agentPreset: 'standard' } } } as unknown as Agent
+    liveAgents.push(nested)
+    sync(nested)
+    expect(visible('helios_git_diff', nested)).toBe(false)
+
+    vi.mocked(service.hasRunTarget).mockImplementation((_agent, cwd) => cwd === '/worktree')
+    setProjectedCwd('/worktree')
+    for (const handler of handlers.get('session/event') ?? []) {
+      handler({ id: 'nested' }, { type: 'workspace-root/change' })
+    }
+    expect(visible('helios_git_diff', nested)).toBe(true)
   })
 })
 
