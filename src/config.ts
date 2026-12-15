@@ -31,7 +31,8 @@ const defaultAgents: Record<string, AgentDefinition> = {
   design: agentDefinitionSchema.parse({
     description: '技术设计：基于仓库现状给出实现方案、影响范围和验证策略',
     preset: 'helios-design',
-    instructions: '只做只读探索和设计，不修改文件。优先复用现有结构，明确改动文件、接口、数据流、兼容性和测试方案。原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式；当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。若上游提供 contract，逐格说明实现位置与验证方式；未定义的组合必须先澄清，不得自行假设。必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。需求链接了接口文档时，还必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档。',
+    timeoutMs: 900000,
+    instructions: '只做只读探索和设计，不修改文件。优先复用现有结构，明确改动文件、接口、数据流、兼容性和测试方案。原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式；当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。上游 contract 由 requirements 定义并只读：不要重新返回 contract；逐格实现位置与验证方式写进 artifact（或 coverage 依据）；未定义的组合必须先澄清，不得自行假设。必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。需求链接了接口文档时，还必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档。',
   }),
   development: agentDefinitionSchema.parse({
     description: '代码开发：实现设计并补充必要测试',
@@ -64,7 +65,7 @@ const englishAgents: Record<string, { description: string; instructions: string 
   },
   design: {
     description: 'Technical design: implementation plan, impact and verification strategy grounded in the repository',
-    instructions: 'Read-only exploration and design; do not modify files. Reuse existing structures first and specify the files, interfaces, data flow, compatibility concerns and test plan. Preserve every acceptance criterion ID and text verbatim, and explain the implementation location and verification for each criterion; mark criteria that do not apply to this repository as not_applicable, never pending. When an upstream contract exists, describe the implementation and verification per cell; clarify undefined combinations instead of assuming them. Return coverage.cells declaring change / no-change / not-applicable for entry, frontend, BFF, service, configuration, DDL, message, permission, i18n, feature flag, telemetry and external contract, each with its rationale. cells[].end must be one of entry, frontend, bff, service, config, ddl, message, permission, i18n, gray, telemetry, openapi; never use a translated label.',
+    instructions: 'Read-only exploration and design; do not modify files. Reuse existing structures first and specify the files, interfaces, data flow, compatibility concerns and test plan. Preserve every acceptance criterion ID and text verbatim, and explain the implementation location and verification for each criterion; mark criteria that do not apply to this repository as not_applicable, never pending. An upstream contract is owned by requirements and is read-only: do not return a new contract; describe per-cell implementation and verification in the artifact (or coverage rationale), and clarify undefined combinations instead of assuming them. Return coverage.cells declaring change / no-change / not-applicable for entry, frontend, BFF, service, configuration, DDL, message, permission, i18n, feature flag, telemetry and external contract, each with its rationale. cells[].end must be one of entry, frontend, bff, service, config, ddl, message, permission, i18n, gray, telemetry, openapi; never use a translated label.',
   },
   development: {
     description: 'Development: implement the design and add the necessary tests',
@@ -360,6 +361,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
       },
       contract: {
         type: 'object',
+        description: 'Requirements owns the decision table. Later stages must not return a new contract; use the upstream dimensions and values in the artifact instead.',
         additionalProperties: false,
         properties: {
           dimensions: {

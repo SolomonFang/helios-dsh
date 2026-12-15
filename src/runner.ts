@@ -1195,7 +1195,9 @@ export class HeliosService extends TypertRemoteService {
       execution.endedAt = new Date().toISOString()
       if (run.status === 'running' && entry.reason !== 'pause' && entry.reason !== 'cancel') {
         run.status = 'paused'
-        run.error = entry.reason === 'timeout' ? `Stage ${stageId} timed out after ${profile.timeoutMs}ms.` : execution.error
+        run.error = entry.reason === 'timeout'
+          ? `Stage ${stageId} timed out after ${profile.timeoutMs}ms.${execution.error ? `\nLast error: ${execution.error}` : ''}`
+          : execution.error
         if (error instanceof AmbiguousRepositoryOutcomes) {
           stage.status = 'pending'
           run.error = `${execution.error}\nUse /helios resume --run ${run.id} <feedback> to rerun ${stageId} for all repositories with your guidance.`

@@ -86,6 +86,12 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     ))
   }
   const requirementsStage = isRequirementsStage(stageId, preset)
+  if (!requirementsStage && output.contract && requirementsOutput(run)?.contract) {
+    throw new Error(L(
+      '设计及后续阶段不得重新定义决策表：requirements 已提供 contract。请按上游维度 id/取值逐格说明实现与验证，不要返回新的 contract。',
+      'Design and later stages must not redefine the decision table: requirements already provided the contract. Use the upstream dimension ids/values for per-cell implementation and verification instead of returning a new contract.',
+    ))
+  }
   if (requirementsStage && output.outcome === 'completed' && !output.acceptanceCriteria.length) {
     throw new Error(L(
       '需求阶段判定完成时必须给出至少一条验收标准（acceptanceCriteria 不能为空）。',

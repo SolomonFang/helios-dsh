@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { contractSummary, evaluateContract } from '../src/contract.js'
 import { contractSchema, stageOutputSchema } from '../src/domain.js'
+import { makeExecution, makeRun } from './helpers.js'
 
 const table = (rows: Array<{ when: Record<string, string>; then: string }>) => contractSchema.parse({
   dimensions: [
@@ -128,6 +129,32 @@ describe('contract in stage output', () => {
     expect(parsed.contract?.undefinedCells).toEqual([])
   })
 })
+describe('contract ownership', () => {
+  it('rejects a later stage that redefines the requirements contract', async () => {
+    const { validateEvidence } = await import('../src/runner.js')
+    const run = makeRun({ currentStage: 'design' })
+    const requirements = run.stages.requirements
+    if (!requirements) throw new Error('requirements stage is required')
+    requirements.visits = 1
+    requirements.status = 'completed'
+    requirements.history = [makeExecution(1, {
+      output: stageOutputSchema.parse({
+        outcome: 'completed',
+        summary: 'requirements',
+        artifact: '# requirements',
+        contract: table([row('cn', 'ledger')]),
+      }),
+    })]
+    const designOutput = stageOutputSchema.parse({
+      outcome: 'completed',
+      summary: 'design',
+      artifact: '# design',
+      contract: table([row('cn', 'ledger')]),
+    })
+    expect(() => validateEvidence(run, 'design', 'helios-design', designOutput)).toThrow(/must not redefine/)
+  })
+})
+
 describe('contract aggregation', () => {
   it('deduplicates identical contracts and warns on duplicates', async () => {
     const { aggregateRepositoryOutputs } = await import('../src/aggregate.js')

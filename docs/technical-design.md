@@ -108,12 +108,14 @@ requirements → design → [人工批准] → development → review → testin
 
 - 需求包检测到决策表（表头含情况/场景/条件/组合/配置等，且至少两行数据）时，需求阶段必须返回 `contract`。
 - `contract.dimensions` 定义取值域，`rows` 必须覆盖全部维度且只能引用已声明取值；缺维度、未声明取值或重复维度 id 会阻塞阶段。
+- `contract` 由 requirements 拥有：设计及后续阶段不得重新返回 `contract`，必须按上游维度 id/取值在 artifact 中逐格说明实现与验证。多仓各自重造决策表会直接失败，避免冲突。
 - 维度 `id` 是机器键：仅 a-z、0-9 与连字符，字母开头，≤32 字符（如 `order-status`），中文名写在 `name`，`rows[].when` 以 `id` 为键。该规则同时写进结构化输出 schema 的字段描述与阶段指令（JSON schema 子集不支持 `pattern`）。
 - 审批卡可提交 `/helios clarify <json>`，Host 校验每个澄清 ID 和选项后记录 `answered` 与答案。非默认答案必须经现有驳回路径返工，Host 拒绝直接批准旧设计；默认答案仍需人工批准，不会自动过门禁。
 - 主机展开笛卡尔积（上限 5000 格），列出未覆盖组合（上限 100 条），并生成带默认值的澄清假设；完整取值域超过 5000 格时阻塞，不能把截断结果当作完整校验。
 
 ### 设计门禁
 
+- 设计默认超时 `900000ms`（15 分钟），以容纳多仓只读探索；超时错误会附带实际的阶段错误，避免只看到 timeout。
 - 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。

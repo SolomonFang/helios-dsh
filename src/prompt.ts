@@ -52,9 +52,15 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
         .at(-1)
       if (!contract) return []
       const undefinedCells = contract.undefinedCells.slice(0, 5).join('；')
+      const readonlyZh = isRequirementsStage(stageId, profile.preset)
+        ? ''
+        : ' 该契约由 requirements 定义并只读；不要重新返回 contract，按上游维度 id/取值在 artifact 中逐格说明实现与验证。'
+      const readonlyEn = isRequirementsStage(stageId, profile.preset)
+        ? ''
+        : ' This contract is owned by requirements and read-only; do not return a new contract. Use the upstream dimension ids/values for per-cell implementation and verification in the artifact.'
       return [L(
-        `上游决策表：${contractSummary(contract)}${contract.undefinedCells.length ? `；未定义组合：${undefinedCells}` : ''}。存在未定义组合时不得自行假设，先澄清或显式列为假设。`,
-        `Upstream decision table: ${contractSummary(contract)}${contract.undefinedCells.length ? `; undefined: ${undefinedCells}` : ''}. Never assume an undefined combination; clarify it or record it as an assumption.`,
+        `上游决策表：${contractSummary(contract)}${contract.undefinedCells.length ? `；未定义组合：${undefinedCells}` : ''}。${readonlyZh}存在未定义组合时不得自行假设，先澄清或显式列为假设。`,
+        `Upstream decision table: ${contractSummary(contract)}${contract.undefinedCells.length ? `; undefined: ${undefinedCells}` : ''}.${readonlyEn} Never assume an undefined combination; clarify it or record it as an assumption.`,
       )]
     })(),
     ...(run.clarifications.length ? [L(
