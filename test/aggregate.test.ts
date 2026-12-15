@@ -110,6 +110,17 @@ describe('aggregateRepositoryOutputs', () => {
     expect(output.repositoryExclusions).toEqual([exclusion])
   })
 
+  it('preserves repository roles through aggregation', () => {
+    const roles = [
+      { path: '/repo/pc', role: 'change' as const },
+      { path: '/repo/app', role: 'baseline' as const },
+    ]
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/pc', { outcome: 'completed', summary: 's', artifact: 'a', repositoryRoles: roles }),
+    ])
+    expect(output.repositoryRoles).toEqual(roles)
+  })
+
   it('annotates findings and checks with their repository', () => {
     const { output } = aggregateRepositoryOutputs([
       execution('/repo/a', {

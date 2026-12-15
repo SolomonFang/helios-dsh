@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { crossEndSignal, guessPlatform } from '../src/cross-end.js'
 import { stageOutputSchema } from '../src/domain.js'
 import { aggregateRepositoryOutputs } from '../src/aggregate.js'
+import { changeRepositoryPaths } from '../src/evidence.js'
 import { validateEvidence } from '../src/runner.js'
 import { makeRun } from './helpers.js'
 
@@ -41,14 +42,23 @@ describe('cross-platform signal', () => {
 })
 
 describe('cross-platform completion gate', () => {
-  const output = (overrides: Record<string, unknown> = {}) => stageOutputSchema.parse({
-    outcome: 'completed',
-    summary: 'done',
-    artifact: '# done',
-    acceptanceCriteria: [{ id: 'AC-001', text: '城市显示为「中国」', status: 'pending' }],
-    repositoryPaths: ['/repo/pc'],
-    ...overrides,
-  })
+  const output = (overrides: Record<string, unknown> = {}) => {
+    const repositoryPaths = (overrides.repositoryPaths as string[] | undefined) ?? ['/repo/pc']
+    const repositoryExclusions = (overrides.repositoryExclusions as Array<{ path: string }> | undefined) ?? []
+    const repositoryRoles = overrides.repositoryRoles ?? [
+      ...repositoryPaths.map(path => ({ path, role: 'change' })),
+      ...repositoryExclusions.map(entry => ({ path: entry.path, role: 'baseline' })),
+    ]
+    return stageOutputSchema.parse({
+      outcome: 'completed',
+      summary: 'done',
+      artifact: '# done',
+      acceptanceCriteria: [{ id: 'AC-001', text: '城市显示为「中国」', status: 'pending' }],
+      repositoryPaths,
+      repositoryRoles,
+      ...overrides,
+    })
+  }
 
   const run = makeRun({ task: '修复bug：er-1001 APP正常，中控不正常' })
 
@@ -77,10 +87,84 @@ describe('cross-platform completion gate', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', aggregated)).not.toThrow()
   })
 
+  it('rejects a repository that is both a change target and an exclusion', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: ['/repo/pc', '/repo/app'],
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
+    }))).toThrow(/both a change target and an exclusion/)
+  })
+
+  it('normalizes trailing separators when detecting overlapping repository fields', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: ['/repo/pc/'],
+      repositoryExclusions: [{ path: '/repo/pc', reason: 'PC 只作为对端基线，本次不产生改动' }],
+    }))).toThrow(/both a change target and an exclusion/)
+  })
+
+  it('rejects overlapping repository fields on a non-requirements stage', () => {
+    expect(() => validateEvidence(run, 'design', 'helios-design', output({
+      repositoryPaths: ['/repo/pc'],
+      repositoryExclusions: [{ path: '/repo/pc', reason: 'PC 只作为对端基线，本次不产生改动' }],
+    }))).toThrow(/both a change target and an exclusion/)
+  })
+
+  it('requires repositoryRoles when repositories are selected', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: ['/repo/pc', '/repo/app'],
+      repositoryRoles: [],
+    }))).toThrow(/repositoryRoles/)
+  })
+
+  it('rejects a baseline role that is still a change target', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: ['/repo/pc'],
+      repositoryRoles: [{ path: '/repo/pc', role: 'baseline' }],
+    }))).toThrow(/only change may be a change target|未出现在 repositoryExclusions/)
+  })
+
+  it('rejects repositoryRoles that are not reflected in the path fields', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: [],
+      repositoryRoles: [{ path: '/repo/pc', role: 'change' }],
+    }))).toThrow(/repositoryPaths/)
+  })
+
+  it('rejects a change role missing from repositoryPaths', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: ['/repo/pc'],
+      repositoryRoles: [
+        { path: '/repo/pc', role: 'change' },
+        { path: '/repo/app', role: 'change' },
+      ],
+    }))).toThrow(/role=change.*not appear in repositoryPaths/)
+  })
+
+  it('rejects a non-change role missing from repositoryExclusions', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryPaths: ['/repo/pc'],
+      repositoryRoles: [
+        { path: '/repo/pc', role: 'change' },
+        { path: '/repo/app', role: 'baseline' },
+      ],
+    }))).toThrow(/does not appear in repositoryExclusions/)
+  })
+
   it('rejects a generic exclusion reason', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
       repositoryExclusions: [{ path: '/repo/app', reason: '不相关' }],
     }))).toThrow(/cross-platform discrepancy/)
+  })
+
+  it('fans out only role=change repositories', () => {
+    const parsed = output({
+      repositoryPaths: ['/repo/pc', '/repo/app'],
+      repositoryRoles: [
+        { path: '/repo/pc', role: 'change' },
+        { path: '/repo/app', role: 'baseline' },
+      ],
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
+    })
+    expect(changeRepositoryPaths(parsed)).toEqual(['/repo/pc'])
   })
 
   it('does not gate needs_clarification or single-platform tasks', () => {

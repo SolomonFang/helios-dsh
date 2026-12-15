@@ -26,7 +26,7 @@ const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
     description: '需求分析：范围、约束、验收标准、风险和待确认问题',
     preset: 'helios-requirements',
-    instructions: '只分析，不修改文件。根据任务自行判断候选仓库的相关性并阅读必要代码，不要要求用户逐项指定仓库。需求清晰时给出可执行的需求规格，在 artifact 中列出涉及仓库的绝对路径和选择依据，并在 repositoryPaths 中返回相同路径；无法确定涉及仓库或存在其他关键歧义时返回 needs_clarification。用 AC-001 等稳定 ID 输出至少一条验收标准 acceptanceCriteria，初始 status=pending；后续阶段必须原样沿用这些 ID 和文本。当需求属于规则/展示型（存在配置组合、入口归属、状态流转）时，必须在 contract 中给出 dimensions（每个维度的取值）与 rows（每一种完整取值组合的结果），无法确定的组合不要编造，返回 needs_clarification。dimensions[].id 必须是英文小写 slug（仅 a-z、0-9 和连字符，字母开头，最多 32 字符，如 order-status），中文名称写在同一个维度的 name 字段；rows[].when 以维度 id 为键。'
+    instructions: '只分析，不修改文件。根据任务自行判断候选仓库的相关性并阅读必要代码，不要要求用户逐项指定仓库。需求清晰时给出可执行的需求规格；只把后续需要产生代码改动的仓库写入 repositoryPaths，并在 artifact 的“改动仓库”章节列出相同的绝对路径和选择依据。只是只读基线、对端对照或本次明确不改的仓库，写入 artifact 的“基线/排除仓库”章节，并在 repositoryExclusions 中返回相同路径和可核验理由，绝不能放进 repositoryPaths。为每个选中的仓库返回 repositoryRoles（path 与 role=change/baseline/excluded）；repositoryPaths 必须恰好等于 role=change 的路径，repositoryExclusions 必须覆盖 role=baseline/excluded 的路径。无法确定改动仓库或存在其他关键歧义时返回 needs_clarification。用 AC-001 等稳定 ID 输出至少一条验收标准 acceptanceCriteria，初始 status=pending；后续阶段必须原样沿用这些 ID 和文本。当需求属于规则/展示型（存在配置组合、入口归属、状态流转）时，必须在 contract 中给出 dimensions（每个维度的取值）与 rows（每一种完整取值组合的结果），无法确定的组合不要编造，返回 needs_clarification。dimensions[].id 必须是英文小写 slug（仅 a-z、0-9 和连字符，字母开头，最多 32 字符，如 order-status），中文名称写在同一个维度的 name 字段；rows[].when 以维度 id 为键。'
   }),
   design: agentDefinitionSchema.parse({
     description: '技术设计：基于仓库现状给出实现方案、影响范围和验证策略',
@@ -60,7 +60,7 @@ const defaultAgents: Record<string, AgentDefinition> = {
 const englishAgents: Record<string, { description: string; instructions: string }> = {
   requirements: {
     description: 'Requirements analysis: scope, constraints, acceptance criteria, risks and open questions',
-    instructions: 'Analyze only; do not modify files. Infer the relevant candidate repositories from the task and read the necessary code instead of asking the user to list them. When the requirement is clear, produce an executable specification, list the absolute paths of the involved repositories and the selection rationale in the artifact, and return the same paths in repositoryPaths. Return needs_clarification when the affected repositories or another material ambiguity cannot be resolved. Emit at least one acceptance criterion with a stable ID such as AC-001 and initial status=pending; later stages must preserve these IDs and texts verbatim. When the requirement is a rules/display shape (configuration combinations, entry ownership or state transitions), emit contract.dimensions and contract.rows covering every complete value combination; never invent a missing combination, return needs_clarification instead. Every contract.dimensions[].id must be a lowercase ASCII slug (a-z, 0-9 and hyphens, starting with a letter, at most 32 characters, for example order-status); the human-readable label, including Chinese text, belongs in name, and rows[].when is keyed by these ids.',
+    instructions: 'Analyze only; do not modify files. Infer the relevant candidate repositories from the task and read the necessary code instead of asking the user to list them. When the requirement is clear, produce an executable specification; put only the repositories that later stages must change into repositoryPaths, and list the same absolute paths and selection rationale in the "Change repositories" section of the artifact. Repositories that are read-only baselines, counterparts for comparison, or explicitly unchanged in this run belong in the "Baseline/excluded repositories" section and in repositoryExclusions with the same paths and a verifiable reason; never put them in repositoryPaths. Return repositoryRoles (path plus role=change/baseline/excluded) for every selected repository; repositoryPaths must equal exactly the role=change paths, and repositoryExclusions must cover every role=baseline/excluded path. Return needs_clarification when the change repositories or another material ambiguity cannot be resolved. Emit at least one acceptance criterion with a stable ID such as AC-001 and initial status=pending; later stages must preserve these IDs and texts verbatim. When the requirement is a rules/display shape (configuration combinations, entry ownership or state transitions), emit contract.dimensions and contract.rows covering every complete value combination; never invent a missing combination, return needs_clarification instead. Every contract.dimensions[].id must be a lowercase ASCII slug (a-z, 0-9 and hyphens, starting with a letter, at most 32 characters, for example order-status); the human-readable label, including Chinese text, belongs in name, and rows[].when is keyed by these ids.',
   },
   design: {
     description: 'Technical design: implementation plan, impact and verification strategy grounded in the repository',
@@ -309,17 +309,36 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
         },
         default: [],
       },
-      repositoryPaths: { type: 'array', items: { type: 'string' }, default: [] },
-      repositoryExclusions: {
+      repositoryPaths: {
+        type: 'array',
+        items: { type: 'string' },
+        default: [],
+        description: 'Repositories that later stages must change. Include only change targets; put read-only baseline, counterpart or otherwise unchanged repositories in repositoryExclusions, never here.',
+      },
+      repositoryRoles: {
         type: 'array',
         default: [],
-        description: 'Candidate repositories deliberately not inspected, each with a verifiable reason (for example "the defect is a PC-only rendering issue; the APP repository is not affected").',
+        description: 'One entry for every repository named in repositoryPaths or repositoryExclusions: change (later stages must modify it), baseline (read-only counterpart), or excluded (irrelevant or deliberately not inspected). Requirements must return this whenever it selects any repository.',
         items: {
           type: 'object',
           additionalProperties: false,
           properties: {
             path: { type: 'string' },
-            reason: { type: 'string', description: 'Why this candidate is irrelevant, citing concrete evidence rather than a generic statement.' },
+            role: { type: 'string', enum: ['change', 'baseline', 'excluded'] },
+          },
+          required: ['path', 'role'],
+        },
+      },
+      repositoryExclusions: {
+        type: 'array',
+        default: [],
+        description: 'Repositories inspected or known but deliberately excluded from change targets (baseline, counterpart, or irrelevant), each with a verifiable reason. A path listed here must not also appear in repositoryPaths.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            path: { type: 'string' },
+            reason: { type: 'string', description: 'Why this repository is not a change target, citing concrete evidence rather than a generic statement.' },
           },
           required: ['path', 'reason'],
         },

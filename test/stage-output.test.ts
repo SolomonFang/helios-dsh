@@ -83,6 +83,18 @@ describe('stage output schema hints', () => {
     expect(description).toContain('Never use a translated label')
   })
 
+  it('separates change targets from baseline repositories', () => {
+    expect(at('properties', 'repositoryPaths').description).toMatch(/only change targets/i)
+    expect(at('properties', 'repositoryExclusions').description).toMatch(/must not also appear in repositoryPaths/i)
+  })
+
+  it('requires explicit repository roles', () => {
+    expect(at('properties', 'repositoryRoles', 'items', 'properties', 'role').enum)
+      .toEqual(['change', 'baseline', 'excluded'])
+    expect(String(at('properties', 'repositoryRoles').description))
+      .toMatch(/change.*baseline.*excluded/)
+  })
+
   it('stays inside the harness JSON schema subset', () => {
     expect(() => assertSupportedJsonSchema(outputJsonSchema(['completed', 'needs_clarification']))).not.toThrow()
   })

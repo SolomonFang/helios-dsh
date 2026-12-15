@@ -45,6 +45,7 @@ requirements → design → [人工批准] → development → review → testin
 - `completed` 只表示工作流到达终点，不表示测试、最终人工验收或隔离变更应用均已完成；交付摘要通过 `acceptanceGaps` 单独展示这些缺口。
 - `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
 - 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
+- 仓库范围：requirements 为每个选中的仓库返回 `repositoryRoles`（`change`/`baseline`/`excluded`）；`repositoryPaths` 只放 role=change 的仓库，只读基线与排除仓写入 `repositoryExclusions`。宿主校验角色与路径一致，目标准备只消费 role=change 路径，同一路径同时出现在两个路径字段中会被拒绝。
 - 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `deferred` > `met`；证据跨仓合并并标注来源。
 - 多仓返回相同接口或决策表时去重；定义不一致直接阻塞，不能按仓库顺序选择第一份契约。
 
@@ -66,7 +67,7 @@ requirements → design → [人工批准] → development → review → testin
 | repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态 |
 | preflight | 仓库扫描、Git 基线、启动告警 |
 
-阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。
+阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`repositoryRoles`、`repositoryExclusions`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。`repositoryPaths` 仅表示改动目标；每个仓库的 `repositoryRoles` 必须与 `repositoryPaths`/`repositoryExclusions` 一致；基线/对照仓放在 `repositoryExclusions`，同一路径不得同时出现在两者中，宿主会在所有阶段校验。
 
 ## 5. 门禁与规则
 

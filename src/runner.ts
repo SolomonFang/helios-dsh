@@ -9,7 +9,7 @@ import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, type Aggregate
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import { stageArtifactDirectory, writeStageArtifact } from './artifacts.js'
 import { buildStagePrompt } from './prompt.js'
-import { validateEvidence } from './evidence.js'
+import { changeRepositoryPaths, validateEvidence } from './evidence.js'
 import { workflowForMode } from './workflow-mode.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
@@ -1060,7 +1060,8 @@ export class HeliosService extends TypertRemoteService {
       }
       if (!output) throw new Error(`Stage ${stageId} completed without output.`)
       if (stageId === 'requirements' && output.outcome === 'completed') {
-        if (!await this.prepareTargets(entry, run, output.repositoryPaths) || !this.canPrepareTargets(entry, run)) return
+        const selectedPaths = changeRepositoryPaths(output)
+        if (!await this.prepareTargets(entry, run, selectedPaths) || !this.canPrepareTargets(entry, run)) return
       }
       delete run.feedback
       // A criterion the stage handed to a human (`deferred`) turns the stage's

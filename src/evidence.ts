@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs'
+import { normalize, resolve } from 'node:path'
 import type { RunSnapshot, StageOutput } from './domain.js'
 import { latestOutput } from './format.js'
 import { runCrossEndSignal } from './cross-end.js'
@@ -12,6 +14,38 @@ export function acceptanceBaseline(run: RunSnapshot, stageId: string): StageOutp
     && latestOutput(run, id)?.outcome === 'completed',
   )
   return entry ? latestOutput(run, entry[0]) : undefined
+}
+
+/** Latest requirements-like output, including the one that selected change targets. */
+export function requirementsOutput(run: RunSnapshot): StageOutput | undefined {
+  for (const [id, definition] of Object.entries(run.workflow.stages)) {
+    if (!isRequirementsStage(id, run.agents[definition.agent]?.preset)) continue
+    const output = latestOutput(run, id)
+    if (output) return output
+  }
+  return undefined
+}
+
+/** Repositories later stages must change, preferring explicit roles when present. */
+export function changeRepositoryPaths(output: StageOutput): string[] {
+  const roles = output.repositoryRoles ?? []
+  return roles.length
+    ? roles.filter(entry => entry.role === 'change').map(entry => entry.path)
+    : output.repositoryPaths
+}
+
+/** Canonicalize a selected repository path for duplicate/overlap checks. */
+function comparableRepositoryPath(path: string): string {
+  const absolute = resolve(path)
+  let canonical = absolute
+  try {
+    canonical = realpathSync(absolute)
+  } catch {
+    // The model may name an undiscovered path; normalization still handles
+    // trailing separators and relative segments.
+  }
+  const normalized = normalize(canonical)
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
 /** One-line preview of a long criterion so the failure names what changed. */
@@ -40,6 +74,17 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     ))
   }
   const ids = new Set(seen.keys())
+  // A repository cannot be both a change target and a non-change target. The
+  // requirements prompt keeps baselines out of repositoryPaths, but this guard
+  // catches a contradictory structured output on every stage.
+  const exclusions = new Set((output.repositoryExclusions ?? []).map(entry => comparableRepositoryPath(entry.path)))
+  const overlap = output.repositoryPaths.filter(path => exclusions.has(comparableRepositoryPath(path)))
+  if (overlap.length) {
+    throw new Error(L(
+      `仓库不能同时出现在 repositoryPaths 和 repositoryExclusions：${overlap.join('、')}。repositoryPaths 只放后续需要改动的仓库，基线/对照仓库请只放进 repositoryExclusions。`,
+      `A repository cannot be both a change target and an exclusion: ${overlap.join(', ')}. repositoryPaths may contain only repositories that must change; keep baseline/counterpart repositories in repositoryExclusions only.`,
+    ))
+  }
   const requirementsStage = isRequirementsStage(stageId, preset)
   if (requirementsStage && output.outcome === 'completed' && !output.acceptanceCriteria.length) {
     throw new Error(L(
@@ -53,6 +98,84 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
       `The requirement package contains ${run.spec?.decisionTables} decision table(s); the requirements stage must return contract.dimensions and contract.rows so undefined combinations can be checked.`,
     ))
   }
+  const roles = output.repositoryRoles ?? []
+  if (requirementsStage && output.outcome === 'completed' && (output.repositoryPaths.length || (output.repositoryExclusions?.length ?? 0) || roles.length)) {
+    if (!roles.length) {
+      throw new Error(L(
+        '需求阶段选择了仓库但没有返回 repositoryRoles。请为每个仓库返回 {path, role}，role 只能为 change、baseline 或 excluded；repositoryPaths 必须恰好等于 role=change 的仓库。',
+        'The requirements stage selected repositories without repositoryRoles. Return {path, role} for every repository; role must be change, baseline or excluded, and repositoryPaths must equal the role=change set.',
+      ))
+    }
+    const roleByPath = new Map<string, { path: string; role: string }>()
+    const issues: string[] = []
+    for (const entry of roles) {
+      const key = comparableRepositoryPath(entry.path)
+      const existing = roleByPath.get(key)
+      if (existing && existing.role !== entry.role) {
+        issues.push(L(
+          `仓库 ${entry.path} 的 role 不一致（${existing.role} / ${entry.role}）。`,
+          `Repository ${entry.path} has conflicting roles (${existing.role} / ${entry.role}).`,
+        ))
+      }
+      roleByPath.set(key, entry)
+    }
+    const pathSet = new Set(output.repositoryPaths.map(comparableRepositoryPath))
+    const exclusionEntries = output.repositoryExclusions ?? []
+    const exclusionSet = new Set(exclusionEntries.map(entry => comparableRepositoryPath(entry.path)))
+    for (const path of output.repositoryPaths) {
+      const entry = roleByPath.get(comparableRepositoryPath(path))
+      if (!entry) {
+        issues.push(L(`仓库 ${path} 缺少 role。`, `Repository ${path} has no role.`))
+      } else if (entry.role !== 'change') {
+        issues.push(L(
+          `仓库 ${path} 的 role=${entry.role}，但它出现在 repositoryPaths 中；只有 change 才能作为改动目标。`,
+          `Repository ${path} is role=${entry.role} but appears in repositoryPaths; only change may be a change target.`,
+        ))
+      }
+    }
+    for (const entry of roles) {
+      if (entry.role === 'change' && !pathSet.has(comparableRepositoryPath(entry.path))) {
+        issues.push(L(
+          `role=change 的仓库 ${entry.path} 未出现在 repositoryPaths。`,
+          `Repository ${entry.path} is role=change but does not appear in repositoryPaths.`,
+        ))
+      }
+    }
+    for (const exclusion of exclusionEntries) {
+      const entry = roleByPath.get(comparableRepositoryPath(exclusion.path))
+      if (!entry) {
+        issues.push(L(`排除仓 ${exclusion.path} 缺少 role。`, `Excluded repository ${exclusion.path} has no role.`))
+      } else if (entry.role === 'change') {
+        issues.push(L(
+          `排除仓 ${exclusion.path} 的 role=change，不能同时作为排除仓。`,
+          `Excluded repository ${exclusion.path} is role=change and cannot also be an exclusion.`,
+        ))
+      }
+    }
+    for (const entry of roles) {
+      if (entry.role !== 'change' && !exclusionSet.has(comparableRepositoryPath(entry.path))) {
+        issues.push(L(
+          `role=${entry.role} 的仓库 ${entry.path} 未出现在 repositoryExclusions。`,
+          `Repository ${entry.path} is role=${entry.role} but does not appear in repositoryExclusions.`,
+        ))
+      }
+    }
+    for (const entry of roles) {
+      const key = comparableRepositoryPath(entry.path)
+      if (!pathSet.has(key) && !exclusionSet.has(key)) {
+        issues.push(L(
+          `仓库 ${entry.path} 的 role 未对应 repositoryPaths 或 repositoryExclusions。`,
+          `Repository ${entry.path} has a role but appears in neither repositoryPaths nor repositoryExclusions.`,
+        ))
+      }
+    }
+    if (issues.length) {
+      throw new Error(L(
+        `repositoryRoles 与仓库选择不一致：\n- ${issues.join('\n- ')}`,
+        `repositoryRoles is inconsistent with the repository selection:\n- ${issues.join('\n- ')}`,
+      ))
+    }
+  }
   if (requirementsStage && output.outcome === 'completed') {
     // A cross-platform requirement needs the counterpart implementation as
     // evidence. Skipping it is allowed only with an explicit, verifiable reason.
@@ -60,8 +183,8 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     const excluded = (output.repositoryExclusions ?? []).filter(entry => entry.reason.trim().length >= 12)
     if (signal.required && output.repositoryPaths.length <= 1 && !excluded.length) {
       throw new Error(L(
-        `这是端间差异（${signal.labels.join('、') || '跨端'}）；判定完成前必须与对端实现对照，或在 repositoryExclusions 写明可核验理由${signal.anchors.length ? `（可用锚点：${signal.anchors.join('、')}）` : ''}。`,
-        `This is a cross-platform discrepancy (${signal.labels.join(', ') || 'cross-platform'}); completed requires either a comparison with a counterpart repository or repositoryExclusions carrying a verifiable reason${signal.anchors.length ? `; anchors: ${signal.anchors.join(', ')}` : ''}.`,
+        `这是端间差异（${signal.labels.join('、') || '跨端'}）；判定完成前必须与对端实现对照：把对端作为改动仓库放进 repositoryPaths，或作为只读基线/对照放进 repositoryExclusions 并写明可核验理由${signal.anchors.length ? `（可用锚点：${signal.anchors.join('、')}）` : ''}。`,
+        `This is a cross-platform discrepancy (${signal.labels.join(', ') || 'cross-platform'}); completed requires comparing the counterpart implementation, either as a change target in repositoryPaths or as a read-only baseline/counterpart in repositoryExclusions with a verifiable reason${signal.anchors.length ? `; anchors: ${signal.anchors.join(', ')}` : ''}.`,
       ))
     }
   }

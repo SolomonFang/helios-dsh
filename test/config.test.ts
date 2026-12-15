@@ -102,6 +102,10 @@ describe('loadResolvedConfig', () => {
     expect(config.workflows.default?.stages.testing?.freshStages).toEqual(['review'])
     expect(config.agents.design?.preset).toBe('helios-design')
     expect(config.agents.design?.instructions).toContain('优先复用项目现有模块')
+    expect(config.agents.requirements?.instructions).toContain('repositoryPaths')
+    expect(config.agents.requirements?.instructions).toContain('改动仓库')
+    expect(config.agents.requirements?.instructions).toContain('repositoryExclusions')
+    expect(config.agents.requirements?.instructions).toContain('repositoryRoles')
     expect(config.checks.onMismatch).toBe('warn')
   })
 

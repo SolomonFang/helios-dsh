@@ -5,7 +5,7 @@ import { contractSummary } from './contract.js'
 import { endLabel, REQUIRED_ENDS } from './coverage.js'
 import { guessPlatform, runCrossEndSignal } from './cross-end.js'
 import { stageArtifactPath } from './artifacts.js'
-import { acceptanceBaseline } from './evidence.js'
+import { acceptanceBaseline, requirementsOutput } from './evidence.js'
 import { formatFinding, formatValidationCheck } from './format.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { clarificationValue } from './clarify.js'
@@ -86,8 +86,16 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
   ]
   if (run.repositoryTargets.length > 1) {
     sections.push(L(
-      `本次运行涉及的全部仓库:\n${run.repositoryTargets.map(item => `- ${item.path}（原仓库 ${item.sourcePath}）`).join('\n')}`,
-      `All repositories in this run:\n${run.repositoryTargets.map(item => `- ${item.path} (original ${item.sourcePath})`).join('\n')}`,
+      `本次运行参与后续改动的全部仓库:\n${run.repositoryTargets.map(item => `- ${item.path}（原仓库 ${item.sourcePath}）`).join('\n')}`,
+      `All change-target repositories in this run:\n${run.repositoryTargets.map(item => `- ${item.path} (original ${item.sourcePath})`).join('\n')}`,
+    ))
+  }
+  const upstreamRequirements = requirementsOutput(run)
+  const baselines = upstreamRequirements?.repositoryExclusions ?? []
+  if (!isRequirementsStage(stageId, profile.preset) && baselines.length) {
+    sections.push(L(
+      `上游 requirements 标记的只读基线/排除仓库（不要修改，也不要为它们准备改动目标）：\n${baselines.map(item => `- ${item.path}：${item.reason}`).join('\n')}`,
+      `Read-only baseline/excluded repositories from the requirements stage (do not modify and do not prepare change targets for them):\n${baselines.map(item => `- ${item.path}: ${item.reason}`).join('\n')}`,
     ))
   }
   if (isRequirementsStage(stageId, profile.preset) && run.repositoryDiscovery) {
@@ -103,12 +111,12 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
     sections.push([
       L('以下是本次运行自动发现的候选仓库。主工作区只是入口，不代表任务只能修改该仓库。', 'The following candidate repositories were discovered automatically. The main workspace is only an entry point; it does not limit which repository the task may change.'),
       L('根据原始任务自行选择可能相关的仓库并读取必要代码；不要为了省事只检查主工作区，也不要无差别通读所有仓库。', 'Choose the repositories that are likely relevant from the original task and read the necessary code. Do not inspect only the main workspace, and do not read every repository indiscriminately.'),
-      L('在 artifact 的“涉及仓库”章节列出最终选择的绝对路径和依据，并在结构化字段 repositoryPaths 中返回完全相同的绝对路径。清单不完整或无法判断时，明确说明缺失信息并返回 needs_clarification。', 'List the chosen absolute paths and the rationale in the "Repositories" section of the artifact, and return exactly the same absolute paths in the structured repositoryPaths field. When the list is incomplete or the choice cannot be determined, state the missing information and return needs_clarification.'),
+      L('在 artifact 的“改动仓库”章节列出最终选择、后续要产生代码改动的绝对路径和依据，并在结构化字段 repositoryPaths 中返回完全相同的绝对路径。只读基线、对端对照或本次不改的仓库不要放进 repositoryPaths；把它们写进 artifact 的“基线/排除仓库”章节，并在 repositoryExclusions 中返回相同路径和可核验理由。为每个选中的仓库返回 repositoryRoles（path 与 role=change/baseline/excluded）；repositoryPaths 必须恰好等于 role=change 的路径，repositoryExclusions 必须覆盖 role=baseline/excluded 的路径。清单不完整或无法判断时，明确说明缺失信息并返回 needs_clarification。', 'List the final change targets and their rationale in the "Change repositories" section of the artifact, and return exactly the same absolute paths in repositoryPaths. Never put a read-only baseline, counterpart or otherwise unchanged repository into repositoryPaths; list it in the "Baseline/excluded repositories" section and in repositoryExclusions with a verifiable reason. Return repositoryRoles (path plus role=change/baseline/excluded) for every selected repository; repositoryPaths must equal exactly the role=change paths, and repositoryExclusions must cover every role=baseline/excluded path. When the list is incomplete or the choice cannot be determined, state the missing information and return needs_clarification.'),
       L(`授权扫描目录:\n${discovery.roots.map(root => `- ${root}`).join('\n')}`, `Authorized roots:\n${discovery.roots.map(root => `- ${root}`).join('\n')}`),
       L(`候选仓库:\n${repositories}`, `Candidate repositories:\n${repositories}`),
       ...(signal.required ? [L(
-        `本次任务命中了端间差异信号（${signal.labels.join('、') || '跨端'}）。返回 completed 前必须完成对端对照：从上面的候选仓库挑出对端实现，用绝对路径直接 grep/read 取证${signal.anchors.length ? `，优先锚点：${signal.anchors.join('、')}` : ''}，并在 artifact 与 findings 写明差异。确认无需对照时，必须在 repositoryExclusions 给出可核验理由（例如"缺陷仅涉及 PC 展示层，APP 侧消费同一服务返回值"），空泛说明不算。`,
-        `This task shows a cross-platform discrepancy (${signal.labels.join(', ') || 'cross-platform'}). Before returning completed, compare against the counterpart implementation: pick it from the candidate list above and grep/read it by absolute path${signal.anchors.length ? `, starting from: ${signal.anchors.join(', ')}` : ''}, then state the difference in the artifact and findings. If no comparison is needed, add a verifiable reason to repositoryExclusions (for example "the defect is PC-only rendering; the APP consumes the same service value"), never a generic statement.`,
+        `本次任务命中了端间差异信号（${signal.labels.join('、') || '跨端'}）。返回 completed 前必须完成对端对照：从上面的候选仓库挑出对端实现，用绝对路径直接 grep/read 取证${signal.anchors.length ? `，优先锚点：${signal.anchors.join('、')}` : ''}，并在 artifact 与 findings 写明差异。对端仓库只用于对照、本次不产生改动时，不要放进 repositoryPaths，而要放进 repositoryExclusions 并在 repositoryRoles 中标记为 baseline，同时写明可核验理由（例如"缺陷仅涉及 PC 展示层，APP 侧消费同一返回值"）；确认无需对照时也必须给出同样的可核验理由，空泛说明不算。`,
+        `This task shows a cross-platform discrepancy (${signal.labels.join(', ') || 'cross-platform'}). Before returning completed, compare against the counterpart implementation: pick it from the candidate list above and grep/read it by absolute path${signal.anchors.length ? `, starting from: ${signal.anchors.join(', ')}` : ''}, then state the difference in the artifact and findings. When the counterpart is read-only and will not change in this run, do not put it in repositoryPaths; put it in repositoryExclusions, mark it role=baseline in repositoryRoles, and add a verifiable reason (for example "the defect is PC-only rendering; the APP consumes the same value"). If no comparison is needed, provide the same kind of verifiable reason; never a generic statement.`,
       )] : []),
       ...(discovery.warnings.length ? [L(`扫描警告（结果可能不完整）:\n${discovery.warnings.map(warning => `- ${warning}`).join('\n')}`, `Scan warnings (results may be incomplete):\n${discovery.warnings.map(warning => `- ${warning}`).join('\n')}`)] : []),
     ].join('\n\n'))

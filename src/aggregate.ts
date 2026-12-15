@@ -74,6 +74,8 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   const allFindings = executions.flatMap(item => item.output?.findings.map(finding => ({ ...finding, repository: item.sourcePath })) ?? [])
   const allChecks = executions.flatMap(item => item.output?.checks.map(check => ({ ...check, repository: item.sourcePath })) ?? [])
   const repositoryPaths = [...new Set(outputs.flatMap(output => output.repositoryPaths))]
+  const repositoryRoles = outputs.flatMap(output => output.repositoryRoles ?? [])
+    .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.role === entry.role) === index)
   const repositoryExclusions = outputs.flatMap(output => output.repositoryExclusions ?? [])
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reason === entry.reason) === index)
   const contracts = outputs.flatMap(output => output.contract ? [output.contract] : [])
@@ -117,6 +119,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   if (allChecks.length > 50) warnings.push(`聚合验证证据共 ${allChecks.length} 条，仅保留前 50 条。`)
   if (repositoryPaths.length > 50) warnings.push(`聚合仓库路径共 ${repositoryPaths.length} 条，仅保留前 50 条。`)
   if (repositoryExclusions.length > 50) warnings.push(`聚合仓库排除理由共 ${repositoryExclusions.length} 条，仅保留前 50 条。`)
+  if (repositoryRoles.length > 100) warnings.push(`聚合仓库角色共 ${repositoryRoles.length} 条，仅保留前 100 条。`)
   if (contracts.length > 1) warnings.push('多个仓库返回了相同决策表，已去重。')
   return {
     output: {
@@ -126,6 +129,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       findings: allFindings.slice(0, 50),
       checks: allChecks.slice(0, 50),
       repositoryPaths: repositoryPaths.slice(0, 50),
+      ...(repositoryRoles.length ? { repositoryRoles: repositoryRoles.slice(0, 100) } : {}),
       ...(repositoryExclusions.length ? { repositoryExclusions: repositoryExclusions.slice(0, 50) } : {}),
       acceptanceCriteria: [...criteria.values()],
       ...(contract ? { contract } : {}),

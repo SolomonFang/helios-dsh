@@ -25,6 +25,8 @@ const completed = (criteria = [criterion('pending')]): Response => ({
   outcome: 'completed', summary: 'completed', artifact: '# completed', acceptanceCriteria: criteria,
 })
 
+const changeRoles = (...paths: string[]) => paths.map(path => ({ path, role: 'change' }))
+
 function successfulResponses(): Responses {
   return {
     requirements: [completed()],
@@ -241,7 +243,7 @@ describe('HeliosService workflow contracts', () => {
       git(path, 'commit', '--allow-empty', '-qm', 'base')
     }
     const responses = successfulResponses()
-    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling] }]
+    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }]
     // The fake keys attempts per agent, so both concurrent repositories need a
     // response; the scripted failure overrides the response either way.
     responses.design = [completed(), completed()]
@@ -265,6 +267,49 @@ describe('HeliosService workflow contracts', () => {
     expect(errors.filter(error => error.includes('STREAM_CLOSED: stream closed by the provider'))).toHaveLength(1)
     expect(paused.error).toMatch(/MALFORMED_RESPONSE|STREAM_CLOSED/)
     expect(new Set(childIds.filter(childId => childId.startsWith('child-design'))).size).toBe(2)
+  })
+
+  it('tells requirements to keep baseline repositories out of repositoryPaths', async () => {
+    setup(successfulResponses())
+    const started = await service!.start(agent, 'separate change and baseline repositories')
+    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    const requirements = activationOptions.find(options => String(options.label).startsWith('requirements:'))
+    const prompt = (requirements?.prompt as Array<{ text: string }> | undefined)?.[0]?.text ?? ''
+    expect(prompt).toContain('只把后续需要产生代码改动的仓库写入 repositoryPaths')
+    expect(prompt).toContain('基线/排除仓库')
+    expect(prompt).toContain('repositoryExclusions')
+    expect(prompt).toContain('repositoryRoles')
+  })
+
+  it('does not fan out design to a repository excluded as a baseline', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    for (const path of [workspace, sibling]) {
+      git(path, 'init', '-q')
+      git(path, 'config', 'user.name', 'Helios Test')
+      git(path, 'config', 'user.email', 'helios@example.test')
+      git(path, 'add', '-A')
+      git(path, 'commit', '--allow-empty', '-qm', 'base')
+    }
+    const responses = successfulResponses()
+    responses.requirements = [{
+      ...completed(),
+      repositoryPaths: [workspace],
+      repositoryRoles: [{ path: workspace, role: 'change' }, { path: sibling, role: 'baseline' }],
+      repositoryExclusions: [{ path: sibling, reason: 'Sibling is a read-only baseline and must not receive changes in this run.' }],
+    }]
+    responses.design = [completed()]
+    setup(responses)
+    const started = await service!.start(agent, 'change only the primary repository')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(design.repositoryTargets.map(target => target.sourcePath.split('/').at(-1))).toEqual(['workspace'])
+    expect(design.stages.design?.history[0]?.repositoryExecutions).toHaveLength(1)
+    expect(calls.filter(call => call === 'design')).toHaveLength(1)
+    const designActivation = activationOptions.find(options => String(options.label).startsWith('design:'))
+    const designPrompt = (designActivation?.prompt as Array<{ text: string }> | undefined)?.[0]?.text ?? ''
+    expect(designPrompt).toContain('只读基线/排除仓库')
+    expect(designPrompt).toContain(sibling)
   })
 
   it('does not accumulate session/event listeners across stages', async () => {
@@ -382,7 +427,7 @@ describe('HeliosService workflow contracts', () => {
     initRepository(sibling)
     required = true
     writeFileSync(join(workspace, 'existing'), 'user change')
-    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling] }] })
+    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }] })
     const run = await service!.start(agent, 'scope consent')
     const first = await waitFor(run.id, r => r.status === 'paused')
     const listed = first.isolationBlockedPaths?.slice()
@@ -406,7 +451,8 @@ describe('HeliosService workflow contracts', () => {
     initRepository(sibling)
     required = true
     const responses = successfulResponses()
-    responses.requirements = [{ ...completed(), repositoryPaths: retainPrimary ? [sibling, workspace] : [sibling] }]
+    const selectedPaths = retainPrimary ? [sibling, workspace] : [sibling]
+    responses.requirements = [{ ...completed(), repositoryPaths: selectedPaths, repositoryRoles: changeRoles(...selectedPaths) }]
     responses.design!.push(completed())
     setup(responses)
     const started = await service!.start(agent, 'custom requirements selection')
@@ -629,7 +675,7 @@ workflows:
     initRepository(sibling)
     const ready = { ...completed(), outcome: 'ready', summary: 'ready', artifact: 'verified' }
     const blocked = { ...completed(), outcome: 'blocked', summary: 'blocked', artifact: 'unresolved issue' }
-    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling] }], design: [ready, blocked, ready, ready] })
+    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }], design: [ready, blocked, ready, ready] })
     const run = await service!.start(agent, 'classify repositories', 'assess')
     const paused = await waitFor(run.id, r => r.status !== 'running')
     expect(paused.status).toBe('paused')
@@ -730,7 +776,7 @@ workflows:
     initRepository()
     initRepository(sibling)
     const responses = successfulResponses()
-    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling] }]
+    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }]
     responses.design!.push(completed())
     responses.review = [responses.review![1]!, responses.review![1]!]
     responses.testing!.push(responses.testing![0]!)

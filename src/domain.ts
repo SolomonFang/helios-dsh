@@ -373,10 +373,16 @@ export const lanesConfigSchema = z.object({
   owners: z.record(z.string().max(500), z.string().max(200)).default({}),
 })
 
-/** A candidate repository the stage deliberately did not inspect, and why. */
+/** A repository inspected or known but deliberately excluded from change targets (baseline, counterpart or irrelevant), and why. */
 export const repositoryExclusionSchema = z.object({
   path: z.string().min(1).max(1000),
   reason: z.string().min(1).max(500),
+})
+
+/** One selected repository and how this run should treat it. */
+export const repositoryRoleSchema = z.object({
+  path: z.string().min(1).max(1000),
+  role: z.enum(['change', 'baseline', 'excluded']),
 })
 
 export const stageOutputSchema = z.object({
@@ -385,7 +391,10 @@ export const stageOutputSchema = z.object({
   artifact: z.string().min(1).max(200000),
   findings: z.array(findingInputSchema).max(50).default([]),
   checks: z.array(validationCheckSchema).max(50).default([]),
+  /** Repositories that later stages must change; baseline/counterpart repositories belong in repositoryExclusions. */
   repositoryPaths: z.array(z.string().min(1).max(1000)).max(50).default([]),
+  /** Explicit role for every path named in repositoryPaths or repositoryExclusions. */
+  repositoryRoles: z.array(repositoryRoleSchema).max(100).optional(),
   repositoryExclusions: z.array(repositoryExclusionSchema).max(50).optional(),
   acceptanceCriteria: z.array(acceptanceCriterionSchema).max(50).default([]),
   contract: contractSchema.optional(),
