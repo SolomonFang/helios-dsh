@@ -279,6 +279,7 @@ describe('HeliosService workflow contracts', () => {
     expect(prompt).toContain('基线/排除仓库')
     expect(prompt).toContain('repositoryExclusions')
     expect(prompt).toContain('repositoryRoles')
+    expect(prompt).toContain('repositoryComparisons')
   })
 
   it('does not fan out design to a repository excluded as a baseline', async () => {

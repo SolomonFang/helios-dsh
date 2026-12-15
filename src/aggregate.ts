@@ -76,6 +76,8 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   const repositoryPaths = [...new Set(outputs.flatMap(output => output.repositoryPaths))]
   const repositoryRoles = outputs.flatMap(output => output.repositoryRoles ?? [])
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.role === entry.role) === index)
+  const repositoryComparisons = outputs.flatMap(output => output.repositoryComparisons ?? [])
+    .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reference === entry.reference && candidate.detail === entry.detail) === index)
   const repositoryExclusions = outputs.flatMap(output => output.repositoryExclusions ?? [])
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reason === entry.reason) === index)
   const contracts = outputs.flatMap(output => output.contract ? [output.contract] : [])
@@ -120,6 +122,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   if (repositoryPaths.length > 50) warnings.push(`聚合仓库路径共 ${repositoryPaths.length} 条，仅保留前 50 条。`)
   if (repositoryExclusions.length > 50) warnings.push(`聚合仓库排除理由共 ${repositoryExclusions.length} 条，仅保留前 50 条。`)
   if (repositoryRoles.length > 100) warnings.push(`聚合仓库角色共 ${repositoryRoles.length} 条，仅保留前 100 条。`)
+  if (repositoryComparisons.length > 20) warnings.push(`聚合仓库对照共 ${repositoryComparisons.length} 条，仅保留前 20 条。`)
   if (contracts.length > 1) warnings.push('多个仓库返回了相同决策表，已去重。')
   return {
     output: {
@@ -130,6 +133,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       checks: allChecks.slice(0, 50),
       repositoryPaths: repositoryPaths.slice(0, 50),
       ...(repositoryRoles.length ? { repositoryRoles: repositoryRoles.slice(0, 100) } : {}),
+      ...(repositoryComparisons.length ? { repositoryComparisons: repositoryComparisons.slice(0, 20) } : {}),
       ...(repositoryExclusions.length ? { repositoryExclusions: repositoryExclusions.slice(0, 50) } : {}),
       acceptanceCriteria: [...criteria.values()],
       ...(contract ? { contract } : {}),

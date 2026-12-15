@@ -177,15 +177,57 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     }
   }
   if (requirementsStage && output.outcome === 'completed') {
-    // A cross-platform requirement needs the counterpart implementation as
-    // evidence. Skipping it is allowed only with an explicit, verifiable reason.
     const signal = runCrossEndSignal(run)
-    const excluded = (output.repositoryExclusions ?? []).filter(entry => entry.reason.trim().length >= 12)
-    if (signal.required && output.repositoryPaths.length <= 1 && !excluded.length) {
-      throw new Error(L(
-        `这是端间差异（${signal.labels.join('、') || '跨端'}）；判定完成前必须与对端实现对照：把对端作为改动仓库放进 repositoryPaths，或作为只读基线/对照放进 repositoryExclusions 并写明可核验理由${signal.anchors.length ? `（可用锚点：${signal.anchors.join('、')}）` : ''}。`,
-        `This is a cross-platform discrepancy (${signal.labels.join(', ') || 'cross-platform'}); completed requires comparing the counterpart implementation, either as a change target in repositoryPaths or as a read-only baseline/counterpart in repositoryExclusions with a verifiable reason${signal.anchors.length ? `; anchors: ${signal.anchors.join(', ')}` : ''}.`,
-      ))
+    if (signal.required) {
+      const comparisons = output.repositoryComparisons ?? []
+      const comparisonPathSet = new Set(output.repositoryPaths.map(comparableRepositoryPath))
+      const comparisonExclusionSet = new Set((output.repositoryExclusions ?? []).map(entry => comparableRepositoryPath(entry.path)))
+      const issues: string[] = []
+      if (!comparisons.length) {
+        issues.push(L(
+          '缺少 repositoryComparisons：必须记录至少一次对端对照。',
+          'Missing repositoryComparisons: at least one counterpart comparison is required.',
+        ))
+      }
+      for (const comparison of comparisons) {
+        if (comparison.reference.trim().length < 3) {
+          issues.push(L(
+            `对端 ${comparison.path} 的 reference 太短，必须写实际读取的文件、接口或符号。`,
+            `Comparison ${comparison.path} has a too-short reference; name the file, interface or symbol that was read.`,
+          ))
+        }
+        if (comparison.detail.trim().length < 12) {
+          issues.push(L(
+            `对端 ${comparison.path} 的 detail 太短，必须写明差异或对照结论。`,
+            `Comparison ${comparison.path} has a too-short detail; state the difference or conclusion.`,
+          ))
+        }
+        const key = comparableRepositoryPath(comparison.path)
+        if (!comparisonPathSet.has(key) && !comparisonExclusionSet.has(key)) {
+          issues.push(L(
+            `对端 ${comparison.path} 未出现在 repositoryPaths 或 repositoryExclusions 中。`,
+            `Comparison repository ${comparison.path} appears in neither repositoryPaths nor repositoryExclusions.`,
+          ))
+        }
+      }
+      if (output.repositoryPaths.length <= 1 && !comparisons.some(comparison => comparisonExclusionSet.has(comparableRepositoryPath(comparison.path)))) {
+        issues.push(L(
+          '对端不在 repositoryPaths 中时，至少一条 repositoryComparisons 必须对应 repositoryExclusions 中的基线/排除仓库。',
+          'When the counterpart is not a change target, at least one repositoryComparisons entry must match a repositoryExclusions path.',
+        ))
+      }
+      if (signal.anchors.length && !comparisons.some(comparison => signal.anchors.some(anchor => comparison.reference.includes(anchor)))) {
+        issues.push(L(
+          `repositoryComparisons 的 reference 必须包含至少一个可用锚点：${signal.anchors.join('、')}。`,
+          `At least one repositoryComparisons reference must include an available anchor: ${signal.anchors.join(', ')}.`,
+        ))
+      }
+      if (issues.length) {
+        throw new Error(L(
+          `这是端间差异（${signal.labels.join('、') || '跨端'}）；跨端对照证据不完整：\n- ${issues.join('\n- ')}`,
+          `This is a cross-platform discrepancy (${signal.labels.join(', ') || 'cross-platform'}); cross-platform comparison evidence is incomplete:\n- ${issues.join('\n- ')}`,
+        ))
+      }
     }
   }
   const baseline = acceptanceBaseline(run, stageId)

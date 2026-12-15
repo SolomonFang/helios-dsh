@@ -385,6 +385,13 @@ export const repositoryRoleSchema = z.object({
   role: z.enum(['change', 'baseline', 'excluded']),
 })
 
+/** One cross-platform comparison actually performed against a counterpart repository. */
+export const repositoryComparisonSchema = z.object({
+  path: z.string().min(1).max(1000),
+  reference: z.string().min(1).max(500),
+  detail: z.string().min(1).max(1000),
+})
+
 export const stageOutputSchema = z.object({
   outcome: z.string().min(1),
   summary: z.string().min(1).max(4000),
@@ -395,6 +402,8 @@ export const stageOutputSchema = z.object({
   repositoryPaths: z.array(z.string().min(1).max(1000)).max(50).default([]),
   /** Explicit role for every path named in repositoryPaths or repositoryExclusions. */
   repositoryRoles: z.array(repositoryRoleSchema).max(100).optional(),
+  /** Cross-platform comparisons actually performed; required for cross-platform requirements. */
+  repositoryComparisons: z.array(repositoryComparisonSchema).max(20).optional(),
   repositoryExclusions: z.array(repositoryExclusionSchema).max(50).optional(),
   acceptanceCriteria: z.array(acceptanceCriterionSchema).max(50).default([]),
   contract: contractSchema.optional(),

@@ -121,6 +121,14 @@ describe('aggregateRepositoryOutputs', () => {
     expect(output.repositoryRoles).toEqual(roles)
   })
 
+  it('preserves repository comparisons through aggregation', () => {
+    const comparisons = [{ path: '/repo/app', reference: 'src/service/invoice.js:145', detail: 'APP and PC differ in label assembly.' }]
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/pc', { outcome: 'completed', summary: 's', artifact: 'a', repositoryComparisons: comparisons }),
+    ])
+    expect(output.repositoryComparisons).toEqual(comparisons)
+  })
+
   it('annotates findings and checks with their repository', () => {
     const { output } = aggregateRepositoryOutputs([
       execution('/repo/a', {

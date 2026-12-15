@@ -95,6 +95,12 @@ describe('stage output schema hints', () => {
       .toMatch(/change.*baseline.*excluded/)
   })
 
+  it('requires structured cross-platform comparisons', () => {
+    expect(String(at('properties', 'repositoryComparisons').description)).toMatch(/Cross-platform comparisons/)
+    expect(Object.keys(at('properties', 'repositoryComparisons', 'items', 'properties')))
+      .toEqual(['path', 'reference', 'detail'])
+  })
+
   it('stays inside the harness JSON schema subset', () => {
     expect(() => assertSupportedJsonSchema(outputJsonSchema(['completed', 'needs_clarification']))).not.toThrow()
   })

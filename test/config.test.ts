@@ -106,6 +106,7 @@ describe('loadResolvedConfig', () => {
     expect(config.agents.requirements?.instructions).toContain('改动仓库')
     expect(config.agents.requirements?.instructions).toContain('repositoryExclusions')
     expect(config.agents.requirements?.instructions).toContain('repositoryRoles')
+    expect(config.agents.requirements?.instructions).toContain('repositoryComparisons')
     expect(config.checks.onMismatch).toBe('warn')
   })
 

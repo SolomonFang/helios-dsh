@@ -60,25 +60,36 @@ describe('cross-platform completion gate', () => {
     })
   }
 
+  const comparison = (path: string, reference = '/repo/app/src/service/invoice/index.js:145', detail = 'APP and PC read the same showValue but render the label differently.') => ({
+    path,
+    reference,
+    detail,
+  })
+
   const run = makeRun({ task: '修复bug：er-1001 APP正常，中控不正常' })
 
   it('rejects completed when only the primary repository was inspected', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output())).toThrow(/cross-platform discrepancy/)
   })
 
-  it('accepts completed when the counterpart is included', () => {
-    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({ repositoryPaths: ['/repo/pc', '/repo/app'] }))).not.toThrow()
-  })
-
-  it('accepts a verifiable exclusion reason', () => {
+  it('accepts completed when the counterpart is included and compared', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
-      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 消费同一 showValue，缺陷仅涉及 PC 展示层拼接' }],
+      repositoryPaths: ['/repo/pc', '/repo/app'],
+      repositoryComparisons: [comparison('/repo/app')],
     }))).not.toThrow()
   })
 
-  it('accepts a verifiable exclusion after repository output aggregation', () => {
+  it('accepts a baseline exclusion with a concrete comparison', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 消费同一 showValue，缺陷仅涉及 PC 展示层拼接' }],
+      repositoryComparisons: [comparison('/repo/app')],
+    }))).not.toThrow()
+  })
+
+  it('accepts a baseline exclusion with a comparison after aggregation', () => {
     const excluded = output({
       repositoryExclusions: [{ path: '/repo/app', reason: 'APP 消费同一 showValue，缺陷仅涉及 PC 展示层拼接' }],
+      repositoryComparisons: [comparison('/repo/app')],
     })
     const aggregated = aggregateRepositoryOutputs([{
       sourcePath: '/repo/pc', path: '/repo/pc', isolated: false, status: 'completed', output: excluded,
@@ -149,10 +160,29 @@ describe('cross-platform completion gate', () => {
     }))).toThrow(/does not appear in repositoryExclusions/)
   })
 
-  it('rejects a generic exclusion reason', () => {
+  it('rejects a cross-platform completion without a comparison record', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
       repositoryExclusions: [{ path: '/repo/app', reason: '不相关' }],
     }))).toThrow(/cross-platform discrepancy/)
+  })
+
+  it('requires the comparison to match an excluded counterpart', () => {
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
+      repositoryComparisons: [comparison('/repo/other')],
+    }))).toThrow(/must match a repositoryExclusions path/)
+  })
+
+  it('requires a supplied anchor in the comparison reference', () => {
+    const anchored = makeRun({ task: '修复bug：er-1001 中控少掉了接口 /example-service/api/demo/aliases/{vendorType}/{code}，APP 正常' })
+    expect(() => validateEvidence(anchored, 'requirements', 'helios-requirements', output({
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
+      repositoryComparisons: [comparison('/repo/app')],
+    }))).toThrow(/available anchor/)
+    expect(() => validateEvidence(anchored, 'requirements', 'helios-requirements', output({
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
+      repositoryComparisons: [comparison('/repo/app', '/example-service/api/demo/aliases/{vendorType}/{code}', 'APP 返回完整字段，中控少一个别名。')],
+    }))).not.toThrow()
   })
 
   it('fans out only role=change repositories', () => {

@@ -67,7 +67,7 @@ requirements → design → [人工批准] → development → review → testin
 | repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态 |
 | preflight | 仓库扫描、Git 基线、启动告警 |
 
-阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`repositoryRoles`、`repositoryExclusions`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。`repositoryPaths` 仅表示改动目标；每个仓库的 `repositoryRoles` 必须与 `repositoryPaths`/`repositoryExclusions` 一致；基线/对照仓放在 `repositoryExclusions`，同一路径不得同时出现在两者中，宿主会在所有阶段校验。
+阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`repositoryRoles`、`repositoryComparisons`、`repositoryExclusions`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。`repositoryPaths` 仅表示改动目标；每个仓库的 `repositoryRoles` 必须与 `repositoryPaths`/`repositoryExclusions` 一致；基线/对照仓放在 `repositoryExclusions`，同一路径不得同时出现在两者中，宿主会在所有阶段校验。
 
 ## 5. 门禁与规则
 
@@ -102,7 +102,7 @@ requirements → design → [人工批准] → development → review → testin
 
 - 任务或外部事实里出现两个平台（APP / 中控 / 小程序 / H5）或差异措辞（比某端少、不一致、端间）时，本次需求记为跨端。
 - 候选仓库清单按目录名给出 `[可能平台]`，并从事实里抽取接口路径与文件引用作为检索锚点；提示词要求先用锚点对端取证。
-- 需求阶段返回 `completed` 时，只选了主仓库且没有 `repositoryExclusions`（理由不少于 12 字）会阻塞；`needs_clarification` 与单端任务不受限制。原因：跨端缺陷的证据在对端实现里，只查主仓无法证明"APP 为什么正常"。
+- 需求阶段返回 `completed` 时必须返回至少一条 `repositoryComparisons`（对端 `path`、实际读取的 `reference`、`detail`）；`reference` 必须包含任务提供的可用锚点之一。对端不在 `repositoryPaths` 时，至少一条对照必须对应 `repositoryExclusions` 中的基线/排除仓库；只给排除理由不再满足门禁。`needs_clarification` 与单端任务不受限制。原因：跨端缺陷的证据在对端实现里，只查主仓无法证明"APP 为什么正常"。
 
 ### G1 契约与决策表
 
