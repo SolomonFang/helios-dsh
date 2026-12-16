@@ -1061,6 +1061,16 @@ export class HeliosService extends TypertRemoteService {
       if (!output) throw new Error(`Stage ${stageId} completed without output.`)
       if (stageId === 'requirements' && output.outcome === 'completed') {
         const selectedPaths = changeRepositoryPaths(output)
+        // An explicit all-baseline/excluded selection means there is no code
+        // target. Do not fall back to the primary checkout and spawn a design
+        // child for a repository the requirements stage marked unchanged.
+        if ((output.repositoryRoles?.length ?? 0) > 0 && selectedPaths.length === 0) {
+          stage.status = 'pending'
+          run.status = 'paused'
+          run.error = 'Requirements selected no change repositories; nothing to design. Add a change target in feedback and resume, or cancel the run.'
+          this.store.save(agent, run)
+          return
+        }
         if (!await this.prepareTargets(entry, run, selectedPaths) || !this.canPrepareTargets(entry, run)) return
       }
       delete run.feedback

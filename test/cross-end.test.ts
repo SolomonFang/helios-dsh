@@ -183,6 +183,10 @@ describe('cross-platform completion gate', () => {
       repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
       repositoryComparisons: [comparison('/repo/app', '/example-service/api/demo/aliases/{vendorType}/{code}', 'APP 返回完整字段，中控少一个别名。')],
     }))).not.toThrow()
+    expect(() => validateEvidence(anchored, 'requirements', 'helios-requirements', output({
+      repositoryExclusions: [{ path: '/repo/app', reason: 'APP 只作为对端基线，本次不产生改动' }],
+      repositoryComparisons: [comparison('/repo/app', '/Example-Service\\api\\demo\\aliases\\{VendorType}\\{Code}。', 'APP 返回完整字段，中控少一个别名。')],
+    }))).not.toThrow()
   })
 
   it('fans out only role=change repositories', () => {

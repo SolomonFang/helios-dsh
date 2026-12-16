@@ -34,6 +34,27 @@ export function changeRepositoryPaths(output: StageOutput): string[] {
     : output.repositoryPaths
 }
 
+/** Normalize an anchor/reference for tolerant cross-platform matching. */
+function comparableAnchor(value: string): string {
+  let text = value.trim()
+  try {
+    text = decodeURIComponent(text)
+  } catch {
+    // Keep the raw text when it is not valid percent-encoding.
+  }
+  return text
+    .replace(/\\/gu, '/')
+    .replace(/^\.\//u, '')
+    .replace(/[.,;，。；:：、]+$/u, '')
+    .replace(/\/+$/u, '')
+    .toLowerCase()
+}
+
+function referenceHasAnchor(reference: string, anchor: string): boolean {
+  const expected = comparableAnchor(anchor)
+  return expected.length >= 3 && comparableAnchor(reference).includes(expected)
+}
+
 /** Canonicalize a selected repository path for duplicate/overlap checks. */
 function comparableRepositoryPath(path: string): string {
   const absolute = resolve(path)
@@ -222,7 +243,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
           'When the counterpart is not a change target, at least one repositoryComparisons entry must match a repositoryExclusions path.',
         ))
       }
-      if (signal.anchors.length && !comparisons.some(comparison => signal.anchors.some(anchor => comparison.reference.includes(anchor)))) {
+      if (signal.anchors.length && !comparisons.some(comparison => signal.anchors.some(anchor => referenceHasAnchor(comparison.reference, anchor)))) {
         issues.push(L(
           `repositoryComparisons 的 reference 必须包含至少一个可用锚点：${signal.anchors.join('、')}。`,
           `At least one repositoryComparisons reference must include an available anchor: ${signal.anchors.join(', ')}.`,

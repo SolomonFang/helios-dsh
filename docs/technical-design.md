@@ -45,7 +45,8 @@ requirements → design → [人工批准] → development → review → testin
 - `completed` 只表示工作流到达终点，不表示测试、最终人工验收或隔离变更应用均已完成；交付摘要通过 `acceptanceGaps` 单独展示这些缺口。
 - `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
 - 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
-- 仓库范围：requirements 为每个选中的仓库返回 `repositoryRoles`（`change`/`baseline`/`excluded`）；`repositoryPaths` 只放 role=change 的仓库，只读基线与排除仓写入 `repositoryExclusions`。宿主校验角色与路径一致，目标准备只消费 role=change 路径，同一路径同时出现在两个路径字段中会被拒绝。
+- 仓库范围：requirements 为每个选中的仓库返回 `repositoryRoles`（`change`/`baseline`/`excluded`）；`repositoryPaths` 只放 role=change 的仓库，只读基线与排除仓写入 `repositoryExclusions`。宿主校验角色与路径一致，目标准备只消费 role=change 路径；显式全部为 baseline/excluded 时在 design 前暂停，不回退主仓库。同一路径同时出现在两个路径字段中会被拒绝。
+- 自定义 requirements agent 必须同步返回 `repositoryRoles`；跨端任务还必须返回 `repositoryComparisons`，否则阶段按证据不完整失败。
 - 聚合规则：`needs_clarification`/`failed`/`changes_requested` 优先；验收标准按 id 合并，`unmet` > `pending` > `deferred` > `met`；证据跨仓合并并标注来源。
 - 多仓返回相同接口或决策表时去重；定义不一致直接阻塞，不能按仓库顺序选择第一份契约。
 
@@ -102,7 +103,7 @@ requirements → design → [人工批准] → development → review → testin
 
 - 任务或外部事实里出现两个平台（APP / 中控 / 小程序 / H5）或差异措辞（比某端少、不一致、端间）时，本次需求记为跨端。
 - 候选仓库清单按目录名给出 `[可能平台]`，并从事实里抽取接口路径与文件引用作为检索锚点；提示词要求先用锚点对端取证。
-- 需求阶段返回 `completed` 时必须返回至少一条 `repositoryComparisons`（对端 `path`、实际读取的 `reference`、`detail`）；`reference` 必须包含任务提供的可用锚点之一。对端不在 `repositoryPaths` 时，至少一条对照必须对应 `repositoryExclusions` 中的基线/排除仓库；只给排除理由不再满足门禁。`needs_clarification` 与单端任务不受限制。原因：跨端缺陷的证据在对端实现里，只查主仓无法证明"APP 为什么正常"。
+- 需求阶段返回 `completed` 时必须返回至少一条 `repositoryComparisons`（对端 `path`、实际读取的 `reference`、`detail`）；`reference` 必须包含任务提供的可用锚点之一。锚点比较会归一化大小写、路径分隔符、percent-encoding、前导 `./` 和尾标点。对端不在 `repositoryPaths` 时，至少一条对照必须对应 `repositoryExclusions` 中的基线/排除仓库；只给排除理由不再满足门禁。`needs_clarification` 与单端任务不受限制。原因：跨端缺陷的证据在对端实现里，只查主仓无法证明"APP 为什么正常"。
 
 ### G1 契约与决策表
 

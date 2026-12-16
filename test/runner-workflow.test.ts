@@ -313,6 +313,34 @@ describe('HeliosService workflow contracts', () => {
     expect(designPrompt).toContain(sibling)
   })
 
+  it('pauses instead of falling back to the primary repository when there is no change target', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    for (const path of [workspace, sibling]) {
+      git(path, 'init', '-q')
+      git(path, 'config', 'user.name', 'Helios Test')
+      git(path, 'config', 'user.email', 'helios@example.test')
+      git(path, 'add', '-A')
+      git(path, 'commit', '--allow-empty', '-qm', 'base')
+    }
+    const responses = successfulResponses()
+    responses.requirements = [{
+      ...completed(),
+      repositoryPaths: [],
+      repositoryRoles: [{ path: sibling, role: 'baseline' }],
+      repositoryExclusions: [{ path: sibling, reason: 'Sibling is a read-only baseline; this run has no change target.' }],
+    }]
+    setup(responses)
+    const started = await service!.start(agent, 'no change repositories')
+    const paused = await waitFor(started.id, run => run.status === 'paused')
+    expect(paused.currentStage).toBe('requirements')
+    expect(paused.stages.requirements?.status).toBe('pending')
+    expect(paused.repositoryTargets).toEqual([])
+    expect(paused.error).toContain('no change repositories')
+    expect(calls).toEqual(['requirements'])
+  })
+
   it('does not accumulate session/event listeners across stages', async () => {
     setup(successfulResponses(), true)
     const started = await service!.start(agent, 'deliver a feature')
