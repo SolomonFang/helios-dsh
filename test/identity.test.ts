@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadResolvedConfig } from '../src/config.js'
 import { cardCheckConfigSchema } from '../src/domain.js'
 import { checkRequirementCard, titlesMatch } from '../src/card-check.js'
-import { DEFAULT_IDENTITY_PATTERN, compileIdentityPattern, expandBranchCandidates, findIssueNumber, parseRequirementIdentity } from '../src/identity.js'
+import { DEFAULT_IDENTITY_PATTERN, compileIdentityPattern, expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity } from '../src/identity.js'
 import { isAncestor, resolveBaselineBranch } from '../src/identity-git.js'
 import { publicRun } from '../src/format.js'
 import { HeliosService } from '../src/runner.js'
@@ -34,6 +34,72 @@ describe('requirement identity parsing', () => {
   it('falls back to labelled ids when the title grammar does not match', () => {
     const text = ['优化 tab 显示', '需求号：er-1002', '迭代号：260100'].join('\n')
     expect(parseRequirementIdentity(text)).toMatchObject({ requirementId: 'er-1002', iterationId: '260100' })
+  })
+
+  it('accepts real requirement titles with a spaced or embedded identity', () => {
+    expect(parseRequirementIdentity('er-212158 【270115】【中控 后端】支持解析波兰电子发票xml文件-丁浩')).toEqual({
+      requirementId: 'er-212158',
+      iterationId: '270115',
+      platform: '中控 后端',
+      title: '支持解析波兰电子发票xml文件-丁浩',
+    })
+    expect(parseRequirementIdentity('需求单：er-210857 【270115】【APP】新老账本添加入口显示优化（提出人：李娜娜）')).toEqual({
+      requirementId: 'er-210857',
+      iterationId: '270115',
+      platform: 'APP',
+      title: '新老账本添加入口显示优化（提出人：李娜娜）',
+    })
+    expect(parseRequirementIdentity('- 标题：er-210857-【270115】【APP】标题')).toMatchObject({
+      requirementId: 'er-210857', iterationId: '270115', platform: 'APP', title: '标题',
+    })
+  })
+
+  it('combines an issue number and iteration title written on separate lines', () => {
+    const text = [
+      '开始需求 er-210907。',
+      '',
+      '- 编号：er-210907',
+      '- 标题：【270115】【APP】账本动画效果优化-马永康',
+    ].join('\n')
+    expect(parseRequirementIdentity(text)).toEqual({
+      requirementId: 'er-210907',
+      iterationId: '270115',
+      platform: 'APP',
+      title: '账本动画效果优化-马永康',
+    })
+  })
+
+  it('does not guess when cross-line identity candidates are ambiguous', () => {
+    expect(parseRequirementIdentity([
+      '处理 er-210907 与 er-210908',
+      '【270115】【APP】标题甲',
+      '【270116】【APP】标题乙',
+    ].join('\n'))).toBeUndefined()
+    expect(parseRequirementIdentity([
+      '处理 er-210907',
+      '【270115】【APP】标题甲',
+      '【270115】【H5】标题乙',
+    ].join('\n'))).toBeUndefined()
+  })
+
+  it('validates the structured requirement-card fields extracted by the calling AI', () => {
+    expect(parseIdentityInput(undefined)).toBeUndefined()
+    expect(parseIdentityInput({})).toBeUndefined()
+    expect(parseIdentityInput({
+      requirementId: ' ER-212158 ',
+      iterationId: ' 270115 ',
+      title: ' 支持解析波兰电子发票xml文件-丁浩 ',
+      platform: ' 中控 后端 ',
+    })).toEqual({
+      requirementId: 'er-212158',
+      iterationId: '270115',
+      platform: '中控 后端',
+      title: '支持解析波兰电子发票xml文件-丁浩',
+    })
+    expect(() => parseIdentityInput({ requirementId: 'er-212158' })).toThrow(/together/)
+    expect(() => parseIdentityInput({ requirementId: 'er-212158', iterationId: '270115' })).toThrow(/requirement_title/)
+    expect(() => parseIdentityInput({ requirementId: '212158', iterationId: '270115', title: '标题' })).toThrow(/er-123456/)
+    expect(() => parseIdentityInput({ requirementId: 'er-212158', iterationId: '2701', title: '标题' })).toThrow(/6 digits/)
   })
 
   it('rejects ids that do not match the expected shape', () => {

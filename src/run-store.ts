@@ -9,6 +9,7 @@ import { attentionKindOf, type RunCenterItem } from './format.js'
 import { hostAppendPluginRecord } from './host-session.js'
 import { RUN_RECORD, runRecordOf } from './records.js'
 import { cardRecordOf, tombstoneOf } from './run-projection.js'
+import { parseRequirementIdentity } from './identity.js'
 export { cardRecordOf } from './run-projection.js'
 
 export interface RunQuery {
@@ -27,8 +28,16 @@ const attentionCondition = `(status IN ('waiting_approval', 'paused', 'failed') 
 // only for rows whose snapshot is valid JSON. Invalid rows are skipped by
 // parseRow with a warning.
 const notDeletedCondition = `(json_valid(runs.snapshot) AND (CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.deletedAt') END) IS NULL)`
-const requirementIdExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.requirementId') END)`
-const iterationIdExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.iterationId') END)`
+const snapshotRequirementIdExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.requirementId') END)`
+const snapshotIterationIdExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.iterationId') END)`
+const snapshotPlatformExpression = `(CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.platform') END)`
+// Runs created before a title format was understood (or before identity was
+// recorded at all) have no snapshot.identity. Derive it from the frozen task
+// text so the run-center identity filters also find those historical runs.
+// helios_run_identity is registered in ensureOpen and returns parsed JSON.
+const requirementIdExpression = `COALESCE(${snapshotRequirementIdExpression}, json_extract(helios_run_identity(runs.task), '$.requirementId'))`
+const iterationIdExpression = `COALESCE(${snapshotIterationIdExpression}, json_extract(helios_run_identity(runs.task), '$.iterationId'))`
+const platformExpression = `COALESCE(${snapshotPlatformExpression}, json_extract(helios_run_identity(runs.task), '$.platform'))`
 const maxLoadedSessions = 64
 const heartbeatIntervalMs = 30_000
 
@@ -126,6 +135,11 @@ export class RunStore {
     mkdirSync(dirname(this.databasePath), { recursive: true, mode: 0o700 })
     const database = new DatabaseSync(this.databasePath)
     if (this.databasePath !== ':memory:') chmodSync(this.databasePath, 0o600)
+    database.function('helios_run_identity', { deterministic: true }, (task: unknown): string | null => {
+      if (typeof task !== 'string') return null
+      const identity = parseRequirementIdentity(task)
+      return identity ? JSON.stringify(identity) : null
+    })
     database.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
@@ -242,6 +256,10 @@ export class RunStore {
     if (!value || typeof value.snapshot !== 'string') return undefined
     try {
       const run = this.parse(JSON.parse(value.snapshot))
+      if (!run.identity) {
+        const identity = parseRequirementIdentity(run.task)
+        if (identity) run.identity = { ...identity, baselineCandidates: [], warnings: [] }
+      }
       this.versions.set(run, typeof value.write_version === 'number' ? value.write_version : 0)
       return run
     } catch (error) {
@@ -562,7 +580,7 @@ export class RunStore {
         runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.error, runs.summary, runs.attention_kind,
         (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths,
         ${requirementIdExpression} AS requirement_id, ${iterationIdExpression} AS iteration_id,
-        (CASE WHEN json_valid(runs.snapshot) THEN json_extract(runs.snapshot, '$.identity.platform') END) AS platform
+        ${platformExpression} AS platform
       FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500
     `).all(...parameters) as unknown as RunCenterRow[]
     return rows.map(row => ({

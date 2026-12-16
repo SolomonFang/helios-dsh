@@ -536,8 +536,23 @@ export async function isAncestorCommit(cwd: string, ancestor: string, descendant
   return result.ok
 }
 
+/**
+ * True when a successful rebase produced a usable delivery history.
+ *
+ * A delivery can contain several checkpoints: each completed round commits on
+ * top of the previous one, so HEAD may be any chain above the rebase target.
+ * The original baseline must still be an ancestor of the target; otherwise Git
+ * also replayed source commits and the diff would include more than the delivery.
+ */
+export async function isRebasedDeliveryHead(cwd: string, targetHead: string, head: string | undefined, previousBase?: string | undefined): Promise<boolean> {
+  if (!head) return false
+  if (head === targetHead) return true
+  if (!(await isAncestorCommit(cwd, targetHead, head))) return false
+  return !previousBase || await isAncestorCommit(cwd, previousBase, targetHead)
+}
+
 export interface ContinueRebaseOptions {
-  /** Rebase target recorded before the rebase; the delivery commit must sit on it. */
+  /** Rebase target recorded before the rebase; the delivery commits must sit on it. */
   expectedBase?: string
 }
 
@@ -561,7 +576,7 @@ export async function continueRepositoryRebase(target: RepositoryTarget, options
     const head = await captureGitHead(target.path)
     if (options.expectedBase) {
       const parent = head ? (await gitResult(target.path, ['rev-parse', `${head}^`])).stdout.trim() || undefined : undefined
-      if (parent !== options.expectedBase) {
+      if (!(await isRebasedDeliveryHead(target.path, options.expectedBase, head, target.deliveryBase ?? target.baseHead))) {
         return {
           status: 'failed',
           conflicts: [],
@@ -612,7 +627,7 @@ export async function continueRepositoryRebase(target: RepositoryTarget, options
     const head = await captureGitHead(target.path)
     if (options.expectedBase && head) {
       const parent = (await gitResult(target.path, ['rev-parse', `${head}^`])).stdout.trim() || undefined
-      if (parent !== options.expectedBase) {
+      if (!(await isRebasedDeliveryHead(target.path, options.expectedBase, head, target.deliveryBase ?? target.baseHead))) {
         return {
           status: 'failed',
           ...(head ? { deliveryHead: head } : {}),

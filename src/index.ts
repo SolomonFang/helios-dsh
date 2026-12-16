@@ -6,6 +6,7 @@ import { registerTools } from './tools.js'
 import type { DeliveryMode } from './domain.js'
 import { detectLanguage } from './i18n.js'
 import type { LanguageSetting } from './language.js'
+import { registerChineseWritingGuidance } from './guidance.js'
 
 export const name = 'helios'
 export const inject = ['agents', 'commands', 'tools', 'subagents', 'sessionPersistence', 'systemPrompt']
@@ -59,7 +60,7 @@ export const Config = z.object({
   testingEnabled: stageOverride(),
 })
 
-const AUTO_DISPATCH_GUIDANCE = `Helios multi-agent delivery is available. When the user asks for a substantial software delivery task that benefits from requirements analysis, technical design, implementation, review and testing, call helios_start once with the complete original task and relevant context. Do not require the user to type a slash command.
+const AUTO_DISPATCH_GUIDANCE = `Helios multi-agent delivery is available. When the user asks for a substantial software delivery task that benefits from requirements analysis, technical design, implementation, review and testing, first analyze the requirement, then call helios_start once to create its requirement card with the complete original task and relevant context. Before calling helios_start, extract the requirement-card fields requirement_id, iteration_id, requirement_title and platform from the user's requirement; use read-only requirement/PRD queries to confirm them when available, ask the user if key fields are missing or conflicting, and never invent values. Pass the extracted fields with the original task; omit the identity fields only when the requirement genuinely has no ids. Do not require the user to type a slash command.
 
 Do not start Helios for ordinary Q&A, repository explanation, a small direct edit, a single command, or when the user explicitly asks you to handle the task directly. Use the default workflow unless the user explicitly requests another configured workflow; use helios_list with kind=workflows to discover valid ids and never invent one. For the default workflow, grade the task: fast is for well-defined, low-risk and localized delivery; standard is for normal feature delivery; strict is for high-risk changes involving security, permissions, data integrity or broad regressions. Honor an explicitly requested mode; otherwise omit mode when uncertain to use the configured default. Fast and strict modes do not apply to custom workflows. Before starting, use helios_status when a similar run may already exist and never start a duplicate task; independent tasks may run concurrently or enter the global queue. Once started, briefly tell the user which workflow and delivery mode are running and that the card will show progress and any required human approval. Do not approve, reject, pause, resume, retry or cancel on the user's behalf unless they explicitly request that exact control action.`
 
@@ -75,6 +76,7 @@ export function autoDispatchText(ctx: Context, config: Config, sessionId: Parame
 }
 
 export function apply(ctx: Context, config: Config): void {
+  registerChineseWritingGuidance(ctx.systemPrompt)
   const service = new HeliosService(ctx, {
     language: () => detectLanguage(config.language.get()),
     ...(config.configPath ? { configPath: config.configPath } : {}),

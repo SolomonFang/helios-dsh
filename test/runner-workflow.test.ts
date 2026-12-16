@@ -213,6 +213,32 @@ describe('HeliosService workflow contracts', () => {
     expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
   })
 
+  it('creates the requirement card from the identity analyzed by the calling AI', async () => {
+    setup(successfulResponses())
+    const started = await service!.start(agent, '请按需求卡推进，原始任务正文不包含编号格式。', 'default', undefined, {
+      requirementId: ' ER-212158 ',
+      iterationId: '270115',
+      title: '支持解析波兰电子发票xml文件-丁浩',
+      platform: '中控 后端',
+    })
+    expect(started.identity).toMatchObject({
+      requirementId: 'er-212158',
+      iterationId: '270115',
+      platform: '中控 后端',
+      title: '支持解析波兰电子发票xml文件-丁浩',
+    })
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(design.identity?.requirementId).toBe('er-212158')
+    const prompt = activationOptions.find(options => String(options.label).startsWith('requirements:'))?.prompt as Array<{ text?: string }> | undefined
+    expect(prompt?.[0]?.text).toContain('需求号 er-212158；迭代号 270115；平台 中控 后端')
+  })
+
+  it('rejects incomplete requirement-card fields from the AI instead of guessing', async () => {
+    setup(successfulResponses())
+    await expect(service!.start(agent, '原始需求', 'default', undefined, { requirementId: 'er-212158' }))
+      .rejects.toThrow(/AI 提取的需求卡字段无效.*requirement_id and iteration_id/)
+  })
+
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 
   it('fails a passed testing stage without host-recorded shell evidence', async () => {

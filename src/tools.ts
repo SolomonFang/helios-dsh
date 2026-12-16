@@ -6,6 +6,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { publicRun } from './format.js'
+import type { RequirementIdentityInput } from './identity.js'
 import { isRootAgent, sessionCwd, type HeliosService } from './runner.js'
 import { captureWorkspaceDiff } from './revision.js'
 
@@ -119,15 +120,30 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
 
   ctx.effect(() => tools.register(defineTool({
     name: 'helios_start',
-    description: 'Start a configurable multi-agent software delivery workflow. Use this instead of writing code directly when the task changes the repository. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
+    description: 'Analyze the user requirement first, then create its requirement card and start the multi-agent software delivery workflow. Before calling, extract the key requirement-card fields (requirement_id, iteration_id, requirement_title, platform); use read-only requirement/PRD queries to confirm them when available and never invent unknown values. Pass those fields together with the complete original task. Omit the identity fields only when the requirement genuinely has no ids. Use this instead of writing code directly when the task changes the repository. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
     parameters: {
       task: { type: 'string', required: true, description: 'Complete user task and relevant context' },
+      requirement_id: { type: 'string', description: 'Requirement number extracted from the user requirement, e.g. er-212158. Supply together with iteration_id and requirement_title.' },
+      iteration_id: { type: 'string', description: 'Six-digit iteration number extracted from the user requirement, e.g. 270115. Supply together with requirement_id and requirement_title.' },
+      requirement_title: { type: 'string', description: 'Requirement title analyzed from the user requirement, without inventing or paraphrasing the business meaning.' },
+      platform: { type: 'string', description: 'Platform or end named by the requirement, e.g. APP, 中控 后端, H5.' },
       workflow: { type: 'string', description: 'Workflow id; defaults to default' },
       mode: { type: 'string', enum: ['fast', 'standard', 'strict'], description: 'For the default workflow. Fast skips design and review by default. Standard follows the current configuration. Strict defaults to all five stages with approval after design, review and testing. Explicit stage settings take precedence in every mode.' },
     },
     output: objectOutput,
     async execute(args, exec) {
-      return publicRun(await service.start(requireAgent(exec), args.task, args.workflow, args.mode))
+      const identity: RequirementIdentityInput | undefined = args.requirement_id || args.iteration_id || args.requirement_title || args.platform
+        ? {
+            ...(args.requirement_id ? { requirementId: args.requirement_id } : {}),
+            ...(args.iteration_id ? { iterationId: args.iteration_id } : {}),
+            ...(args.requirement_title ? { title: args.requirement_title } : {}),
+            ...(args.platform ? { platform: args.platform } : {}),
+          }
+        : undefined
+      const started = identity
+        ? await service.start(requireAgent(exec), args.task, args.workflow, args.mode, identity)
+        : await service.start(requireAgent(exec), args.task, args.workflow, args.mode)
+      return publicRun(started)
     },
   })), 'helios:helios_start')
 

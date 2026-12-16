@@ -197,6 +197,30 @@ describe('RunStore run-center filters', () => {
       store.close()
     }
   })
+
+  it('derives missing identity from the stored task for older runs', async () => {
+    const path = tempDatabase()
+    const legacy = makeRun({
+      task: 'er-212158 【270115】【中控 后端】支持解析波兰电子发票xml文件-丁浩',
+    })
+    const agent = testAgent(newSession(SessionId(legacy.sessionId)))
+    const store = new RunStore(path)
+    try {
+      await store.ensureLoaded(agent)
+      store.save(agent, legacy)
+      expect(store.listAllItems({ iterationId: '270115' }).map(item => item.id)).toEqual([legacy.id])
+      expect(store.listAllItems({ requirementId: 'er-212158' })).toMatchObject([{
+        requirementId: 'er-212158', iterationId: '270115', platform: '中控 后端',
+      }])
+      expect(store.listAllItems({ iterationId: '270116' })).toEqual([])
+      expect(store.listAll({ requirementId: 'er-212158' })[0]?.identity).toMatchObject({
+        requirementId: 'er-212158', iterationId: '270115', platform: '中控 后端',
+      })
+      expect(store.getGlobal(legacy.id)?.identity).toMatchObject({ iterationId: '270115' })
+    } finally {
+      store.close()
+    }
+  })
 })
 
 describe('RunStore schema upgrades', () => {

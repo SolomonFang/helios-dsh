@@ -40,7 +40,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Human gates**: approve, reject, pause, resume, retry and cancel are human-only; the model has no such tools.
 - **Three delivery modes**: `fast`, `standard`, `strict`.
 - **Isolated delivery**: clean repositories develop in a dedicated worktree; apply or discard afterwards, and start a fresh run when the baseline advances.
-- **Requirement identity**: parses requirement/iteration/platform from the title, resolves the baseline branch and checks ancestry.
+- **Requirement identity**: before creating the requirement card, the main AI analyzes the request and extracts requirement id, iteration id, requirement title and platform; the host validates them, writes the snapshot, resolves the baseline branch and checks ancestry. Text parsing remains a compatibility fallback for direct commands and historical runs.
 - **Requirement card check**: an optional external command verifies the card against the task.
 - **Requirement package**: reads the PRD, interface document and embedded metadata; reports empty sections and contradictions.
 - **External facts**: the host runs `context.command` (an argv template printing JSON) and injects the result into every stage prompt, so a stage never has to fetch it itself.
@@ -78,7 +78,7 @@ requirements → design → [approval] → development → review → testing �
 - Assumed gaps from decision tables, interface write-back status and the final change set.
 - Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.
 - Completed isolated deliveries list local source branches so you can rebase the accepted delivery onto a chosen branch before applying; conflicts remain fixable with AI, and a content-changing rebase requires confirming its result.
-- The run center filters exactly by requirement or iteration ID and searches tasks, summaries and IDs; legacy runs without requirement identity remain visible.
+- The run center filters exactly by requirement or iteration ID and searches tasks, summaries and IDs; legacy runs without a stored identity derive it from their task text and remain visible when parsing cannot resolve one.
 
 ## Isolated delivery
 
@@ -119,6 +119,10 @@ checks:
 | `lanes` | Lane owners (end first, repository path second) |
 | `checks` | Impact-map cross-check, warn/block policy and per-end file patterns |
 | `agents` / `workflows` | Custom prompts, models and workflows |
+
+On load, the Helios plugin also registers a global system-prompt section named “中文表述校准” (Chinese writing calibration) through DSH's `ctx.systemPrompt.section`. DSH inherits global sections into the root agent and its child agents, so requirements analysis, technical design, development, review, testing and conflict repair all receive the same standard. The section is not configured in `.helios.yml`; overriding stage `instructions` in YAML does not remove it.
+
+This global guidance is a supplementary standard for general Chinese writing quality; it does not replace project conventions. Every preset still mounts `@deepseek-ai/dsh-agent-instructions`, so DSH continues to load each project's `AGENTS.md`, `CLAUDE.md`, `AGENTS.local.md` and `CLAUDE.local.md` automatically. Agents receive both the project instructions and the writing calibration, and overriding stage `instructions` does not disable project instruction loading.
 
 ### Skills
 

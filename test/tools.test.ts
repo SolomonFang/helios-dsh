@@ -144,6 +144,25 @@ describe('registered Helios tools', () => {
     expect(visible('helios_status', nested)).toBe(false)
   })
 
+  it('forwards the requirement-card fields extracted by the AI before starting the run', async () => {
+    const { currentAgent, service, execute } = toolHarness()
+    await execute('helios_start', {
+      task: '原始需求：支持解析波兰电子发票xml文件',
+      requirement_id: 'er-212158',
+      iteration_id: '270115',
+      requirement_title: '支持解析波兰电子发票xml文件-丁浩',
+      platform: '中控 后端',
+      workflow: 'default',
+      mode: 'standard',
+    })
+    expect(service.start).toHaveBeenLastCalledWith(currentAgent, '原始需求：支持解析波兰电子发票xml文件', 'default', 'standard', {
+      requirementId: 'er-212158',
+      iterationId: '270115',
+      title: '支持解析波兰电子发票xml文件-丁浩',
+      platform: '中控 后端',
+    })
+  })
+
   it('allows ordinary modes to dispatch only when auto-dispatch is enabled', () => {
     const { currentAgent, visible, sync } = toolHarness('/workspace', true)
     const ordinary = { session: { id: 'ordinary', header: { cwd: currentAgent.session.header.cwd, agentPreset: 'standard' } } } as unknown as Agent

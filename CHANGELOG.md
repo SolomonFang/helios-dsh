@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **AI-first requirement card intake**: before creating a requirement card, the calling AI now analyzes the user requirement, extracts `requirement_id`, `iteration_id`, `requirement_title` and `platform` (using read-only requirement queries when available and asking the user instead of guessing), and passes them to `helios_start`. The host validates that the id pair and title are supplied together, normalizes them, and then applies the existing requirement-card check and baseline resolution. Auto-dispatch guidance and the Helios preset persona require this analysis first. Text title parsing stays only as a compatibility fallback when a caller supplies no structured identity fields (direct `/helios run` commands and historical data).
+
 - **DSH 0.3.0-rc.2 compatibility**: the plugin now targets the 0.3.0-rc.2 package line, Cordis 4.2, Schemastery 3.20 and React 19. Plugin records are written through `@deepseek-ai/dsh-session-store`, per-Agent tool visibility uses `AgentToolRegistry` and reacts to agent creation, preset changes, working-directory changes and each model step, and the session replay tests construct Sessions from SessionData. The `engines.dsh` range now accepts `>=0.3.0-rc.2 <0.4.0`.
 
 - **Storage, target-preparation and workflow-rule boundaries**: card replay projection and deletion redaction now live in `run-projection.ts`, repository authorization and Worktree target preparation in `target-preparation.ts`, pure state/concurrency helpers in `workflow-helpers.ts`, design/review/contract gates in `stage-gates.ts`, and approval decisions plus revision freshness checks in `approval.ts`. Existing public exports, serialized command behavior and state transitions remain unchanged; per-module coverage baselines follow the new file boundaries.
@@ -19,6 +21,7 @@
 
 ### Fixed
 
+- **Requirement identity parsing and historical run-center filters**: titles with a space or hyphen before the iteration block (such as `er-212158 【270115】【中控 后端】...`), labelled prefixes (`需求单：` / `- 标题：`) and cards that place the issue number and `【iteration】【platform】标题` on separate lines now parse into requirement identity. Runs whose snapshot has no identity derive it from the stored task when listed, inspected or filtered, so entering their iteration or requirement ID in the run center finds them without rewriting historical snapshots; unresolved or ambiguous text stays unidentified.
 - **Change targets vs baseline repositories**: requirements now classifies every selected repository in `repositoryRoles` (`change`, `baseline` or `excluded`) and keeps `repositoryPaths` equal to the role=change set, with read-only baselines in `repositoryExclusions`. Host validation rejects missing or contradictory roles, target preparation fans out only role=change paths, and a path that appears in both fields is rejected on every stage.
 - **Decision-table ownership and design timeout**: requirements owns the decision table; design and later stages must not return a new `contract` and instead use the upstream dimension ids/values in the artifact. This prevents multi-repository designs from independently re-deriving incompatible tables. The default design timeout is raised to 7200000ms for large multi-repository tasks, and a timeout error now includes the underlying stage failure instead of hiding it.
 - **Explicit no-change requirements**: when requirements classifies every selected repository as baseline/excluded and returns no `role=change` path, the run now pauses before design instead of falling back to the primary checkout and spawning a design child. Resume with a change target or cancel.
@@ -35,6 +38,8 @@
 - **Empty diff in isolated review**: `helios_git_diff` and `reviewRange` now resolve the Session's effective working directory (the `workingDirectory` projection) instead of `session.header.cwd`, which records only the directory the subagent was created in. A stage spawned into an isolated worktree used to inspect the original workspace repository, so the tool returned an empty diff with `complete: true` while the development commit sat in the worktree.
 
 ### Added
+
+- **全局中文表述校准**：Helios 插件通过 `ctx.systemPrompt.section` 注册全局系统提示词段 `helios:chinese-writing-guidance`，要求主 Agent、阶段子 Agent 以及测试与冲突修复子 Agent 在生成技术文档、代码注释、评审发现和相互传递信息时使用自然且成分完整的中文句法，并在写入文件或发送消息前回读检查。该段落是通用表达质量的补充，不替代项目约定；各预设仍通过 `@deepseek-ai/dsh-agent-instructions` 自动读取项目里的 `AGENTS.md` 等指令文件，两者同时生效。该段落也不依赖阶段 `instructions`，项目或用户的 `.helios.yml` 覆盖阶段提示词时不会丢失。
 
 - **Rebase approved deliveries onto a selected source branch**: completed isolated deliveries now expose local source branches on the card. Choosing another branch switches the clean source checkout to it and replays the approved delivery commit there; an unchanged patch carries development, review and approval revision records to the new commit. A conflict fix that changes delivered content leaves approvals pinned and requires an explicit “Confirm rebase result” (`/helios revalidate`) before apply. `/helios branches` refreshes the selector, and `/helios rebase [branch...]` remains available from the command line. Legacy uncheckpointed rebases keep their existing behavior.
 

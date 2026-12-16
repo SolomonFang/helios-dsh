@@ -74,7 +74,8 @@ requirements → design → [人工批准] → development → review → testin
 
 ### G0 身份与需求卡
 
-- 标题解析（可配置正则，必须有 `req`/`iter` 命名分组）；缺失时按 `identity.require` 决定是否阻塞。
+- 主 AI 建卡前分析需求并提取结构化字段 `requirement_id` / `iteration_id` / `requirement_title` / `platform`，通过 `helios_start` 传入；Host 校验三者（需求号、迭代号、标题）完整且合法，拒绝半套字段并规范化。
+- 文本标题解析（可配置正则，必须有 `req`/`iter` 命名分组）只在调用方未提供结构化身份字段时作为直接命令/历史记录兜底；身份缺失时按 `identity.require` 决定是否阻塞。
 - 需求卡校验：`identity.cardCheck.command` 为 argv 模板（`{reqId}`/`{project}` 替换），输出 JSON；命令为空、失败、超时均阻塞。
 - 基线分支：候选 pattern 替换 `{iter}`/`{reqId}` 后在真实仓库查找，唯一命中才采用；命中 0 个或多个按 `baseline` 处理。
 - 祖先校验：HEAD 不是基线分支后代时告警或阻塞。
@@ -158,6 +159,8 @@ workflows:{ <id>: { entry, stages } }
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
 - Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认模式、隔离策略、并发数。
+- 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`）。该段规定中文技术写作要求，由 DSH 的全局系统提示层自动传给主 Agent、阶段子 Agent 与冲突修复子 Agent；它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
+- 这段全局要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`；项目指令与全局要求同时生效。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
 
 ## 8. 隔离与交付
 

@@ -979,6 +979,77 @@ describe('checkpointed delivery', () => {
     expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
   })
 
+  it('rebases a delivery with several checkpoint commits stacked on the baseline', async () => {
+    const target = await ready(repo)
+    try {
+      const first = target.deliveryHead!
+      writeFileSync(join(target.path, 'refined.txt'), 'refined\n')
+      const second = await checkpointDelivery(target, 'refine')
+      expect(git(target.path, ['rev-parse', `${second}^`]).trim()).toBe(first)
+      const run = reviewed([target])
+
+      // Retrying on the unchanged baseline is a no-op for Git, not a failure.
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('succeeded')
+      let updated = run.repositoryTargets[0]!
+      expect(updated.deliveryHead).toBe(second)
+      expect(updated.deliveryBase).toBe(target.baseHead)
+
+      writeFileSync(join(repo, 'upstream.txt'), 'upstream\n')
+      commitRepo(repo, 'advance source')
+      const sourceHead = git(repo, ['rev-parse', 'HEAD']).trim()
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('succeeded')
+      updated = run.repositoryTargets[0]!
+      expect(updated.deliveryBase).toBe(sourceHead)
+      expect(updated.deliveryHead).not.toBe(second)
+      expect(git(target.path, ['rev-list', '--count', `${sourceHead}..${updated.deliveryHead}`]).trim()).toBe('2')
+      expect(updated.deliveryRebase).toMatchObject({ contentChanged: false, fromHead: second, toHead: updated.deliveryHead })
+
+      await mergeRun(run, deps())
+      expect(run.deliveryState).toBe('applied')
+      expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(updated.deliveryHead)
+      expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('delivered\n')
+      expect(readFileSync(join(repo, 'refined.txt'), 'utf8')).toBe('refined\n')
+      expect(readFileSync(join(repo, 'upstream.txt'), 'utf8')).toBe('upstream\n')
+      expectPersistable(run)
+    } finally {
+      if (existsSync(target.path)) await removeRepositoryTargets([target])
+    }
+  })
+
+  it('continues a conflict fix when the delivery has stacked checkpoint commits', async () => {
+    const target = await createRepositoryTarget(repo, 'run-stacked-conflict', 0, true)
+    try {
+      writeFileSync(join(target.path, 'stack-first.txt'), 'first\n')
+      const first = await checkpointDelivery(target, 'first round')
+      writeFileSync(join(target.path, 'app.txt'), 'delivered\n')
+      const second = await checkpointDelivery(target, 'second round')
+      expect(git(target.path, ['rev-parse', `${second}^`]).trim()).toBe(first)
+      writeFileSync(join(repo, 'app.txt'), 'source\n')
+      commitRepo(repo, 'source edit')
+      const sourceHead = git(repo, ['rev-parse', 'HEAD']).trim()
+      const run = reviewed([target])
+
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('conflict')
+      await startConflictFix(run, deps())
+      writeFileSync(join(target.path, 'app.txt'), 'resolved\n')
+      await completeConflictFix(run, deps(), { status: 'succeeded' })
+
+      expect(run.integration?.status).toBe('succeeded')
+      const updated = run.repositoryTargets[0]!
+      expect(updated.deliveryBase).toBe(sourceHead)
+      expect(git(target.path, ['rev-list', '--count', `${sourceHead}..${updated.deliveryHead}`]).trim()).toBe('2')
+      expect(updated.deliveryRebase).toMatchObject({ contentChanged: true, fromHead: second, toHead: updated.deliveryHead })
+      expect(readFileSync(join(target.path, 'stack-first.txt'), 'utf8')).toBe('first\n')
+      expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('resolved\n')
+      expectPersistable(run)
+    } finally {
+      await removeRepositoryTargets([target])
+    }
+  })
+
   it('applies a delivery whose source repository is on a detached HEAD', async () => {
     git(repo, ['checkout', '--detach'])
     const target = await ready(repo)

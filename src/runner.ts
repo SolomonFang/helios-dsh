@@ -18,7 +18,7 @@ import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from '.
 import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type WorkflowDefinition, type WorkflowStage } from './domain.js'
 import type { RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
-import { expandBranchCandidates, findIssueNumber, parseRequirementIdentity } from './identity.js'
+import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from './identity.js'
 import { isAncestor, resolveBaselineBranch } from './identity-git.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
@@ -171,7 +171,7 @@ export class HeliosService extends TypertRemoteService {
     return resolved
   }
 
-  async start(agent: Agent, task: string, workflowId = 'default', mode?: DeliveryMode): Promise<RunSnapshot> {
+  async start(agent: Agent, task: string, workflowId = 'default', mode?: DeliveryMode, intake?: RequirementIdentityInput): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot start another Helios workflow.')
       if (!task.trim()) throw new Error('Task must not be empty.')
@@ -189,7 +189,17 @@ export class HeliosService extends TypertRemoteService {
       }
       const workspace = sessionCwd(this.ctx, agent)
       const config = this.config(agent, workspace)
-      const resolvedIdentity = await this.resolveIdentity(workspace, task.trim(), config.identity)
+      let suppliedIdentity: ParsedIdentity | undefined
+      try {
+        suppliedIdentity = parseIdentityInput(intake)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new Error(pick(this.language(),
+          `AI 提取的需求卡字段无效：${message}。请同时提供 requirement_id、iteration_id 与 requirement_title，或全部省略。`,
+          `Invalid requirement-card fields from the analyzing agent: ${message}. Supply requirement_id, iteration_id and requirement_title together, or omit all of them.`,
+        ))
+      }
+      const resolvedIdentity = await this.resolveIdentity(workspace, task.trim(), config.identity, suppliedIdentity)
       const identity = resolvedIdentity.identity
       const specIntake = config.spec.enabled
         ? await collectSpec({
@@ -282,10 +292,10 @@ export class HeliosService extends TypertRemoteService {
    * block. Git failures never block, because an unavailable repository is an
    * infrastructure problem, not a wrong requirement.
    */
-  private async resolveIdentity(workspace: string, task: string, settings: IdentityConfig): Promise<{ identity?: RunIdentity; cardText?: string }> {
+  private async resolveIdentity(workspace: string, task: string, settings: IdentityConfig, supplied?: ParsedIdentity): Promise<{ identity?: RunIdentity; cardText?: string }> {
     const language = this.language()
     let cardText: string | undefined
-    const parsed = parseRequirementIdentity(task, settings.titlePattern)
+    const parsed = supplied ?? parseRequirementIdentity(task, settings.titlePattern)
     if (!parsed) {
       if (settings.require) {
         throw new Error(pick(language,

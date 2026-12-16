@@ -24,6 +24,7 @@ import {
   captureUnmergedFiles,
   conflictLimitError,
   continueRepositoryRebase,
+  isRebasedDeliveryHead,
   mergeInProgress,
   parentCommit,
   prepareRepositoryApply,
@@ -383,8 +384,8 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
             return
           }
           const head = result.deliveryHead ?? await captureGitHead(target.path)
-          const parent = head ? await parentCommit(target.path, head) : undefined
-          if (!head || (head !== sourceHead && parent !== sourceHead)) {
+          if (!head || !(await isRebasedDeliveryHead(target.path, sourceHead, head, target.deliveryBase ?? target.baseHead))) {
+            const parent = head ? await parentCommit(target.path, head) : undefined
             state.status = 'failed'
             state.stage = 'rebase'
             setMessage(state, `The rebased worktree HEAD is neither the rebase target ${sourceHead.slice(0, 12)} nor a delivery commit on top of it (HEAD ${head ? head.slice(0, 12) : 'unknown'}, parent ${parent ? parent.slice(0, 12) : 'unknown'}); the new baseline was not recorded: ${target.path}. Cancel the edit and retry the rebase.`)
@@ -428,18 +429,18 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
           deps.persist()
           return
         }
-        // Only accept the two layouts a successful rebase can produce: an empty
-        // delivery that simply fast-forwarded onto the rebase target, or a
-        // delivery commit sitting directly on it. Anything else means the
+        // Only accept layouts a successful rebase can produce: an empty
+        // delivery that simply fast-forwarded onto the rebase target, or the
+        // delivery checkpoint chain sitting on it. Anything else means the
         // worktree HEAD does not describe the delivery, and anchoring the patch
         // there would merge the wrong changes (or revert the source commits).
         const head = result.deliveryHead ?? await captureGitHead(target.path)
-        const parent = head ? await parentCommit(target.path, head) : undefined
-        const deliveryCommit = head !== undefined && parent === sourceHead
+        const landed = await isRebasedDeliveryHead(target.path, sourceHead, head, target.deliveryBase ?? target.baseHead)
         // An empty delivery that Git did not fast-forward (older versions keep
         // HEAD "up to date" on the old baseline) still has nothing to replay.
         const unchangedBaseline = !result.committed && head !== undefined && head === target.baseHead
-        if (!head || (head !== sourceHead && !deliveryCommit && !unchangedBaseline)) {
+        if (!head || (!landed && !unchangedBaseline)) {
+          const parent = head ? await parentCommit(target.path, head) : undefined
           state.status = 'failed'
           state.stage = 'rebase'
           // No usable patch baseline exists in this layout; drop it so a merge is
@@ -452,10 +453,10 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
           return
         }
         target.deliveryHead = head
-        // `git diff <base>` must be the delivery patch: a delivery commit sits on
-        // the rebase target, while an empty delivery has HEAD equal to its own
+        // `git diff <base>` must be the delivery patch: the checkpoint chain sits
+        // on the rebase target, while an empty delivery has HEAD equal to its own
         // baseline, so the patch is empty in both cases.
-        target.deliveryBase = deliveryCommit ? sourceHead : head
+        target.deliveryBase = landed ? sourceHead : head
         if (revisionAfter) target.deliveryBaseRevision = revisionAfter
         continue
       }
