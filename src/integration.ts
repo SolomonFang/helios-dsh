@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { agentStopDetail, errorMessage } from './agent-failure.js'
 import type { AgentDefinition, ChangeList, IntegrationAction, IntegrationResumePoint, IntegrationState, RepositoryTarget, RunSnapshot } from './domain.js'
 import { collectRunChanges } from './changes.js'
+import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import {
   abortAvailability,
@@ -822,10 +823,7 @@ export async function refreshChanges(run: RunSnapshot, deps: IntegrationDependen
   }
 }
 
-const FIX_INSTRUCTIONS = `你是 Helios 工作流的冲突修复 Agent。
-只解决当前工作目录（隔离 Worktree）中的 Git 冲突，不要修改原始仓库，也不要执行 git rebase --continue、git rebase --abort、git commit、git push、git reset 等改变历史或状态的命令。
-直接编辑冲突文件，保留双方语义上正确的代码，删除冲突标记（<<<<<<<、=======、>>>>>>>）。
-完成后用简短文字说明你如何解决每个文件；不要运行整个项目的测试或安装依赖。`
+const FIX_INSTRUCTIONS = DEFAULT_AGENT_INSTRUCTIONS.zh.conflictFix
 
 export function buildConflictFixPrompt(run: RunSnapshot, target: RepositoryTarget, state: IntegrationState): string {
   const conflicts = state.conflicts.map(item => `- ${item.path}`).join('\n') || '- (git 未报告具体冲突路径)'

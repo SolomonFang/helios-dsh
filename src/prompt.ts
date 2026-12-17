@@ -170,5 +170,21 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
   }
   if (run.feedback) sections.push(L(`需要处理的反馈：\n${clipText(run.feedback)}`, `Feedback to address:\n${clipText(run.feedback)}`))
   sections.push(L('完成当前阶段后，按系统提供的结构化输出要求返回。artifact 必须是完整、可交给下一阶段的 Markdown 产物，不要只写摘要。', 'When the stage is complete, return the structured output requested by the system. artifact must be a complete Markdown artifact that can be handed to the next stage; do not only write a summary.'))
+  sections.push(L(
+    [
+      '交付前自检：',
+      '- 若上面有“需要处理的反馈”，artifact 必须逐条说明处理结果，不能忽略或沿用被否决的方案。',
+      '- 若上方阶段说明给出了产物结构，artifact 必须覆盖其中全部章节；正文必须与结构化字段一致，不省略关键依据，也不要只写摘要让下游猜细节。',
+      '- 结构化字段只使用当前阶段允许的枚举，验收标准 ID 与文本必须与需求基线逐字一致；没有实际读取、编辑或执行的证据不得编造。',
+      '- 只有信息足够时才选择完成类结论；存在关键歧义、缺失信息或无法确认的行为时，按当前阶段允许的方式明确返回澄清或如实报告未完成，并列出具体问题。',
+    ].join('\n'),
+    [
+      'Pre-submission checklist:',
+      '- If feedback appears above, the artifact must explain how every point was addressed; never ignore it or repeat a rejected approach.',
+      '- If the stage instructions above define an artifact outline, cover every section in it. Keep prose and structured fields consistent, include the supporting evidence, and never submit only a summary.',
+      '- Use only outcomes allowed by the current stage, preserve acceptance criterion IDs and texts verbatim, and never fabricate evidence that was not actually read, edited or executed.',
+      '- Choose a completion outcome only when the information is sufficient. When material ambiguity, missing information or unverified behavior remains, use the clarification or non-completion outcome allowed by this stage and list the concrete questions.',
+    ].join('\n'),
+  ))
   return sections.filter(Boolean).join('\n\n---\n\n')
 }

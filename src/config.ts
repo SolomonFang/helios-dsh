@@ -21,67 +21,68 @@ import {
   type WorkflowDefinition,
   type WorkflowStage,
 } from './domain.js'
+import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
 
 const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
     description: '需求分析：范围、约束、验收标准、风险和待确认问题',
     preset: 'helios-requirements',
-    instructions: '只分析，不修改文件。根据任务自行判断候选仓库的相关性并阅读必要代码，不要要求用户逐项指定仓库。需求清晰时给出可执行的需求规格；只把后续需要产生代码改动的仓库写入 repositoryPaths，并在 artifact 的“改动仓库”章节列出相同的绝对路径和选择依据。只是只读基线、对端对照或本次明确不改的仓库，写入 artifact 的“基线/排除仓库”章节，并在 repositoryExclusions 中返回相同路径和可核验理由，绝不能放进 repositoryPaths。为每个选中的仓库返回 repositoryRoles（path 与 role=change/baseline/excluded）；repositoryPaths 必须恰好等于 role=change 的路径，repositoryExclusions 必须覆盖 role=baseline/excluded 的路径。跨端任务还必须返回 repositoryComparisons（path、reference、detail）：path 写对端仓库，reference 写实际读取的文件/接口/符号，detail 写差异或结论；reference 必须包含任务给出的可用锚点之一。无法确定改动仓库或存在其他关键歧义时返回 needs_clarification。用 AC-001 等稳定 ID 输出至少一条验收标准 acceptanceCriteria，初始 status=pending；后续阶段必须原样沿用这些 ID 和文本。当需求属于规则/展示型（存在配置组合、入口归属、状态流转）时，必须在 contract 中给出 dimensions（每个维度的取值）与 rows（每一种完整取值组合的结果），无法确定的组合不要编造，返回 needs_clarification。dimensions[].id 必须是英文小写 slug（仅 a-z、0-9 和连字符，字母开头，最多 32 字符，如 order-status），中文名称写在同一个维度的 name 字段；rows[].when 以维度 id 为键。'
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.requirements,
   }),
   design: agentDefinitionSchema.parse({
     description: '技术设计：基于仓库现状给出实现方案、影响范围和验证策略',
     preset: 'helios-design',
     timeoutMs: 7200000,
-    instructions: '只做只读探索和设计，不修改文件。优先复用现有结构，明确改动文件、接口、数据流、兼容性和测试方案。原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式；当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。上游 contract 由 requirements 定义并只读：不要重新返回 contract；逐格实现位置与验证方式写进 artifact（或 coverage 依据）；未定义的组合必须先澄清，不得自行假设。必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。需求链接了接口文档时，还必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档。',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.design,
   }),
   development: agentDefinitionSchema.parse({
     description: '代码开发：实现设计并补充必要测试',
     preset: 'helios-development',
-    instructions: '实现已批准的设计，遵循项目现有约定并补充测试。不要提交、推送、rebase 或切换分支。完成后概述改动和已执行的检查。原样沿用全部验收标准 ID 和文本，逐条更新 status，并添加 kind=code 的证据，reference 使用实际文件路径或接口；当前仓库不适用的标准标记 not_applicable。',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.development,
   }),
   review: agentDefinitionSchema.parse({
     description: '代码评审：检查当前改动的正确性、回归风险和测试覆盖',
     preset: 'helios-review',
-    instructions: '只读评审，不修改文件。检查实际 diff 与需求设计的一致性。helios_git_diff 返回 complete=false 时必须明确未覆盖范围，不得把不完整差异描述为完整评审。无阻塞问题时 approved；需要修改时 changes_requested。findings 必须提供 severity、message，并尽量提供 file 和 line；approved 不得包含 critical 或 high 级别发现。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；approved 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=review 的证据。只读评审确实无法执行、必须由人工在真实环境验证的标准（浏览器、真机、外部账号、后端数据），使用 status=deferred 并在 evidence 中写清人工验收步骤；带 deferred 的 approved 会让宿主暂停等待人工确认，不得用它替代本可完成的验证，也不得谎报 met。',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.review,
   }),
   testing: agentDefinitionSchema.parse({
     description: '测试验证：识别并执行项目相关检查，报告真实结果',
     preset: 'helios-testing',
-    instructions: '识别项目标准测试命令并执行相关检查。不要修改产品代码或测试来掩盖失败。checks 必须逐项记录真实检查的 name、status、实际 command 和关键 output；passed 检查的 command 必须与本次会话中成功的 Shell 工具调用完全一致，宿主会核验调用记录，不能只填写结果文本。全部通过返回 passed，否则返回 failed。passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。原样沿用全部验收标准 ID 和文本；当前仓库不适用的标准标记 not_applicable；passed 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。本会话无法执行、必须由人工在真实环境验收的标准使用 status=deferred，并在 evidence 中写清人工验收步骤；带 deferred 的 passed 会让宿主暂停等待人工确认。',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.testing,
   }),
   // Conflict fix is not a workflow stage: it is spawned on demand inside an
   // isolated worktree and defaults to the development preset.
   'conflict-fix': agentDefinitionSchema.parse({
     description: '冲突修复：在隔离 Worktree 内解决变基冲突',
     preset: 'helios-development',
-    instructions: '只解决当前隔离 Worktree 中的 Git 冲突，不修改原始仓库，也不执行改变历史或状态的 git 命令。直接编辑冲突文件并删除冲突标记，完成后说明每个文件的解决方式。',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.conflictFix,
   }),
 }
 
 const englishAgents: Record<string, { description: string; instructions: string }> = {
   requirements: {
     description: 'Requirements analysis: scope, constraints, acceptance criteria, risks and open questions',
-    instructions: 'Analyze only; do not modify files. Infer the relevant candidate repositories from the task and read the necessary code instead of asking the user to list them. When the requirement is clear, produce an executable specification; put only the repositories that later stages must change into repositoryPaths, and list the same absolute paths and selection rationale in the "Change repositories" section of the artifact. Repositories that are read-only baselines, counterparts for comparison, or explicitly unchanged in this run belong in the "Baseline/excluded repositories" section and in repositoryExclusions with the same paths and a verifiable reason; never put them in repositoryPaths. Return repositoryRoles (path plus role=change/baseline/excluded) for every selected repository; repositoryPaths must equal exactly the role=change paths, and repositoryExclusions must cover every role=baseline/excluded path. Cross-platform requirements must also return repositoryComparisons (path, reference, detail): the counterpart repository, the concrete file/interface/symbol read, and the observed difference or conclusion; reference must include at least one of the anchors supplied by the task. Return needs_clarification when the change repositories or another material ambiguity cannot be resolved. Emit at least one acceptance criterion with a stable ID such as AC-001 and initial status=pending; later stages must preserve these IDs and texts verbatim. When the requirement is a rules/display shape (configuration combinations, entry ownership or state transitions), emit contract.dimensions and contract.rows covering every complete value combination; never invent a missing combination, return needs_clarification instead. Every contract.dimensions[].id must be a lowercase ASCII slug (a-z, 0-9 and hyphens, starting with a letter, at most 32 characters, for example order-status); the human-readable label, including Chinese text, belongs in name, and rows[].when is keyed by these ids.',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.en.requirements,
   },
   design: {
     description: 'Technical design: implementation plan, impact and verification strategy grounded in the repository',
-    instructions: 'Read-only exploration and design; do not modify files. Reuse existing structures first and specify the files, interfaces, data flow, compatibility concerns and test plan. Preserve every acceptance criterion ID and text verbatim, and explain the implementation location and verification for each criterion; mark criteria that do not apply to this repository as not_applicable, never pending. An upstream contract is owned by requirements and is read-only: do not return a new contract; describe per-cell implementation and verification in the artifact (or coverage rationale), and clarify undefined combinations instead of assuming them. Return coverage.cells declaring change / no-change / not-applicable for entry, frontend, BFF, service, configuration, DDL, message, permission, i18n, feature flag, telemetry and external contract, each with its rationale. cells[].end must be one of entry, frontend, bff, service, config, ddl, message, permission, i18n, gray, telemetry, openapi; never use a translated label.',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.en.design,
   },
   development: {
     description: 'Development: implement the design and add the necessary tests',
-    instructions: 'Implement the approved design, follow the project conventions and add tests. Do not commit, push, rebase or switch branches. Summarize the changes and executed checks. Preserve every acceptance criterion ID and text verbatim, update each status, and add kind=code evidence whose reference is the actual file path or interface; mark criteria that do not apply to this repository as not_applicable.',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.en.development,
   },
   review: {
     description: 'Code review: correctness, regression risk and test coverage of the current changes',
-    instructions: 'Read-only review; do not modify files. Check the actual diff against the requirements and design. When helios_git_diff returns complete=false, disclose the uncovered scope; never describe an incomplete diff as a complete review. Return approved when there are no blocking issues, otherwise changes_requested. Findings must include severity and message and should include file and line; approved must not contain critical or high findings. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable; when approved, every applicable criterion must be met with both code and review evidence. A check this read-only review cannot run and a human must verify in the real environment (browser, device, external account, backend data) uses status=deferred with the human verification steps in evidence; an approved carrying deferred pauses for human confirmation, so never use it for verification you can complete and never claim met dishonestly.',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.en.review,
   },
   testing: {
     description: 'Testing: identify and run the relevant project checks and report real results',
-    instructions: 'Identify the project standard test commands and run the relevant checks. Do not modify product code or tests to hide failures. Record the real name, status, command and key output of every check in checks. For every passed check, command must exactly match a successful Shell tool call in this session; the host verifies that call record, so result text alone is insufficient. Return passed only when all checks pass, otherwise failed. passed requires at least one passed check, no failed check, and every applicable acceptance criterion met with both code and test evidence whose reference is the real command or test file. Preserve every acceptance criterion ID and text verbatim; mark criteria that do not apply to this repository as not_applicable. A check this session cannot run and a human must verify in the real environment uses status=deferred with the human verification steps in evidence; a passed carrying deferred pauses for human confirmation.',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.en.testing,
   },
   'conflict-fix': {
     description: 'Conflict repair: resolve rebase conflicts inside the isolated worktree',
-    instructions: 'Resolve only the Git conflicts in the current isolated worktree. Do not modify the original repository and do not run Git commands that change history or state. Edit the conflicted files directly, remove the conflict markers, and explain how each file was resolved.',
+    instructions: DEFAULT_AGENT_INSTRUCTIONS.en.conflictFix,
   },
 }
 
