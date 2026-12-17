@@ -84,7 +84,7 @@ export interface SessionDeliveryModeState {
   defaultMode: 'fast' | 'standard' | 'strict'
 }
 
-/** Session-scoped delivery mode selector used in the New Session row and composer toolbar. */
+/** Session-scoped delivery mode selector shown on the New Session row. */
 export declare function HeliosSessionMode(props: {
   sessionId: string
   useSessions: unknown
@@ -93,6 +93,5 @@ export declare function HeliosSessionMode(props: {
   save: (sessionId: string, mode: 'fast' | 'standard' | 'strict' | null) => Promise<SessionDeliveryModeState>
   subscribeDefaultMode: (listener: () => void) => () => void
   readDefaultMode: () => 'fast' | 'standard' | 'strict' | undefined
-  surface: 'hero' | 'composer'
   t: Translate
 }): ReactElement | null

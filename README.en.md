@@ -30,7 +30,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 ## Quick start
 
 1. Open **Settings → Helios delivery chain → Quick start** and review quality gates, repository discovery, external integrations and isolation. Standard mode now includes testing and final human acceptance by default; explicit testing bypasses still take precedence.
-2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings). A delivery mode selector then appears on the right: choose fast, standard or strict for the current session, or keep following the global default. The global setting is only the fallback.
+2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings). A delivery mode selector then appears on the right of the New Session row: choose fast, standard or strict for the current session, or keep following the global default. The selector is no longer shown once the session has started. The global setting is only the fallback.
 3. Before entering the delivery chain, confirm two required inputs: the current user role (`frontend`, `backend` or `fullstack`) and the local branch this run should be based on. The main AI asks when either is missing and never assumes a role or defaults to the checked-out branch. It then analyzes the request and extracts the requirement id, iteration id, title and platform when available before calling `helios_start`. Direct command: `/helios run --role frontend --branch release/260100 <task>`, optionally including a requirement title such as `er-1002【260100】【APP】…`.
 4. Use the card to inspect artifacts, approve the design, resolve failures and apply the result; review acceptance gaps in the run result summary.
 
@@ -61,7 +61,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 
 Modes only adjust the built-in `default` workflow; custom workflows keep their YAML transitions.
 
-Use the selector at the right of the New Session row, or in the composer toolbar of a started session, to choose "follow default", "fast", "standard" or "strict" for that session. The choice is stored per session and applies to later runs started there while the Helios delivery-chain mode is selected; runs already started keep the mode frozen at startup. Outside Helios mode the stored choice is ignored by ordinary auto-dispatch. The "Global default delivery mode" applies only while the session has no explicit choice. When calling `helios_start`, the main agent leaves the mode unset unless the user explicitly requests another mode in the current message, so the Host applies the session selection or global default.
+Use the selector at the right of the New Session row to choose "follow default", "fast", "standard" or "strict" for that session; it is no longer shown once the session has started, and the choice made before the first message keeps applying to later runs started there while the Helios delivery-chain mode is selected; runs already started keep the mode frozen at startup. Outside Helios mode the stored choice is ignored by ordinary auto-dispatch. The "Global default delivery mode" applies only while the session has no explicit choice. When calling `helios_start`, the main agent leaves the mode unset unless the user explicitly requests another mode in the current message, so the Host applies the session selection or global default.
 
 ## Default flow
 

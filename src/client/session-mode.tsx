@@ -10,15 +10,11 @@ export interface SessionDeliveryModeState {
   defaultMode: DeliveryMode
 }
 
-/** Which Host field the control occupies. */
-export type SessionModeSurface = 'hero' | 'composer'
-
 export interface HeliosSessionModeInjected {
   load: (sessionId: string) => Promise<SessionDeliveryModeState>
   save: (sessionId: string, mode: DeliveryMode | null) => Promise<SessionDeliveryModeState>
   subscribeDefaultMode: (listener: () => void) => () => void
   readDefaultMode: () => DeliveryMode | undefined
-  surface: SessionModeSurface
 }
 
 interface SessionListSnapshotView {
@@ -53,19 +49,18 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * Per-session delivery mode selector. It only appears while the session uses
- * the Helios development-chain preset: on the right of the New Session row
- * before the first turn, and in the composer toolbar of a started session.
+ * Per-session delivery mode selector. It only appears on the New Session row
+ * before the first turn while the blank session uses the Helios
+ * development-chain preset; started sessions keep using their stored choice.
  */
 export function HeliosSessionMode({
-  sessionId, useSessions, useSessionRetainInfo, load, save, subscribeDefaultMode, readDefaultMode, surface, t,
+  sessionId, useSessions, useSessionRetainInfo, load, save, subscribeDefaultMode, readDefaultMode, t,
 }: HeliosSessionModeProps) {
   const preset = useSessions(sessions => sessions.byId[sessionId]?.projectionValues?.agentPreset)
-  const inSurface = useSessions(sessions => surface === 'hero'
-    || sessions.byId[sessionId]?.projectionValues?.sessionListMetadata?.blank === false)
+  const blank = useSessions(sessions => sessions.byId[sessionId]?.projectionValues?.sessionListMetadata?.blank === true)
   const main = useSessionRetainInfo(info => (info?.retainedBy?.mainView ?? 0) > 0)
   const configuredDefaultMode = useSyncExternalStore(subscribeDefaultMode, readDefaultMode, readDefaultMode)
-  const visible = main && preset === 'helios' && inSurface
+  const visible = main && preset === 'helios' && blank
   const [snapshot, setSnapshot] = useState<ModeSnapshot>({ status: 'loading' })
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -135,17 +130,22 @@ export function HeliosSessionMode({
     >
       <label className="helios-session-mode-field">
         <span className="helios-session-mode-label">{t('sessionMode.label')}</span>
-        <select
-          className="helios-session-mode-select"
-          aria-label={t('sessionMode.aria')}
-          aria-busy={saving}
-          value={snapshot.selected ?? ''}
-          disabled={saving}
-          onChange={change}
-        >
-          <option value="">{t('sessionMode.followDefault', { mode: modeLabel(t, defaultMode) })}</option>
-          {deliveryModes.map(id => <option key={id} value={id}>{modeLabel(t, id)}</option>)}
-        </select>
+        <span className="helios-session-mode-control">
+          <select
+            className="helios-session-mode-select"
+            aria-label={t('sessionMode.aria')}
+            aria-busy={saving}
+            value={snapshot.selected ?? ''}
+            disabled={saving}
+            onChange={change}
+          >
+            <option value="">{t('sessionMode.followDefault', { mode: modeLabel(t, defaultMode) })}</option>
+            {deliveryModes.map(id => <option key={id} value={id}>{modeLabel(t, id)}</option>)}
+          </select>
+          <svg className="helios-session-mode-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+            <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
       </label>
       {saveError ? <span className="helios-session-mode-error" role="alert">{t('sessionMode.saveFailed')}</span> : null}
     </span>

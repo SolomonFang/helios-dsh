@@ -132,8 +132,8 @@ describe('client entry', () => {
       expect.objectContaining({ name: 'conversation.view', id: 'helios-runs', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.session.header.utilities', id: 'helios-run-center', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.hero.options', id: 'helios-delivery-mode', locale: 'helios' }),
-      expect.objectContaining({ name: 'conversation.input.right', id: 'helios-delivery-mode', locale: 'helios' }),
       expect.objectContaining({ name: 'settings.section', id: 'helios', locale: 'helios' }),
     ]))
+    expect(slots.some(slot => slot.name === 'conversation.input.right' && slot.id === 'helios-delivery-mode')).toBe(false)
   })
 })

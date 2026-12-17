@@ -23,7 +23,7 @@ import { RunCenterHeader, RunCenterStore, RunCenterView, type CenterItem, type R
 export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
 export { HeliosSettings } from './settings.js'
-export { HeliosSessionMode, type SessionDeliveryModeState, type SessionModeSurface } from './session-mode.js'
+export { HeliosSessionMode, type SessionDeliveryModeState } from './session-mode.js'
 
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
@@ -98,20 +98,6 @@ export function apply(ctx: Context): void {
       save: saveSessionMode,
       subscribeDefaultMode,
       readDefaultMode,
-      surface: 'hero',
-    })))
-    scope.slots.inject('conversation.input.right', () => scope.slots.register({
-      name: 'conversation.input.right',
-      id: 'helios-delivery-mode',
-      order: 10,
-      locale: HELIOS_LOCALE,
-    }, props => createElement(HeliosSessionMode, {
-      ...props,
-      load: loadSessionMode,
-      save: saveSessionMode,
-      subscribeDefaultMode,
-      readDefaultMode,
-      surface: 'composer',
     })))
   })
   let navigation: { sessionId: string; open: (sessionId: SessionId) => void; selectView: (view: string) => void } | undefined

@@ -194,7 +194,6 @@ function sessionModeHarness(options: {
   sessionId?: string
   preset?: string | null
   blank?: boolean
-  surface?: 'hero' | 'composer'
   main?: number
   selected?: 'fast' | 'standard' | 'strict' | null
   defaultMode?: 'fast' | 'standard' | 'strict'
@@ -210,7 +209,7 @@ function sessionModeHarness(options: {
       [sessionId]: {
         projectionValues: {
           agentPreset: options.preset === undefined ? 'helios' : options.preset,
-          sessionListMetadata: { blank: options.blank ?? false },
+          sessionListMetadata: { blank: options.blank ?? true },
         },
       },
     },
@@ -231,7 +230,6 @@ function sessionModeHarness(options: {
     save,
     subscribeDefaultMode: () => () => {},
     readDefaultMode: () => options.liveDefault,
-    surface: options.surface ?? 'hero',
     t,
   }
   return { props, load, save, state }
@@ -245,30 +243,27 @@ async function settleSessionMode(): Promise<void> {
 }
 
 describe('session delivery mode control', () => {
-  it('renders only in a main-view Helios session and on the surface that owns the current phase', async () => {
+  it('renders only on the blank New Session row of a main-view Helios session', async () => {
     const standard = sessionModeHarness({ preset: 'standard' })
     await render(createElement(HeliosSessionMode, standard.props))
     await settleSessionMode()
     expect(container.querySelector('select')).toBeNull()
     expect(standard.load).not.toHaveBeenCalled()
 
-    const hero = sessionModeHarness({ blank: true, surface: 'hero', defaultMode: 'standard', liveDefault: 'strict' })
+    const hero = sessionModeHarness({ defaultMode: 'standard', liveDefault: 'strict' })
     await render(createElement(HeliosSessionMode, hero.props))
     await settleSessionMode()
     const heroSelect = container.querySelector('select')
     expect(heroSelect).not.toBeNull()
     expect(heroSelect?.options[0]?.textContent).toBe(t('sessionMode.followDefault', { mode: t('mode.strict') }))
     expect(container.querySelector('.helios-session-mode')?.getAttribute('title')).toContain('global default')
+    expect(container.querySelector('.helios-session-mode-chevron')).not.toBeNull()
 
-    const hiddenComposer = sessionModeHarness({ blank: true, surface: 'composer' })
-    await render(createElement(HeliosSessionMode, hiddenComposer.props))
+    const started = sessionModeHarness({ blank: false })
+    await render(createElement(HeliosSessionMode, started.props))
     await settleSessionMode()
     expect(container.querySelector('select')).toBeNull()
-
-    const composer = sessionModeHarness({ blank: false, surface: 'composer' })
-    await render(createElement(HeliosSessionMode, composer.props))
-    await settleSessionMode()
-    expect(container.querySelector('select')).not.toBeNull()
+    expect(started.load).not.toHaveBeenCalled()
 
     const sidebar = sessionModeHarness({ main: 0 })
     await render(createElement(HeliosSessionMode, sidebar.props))
