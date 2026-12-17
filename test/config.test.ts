@@ -50,7 +50,10 @@ describe('loadResolvedConfig', () => {
     expect(config.agents.requirements?.instructions).toBe('project')
     expect(config.agents.requirements?.preset).toBe('helios-requirements')
     expect(config.agents.requirements?.backend).toBe('spawn')
-    expect(config.agents.requirements?.timeoutMs).toBe(600000)
+    expect(config.agents.requirements?.timeoutMs).toBe(7200000)
+    for (const id of ['requirements', 'design', 'development', 'review', 'testing'] as const) {
+      expect(config.agents[id]?.timeoutMs).toBe(7200000)
+    }
   })
 
   it('keeps built-in stage settings that the override does not name', () => {
@@ -101,6 +104,7 @@ describe('loadResolvedConfig', () => {
     expect(config.workflows.default?.stages.testing?.approval).toBe(true)
     expect(config.workflows.default?.stages.testing?.freshStages).toEqual(['review'])
     expect(config.agents.design?.preset).toBe('helios-design')
+    expect(config.agents.development?.timeoutMs).toBe(7200000)
     expect(config.agents.design?.timeoutMs).toBe(7200000)
     expect(config.agents.design?.instructions).toContain('优先复用项目现有模块')
     expect(config.agents.design?.instructions).toContain('不要重新返回 contract')
@@ -163,7 +167,7 @@ describe('resolveConflictFixAgent', () => {
     expect(profile).toMatchObject({
       preset: 'helios-development',
       backend: 'spawn',
-      timeoutMs: 600000,
+      timeoutMs: 7200000,
       description: '冲突修复：在隔离 Worktree 内解决变基冲突',
     })
     expect(profile?.provider).toBeUndefined()

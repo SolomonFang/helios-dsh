@@ -27,6 +27,7 @@ const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
     description: '需求分析：范围、约束、验收标准、风险和待确认问题',
     preset: 'helios-requirements',
+    timeoutMs: 7200000,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.requirements,
   }),
   design: agentDefinitionSchema.parse({
@@ -38,16 +39,19 @@ const defaultAgents: Record<string, AgentDefinition> = {
   development: agentDefinitionSchema.parse({
     description: '代码开发：实现设计并补充必要测试',
     preset: 'helios-development',
+    timeoutMs: 7200000,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.development,
   }),
   review: agentDefinitionSchema.parse({
     description: '代码评审：检查当前改动的正确性、回归风险和测试覆盖',
     preset: 'helios-review',
+    timeoutMs: 7200000,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.review,
   }),
   testing: agentDefinitionSchema.parse({
     description: '测试验证：识别并执行项目相关检查，报告真实结果',
     preset: 'helios-testing',
+    timeoutMs: 7200000,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.testing,
   }),
   // Conflict fix is not a workflow stage: it is spawned on demand inside an

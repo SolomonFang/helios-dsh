@@ -27,6 +27,8 @@
 
 ### Fixed
 
+- **阶段交接精简与阶段超时**：阶段提示词只对最近一次可执行的交接产物（例如退回开发的评审结论）注入有界节选、findings 以及失败和警告检查，其他上游产物只保留 outcome、摘要和完整产物路径；已通过或跳过的检查不再进入提示词。内置阶段 Agent 默认超时统一为 `7200000ms`（2 小时），冲突修复默认继承开发配置；已启动的运行仍使用各自冻结的快照。
+
 - **Stage-scoped structured output**: development, review and testing stages no longer receive the requirements-owned `contract` field (or design-owned `coverage`/`interfaces`) in their output tool schema, so models cannot fill an empty `contract.dimensions` and fail with `expected array to have >=1 items`. A misplaced stage-owned field is also rejected with an explicit message instead of a Zod size error.
 
 - **Requirement identity parsing and historical run-center filters**: titles with a space or hyphen before the iteration block (such as `er-212158 【270115】【中控 后端】...`), labelled prefixes (`需求单：` / `- 标题：`) and cards that place the issue number and `【iteration】【platform】标题` on separate lines now parse into requirement identity. Runs whose snapshot has no identity derive it from the stored task when listed, inspected or filtered, so entering their iteration or requirement ID in the run center finds them without rewriting historical snapshots; unresolved or ambiguous text stays unidentified.
