@@ -23,7 +23,7 @@ import { runGitResult } from './git.js'
 import { normalizeUserRole } from './roles.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
-import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isReviewStage, isTestingStage } from './stage-kind.js'
+import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
@@ -1310,6 +1310,10 @@ export class HeliosService extends TypertRemoteService {
         ...(profile.reasoningEffort ? { reasoningEffort: profile.reasoningEffort as AgentOptions['reasoningEffort'] } : {}),
         ...(profile.maxTokens ? { maxTokens: profile.maxTokens } : {}),
       }
+      const outputScope = {
+        contract: isRequirementsStage(stageId, profile.preset),
+        design: isDesignStage(stageId, profile.preset),
+      }
       activation = await this.ctx.subagents.startActivation({
         provider: profile.backend,
         parent: agent,
@@ -1321,7 +1325,7 @@ export class HeliosService extends TypertRemoteService {
         // agentPreset (capabilities.agentPreset === false).
         ...(profile.backend === 'fork' ? {} : { agentPreset: profile.preset }),
         agentOptions,
-        outputSchema: outputJsonSchema(definition.outcomes),
+        outputSchema: outputJsonSchema(definition.outcomes, outputScope),
         maxDepth: 1,
         delivery: 'caller',
         signal: entry.controller.signal,
@@ -1350,7 +1354,7 @@ export class HeliosService extends TypertRemoteService {
           `Agent stopped with ${result.stopReason}: ${agentStopDetail(result, childCapture)}${saved ? `; its text reply was saved to ${saved}` : ''}`,
         )
       }
-      const output = parseOutput(result.structured, definition.outcomes)
+      const output = parseOutput(result.structured, definition.outcomes, outputScope)
       if (isTestingStage(stageId, profile.preset) && output.outcome === 'passed') {
         bindPassedChecksToHost(output, childCapture.events())
       }

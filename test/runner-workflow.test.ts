@@ -1111,6 +1111,16 @@ workflows:
     }
     expect(promptText('development')).toContain('本次流程未启用技术设计阶段')
     expect(promptText('review')).toContain('本次流程未启用技术设计阶段')
+    const schemaFields = (stage: AgentId): string[] => {
+      const activation = activationOptions.find(options => String(options.label).startsWith(`${stage}:`))
+      return Object.keys((activation?.outputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {})
+    }
+    expect(schemaFields('requirements')).toContain('contract')
+    expect(schemaFields('requirements')).not.toContain('coverage')
+    expect(schemaFields('development')).not.toContain('contract')
+    expect(schemaFields('development')).not.toContain('coverage')
+    expect(schemaFields('review')).not.toContain('contract')
+    expect(schemaFields('review')).not.toContain('coverage')
 
     await service!.approve(agent, started.id)
     const completed = await waitFor(started.id, run => run.status === 'completed')

@@ -271,7 +271,14 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
  */
 const SLUG_HINT = 'Lowercase ASCII slug: only a-z, 0-9 and hyphens, starting with a letter, at most 32 characters (for example order-status). Put the human-readable label, including Chinese text, in name.'
 
-export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
+export interface OutputSchemaScope {
+  /** Include the decision-table contract owned by requirements. */
+  contract?: boolean
+  /** Include the coverage matrix and interface endpoints owned by design. */
+  design?: boolean
+}
+
+export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = {}): ObjectJsonSchema {
   return {
     type: 'object',
     additionalProperties: false,
@@ -360,7 +367,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
           required: ['path', 'reason'],
         },
       },
-      contract: {
+      ...(scope.contract === false ? {} : { contract: {
         type: 'object',
         description: 'Requirements owns the decision table. Later stages must not return a new contract; use the upstream dimensions and values in the artifact instead.',
         additionalProperties: false,
@@ -394,7 +401,8 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
           undefinedCells: { type: 'array', items: { type: 'string' } },
         },
         required: ['dimensions'],
-      },      coverage: {
+      } }),
+      ...(scope.design === false ? {} : { coverage: {
         type: 'object',
         additionalProperties: false,
         properties: {
@@ -413,7 +421,7 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
           },
         },
         required: ['cells'],
-      },      interfaces: {
+      }, interfaces: {
         type: 'array',
         items: {
           type: 'object',
@@ -430,7 +438,8 @@ export function outputJsonSchema(outcomes: string[]): ObjectJsonSchema {
           },
           required: ['name', 'method', 'path'],
         },
-      },      acceptanceCriteria: {
+      } }),
+      acceptanceCriteria: {
         type: 'array',
         items: {
           type: 'object',

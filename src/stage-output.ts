@@ -1,4 +1,5 @@
 import { stageOutputSchema, type StageOutput } from './domain.js'
+import type { OutputSchemaScope } from './config.js'
 
 const OUTPUT_ISSUE_LIMIT = 10
 const SLUG_ISSUE_PATTERN = /^Use lowercase letters, digits and hyphens/
@@ -55,8 +56,18 @@ export function invalidOutputMessage(issues: ReadonlyArray<RawIssue>): string {
  * Parse one stage's structured output, rejecting an outcome the stage does not
  * allow. Validation problems are reported together rather than one per attempt.
  */
-export function parseOutput(value: unknown, outcomes: string[]): StageOutput {
+export function parseOutput(value: unknown, outcomes: string[], scope: OutputSchemaScope = {}): StageOutput {
   if (!value || typeof value !== 'object') throw new Error('Agent returned no structured output.')
+  const fields = value as Record<string, unknown>
+  if (scope.contract === false && fields.contract !== undefined) {
+    throw new Error('Agent returned invalid output:\n- contract: only the requirements stage may return contract; later stages must use the upstream dimensions and values in the artifact instead.')
+  }
+  if (scope.design === false) {
+    const designFields = ['coverage', 'interfaces'].filter(field => fields[field] !== undefined)
+    if (designFields.length) {
+      throw new Error(`Agent returned invalid output:\n- ${designFields.join(', ')}: only the design stage may return coverage or interfaces.`)
+    }
+  }
   const parsed = stageOutputSchema.safeParse(value)
   if (!parsed.success) throw new Error(invalidOutputMessage(parsed.error.issues))
   if (!outcomes.includes(parsed.data.outcome)) {

@@ -61,6 +61,15 @@ describe('stage output parsing', () => {
     const findings = Array.from({ length: 12 }, () => ({ severity: 'blocker', message: 'bad' }))
     expect(failure({ ...valid(), findings })).toMatch(/…and \d+ more/)
   })
+
+  it('rejects fields owned by another stage with an explicit message', () => {
+    expect(() => parseOutput({ ...valid(), contract: { dimensions: [] } }, ['completed'], { contract: false }))
+      .toThrow(/contract: only the requirements stage may return contract/)
+    expect(() => parseOutput({ ...valid(), coverage: { cells: [] } }, ['completed'], { design: false }))
+      .toThrow(/coverage: only the design stage/)
+    expect(() => parseOutput({ ...valid(), interfaces: [] }, ['completed'], { design: false }))
+      .toThrow(/interfaces: only the design stage/)
+  })
 })
 
 describe('stage output schema hints', () => {
@@ -107,5 +116,21 @@ describe('stage output schema hints', () => {
 
   it('keeps the slug rule out of the unsupported pattern keyword', () => {
     expect(at('properties', 'contract', 'properties', 'dimensions', 'items', 'properties', 'id')).not.toHaveProperty('pattern')
+  })
+
+  it('exposes only the structured fields owned by the current stage', () => {
+    const requirements = outputJsonSchema(['completed'], { contract: true, design: false })
+    const design = outputJsonSchema(['completed'], { contract: false, design: true })
+    const later = outputJsonSchema(['completed'], { contract: false, design: false })
+    expect(Object.keys(requirements.properties ?? {})).toContain('contract')
+    expect(Object.keys(requirements.properties ?? {})).not.toContain('coverage')
+    expect(Object.keys(requirements.properties ?? {})).not.toContain('interfaces')
+    expect(Object.keys(design.properties ?? {})).toContain('coverage')
+    expect(Object.keys(design.properties ?? {})).toContain('interfaces')
+    expect(Object.keys(design.properties ?? {})).not.toContain('contract')
+    expect(Object.keys(later.properties ?? {})).not.toContain('contract')
+    expect(Object.keys(later.properties ?? {})).not.toContain('coverage')
+    expect(Object.keys(later.properties ?? {})).not.toContain('interfaces')
+    expect(() => assertSupportedJsonSchema(later)).not.toThrow()
   })
 })
