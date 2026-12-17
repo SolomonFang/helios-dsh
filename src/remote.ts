@@ -7,6 +7,11 @@ const deliveryStates = ['pending', 'applied', 'discarded'] as const
 const attentionKinds = ['approval', 'apply', 'retry', 'clarification', 'paused'] as const
 
 const agentId = () => z.string()
+const deliveryMode = () => z.enum(['fast', 'standard', 'strict'])
+const sessionDeliveryMode = () => z.object({
+  selected: deliveryMode().nullable(),
+  defaultMode: deliveryMode(),
+})
 const query = () => z.object({
   status: z.enum(runStatuses).optional(),
   workspace: z.string().optional(),
@@ -124,6 +129,44 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#AttentionCount', create: count },
+    },
+    'helios/sessionDeliveryMode': {
+      service: 'helios',
+      invocation: { kind: 'direct' },
+      scope: { context: 'agent', wire: 'agentId' },
+      parameters: [
+        {
+          name: 'agent',
+          wire: 'agentId',
+          source: 'lookup',
+          lookup: 'agent',
+          codec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+          strictCodec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+        },
+      ],
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionDeliveryMode', create: sessionDeliveryMode },
+    },
+    'helios/setSessionDeliveryMode': {
+      service: 'helios',
+      invocation: { kind: 'direct' },
+      scope: { context: 'agent', wire: 'agentId' },
+      parameters: [
+        {
+          name: 'agent',
+          wire: 'agentId',
+          source: 'lookup',
+          lookup: 'agent',
+          codec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+          strictCodec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+        },
+        {
+          name: 'mode',
+          source: 'json',
+          codec: { mode: 'strict', typeSymbol: 'helios-dsh#DeliveryMode|null', create: () => deliveryMode().nullable() },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#DeliveryMode|null', create: () => deliveryMode().nullable() },
+        },
+      ],
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionDeliveryMode', create: sessionDeliveryMode },
     },
   },
 }, z)

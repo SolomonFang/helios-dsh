@@ -24,7 +24,11 @@ const config = (autoDispatch: boolean) => ({
 
 describe('auto-dispatch guidance', () => {
   it('is shown to the root session that owns helios_start', () => {
-    expect(autoDispatchText(context, config(true), sessionId('root'))).toContain('helios_start')
+    const text = autoDispatchText(context, config(true), sessionId('root'))
+    expect(text).toContain('helios_start')
+    expect(text).toContain('selected per session')
+    expect(text).toContain('otherwise omit mode')
+    expect(text).toContain('Do not independently grade the task')
   })
 
   it('stays empty for stage subagents, unknown sessions, and disabled auto-dispatch', () => {

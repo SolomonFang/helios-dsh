@@ -30,7 +30,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 ## Quick start
 
 1. Open **Settings → Helios delivery chain → Quick start** and review quality gates, repository discovery, external integrations and isolation. Standard mode now includes testing and final human acceptance by default; explicit testing bypasses still take precedence.
-2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
+2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings). A delivery mode selector then appears on the right: choose fast, standard or strict for the current session, or keep following the global default. The global setting is only the fallback.
 3. Before entering the delivery chain, confirm two required inputs: the current user role (`frontend`, `backend` or `fullstack`) and the local branch this run should be based on. The main AI asks when either is missing and never assumes a role or defaults to the checked-out branch. It then analyzes the request and extracts the requirement id, iteration id, title and platform when available before calling `helios_start`. Direct command: `/helios run --role frontend --branch release/260100 <task>`, optionally including a requirement title such as `er-1002【260100】【APP】…`.
 4. Use the card to inspect artifacts, approve the design, resolve failures and apply the result; review acceptance gaps in the run result summary.
 
@@ -38,7 +38,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 
 - **Five-stage pipeline**: requirements → design → approval → development → review (optional testing), with rework loops.
 - **Human gates**: approve, reject, pause, resume, retry and cancel are human-only; the model has no such tools.
-- **Three delivery modes**: `fast`, `standard`, `strict`.
+- **Three delivery modes**: `fast`, `standard`, `strict`. Each session can choose its own delivery mode; the global setting is only the fallback.
 - **Role-specific delivery**: every run records the current user role and changes each stage's task focus accordingly. Frontend runs focus on pages, interactions, client state and API consumption while treating backend work as an external dependency; backend runs focus on server logic, APIs, data, permissions and migrations while treating client pages as an external dependency; full-stack runs own the end-to-end implementation and integration across layers. The role guidance is injected into every stage prompt and the conflict-fix prompt.
 - **Isolated delivery**: clean repositories develop in a dedicated worktree cut from the selected base branch's commit without requiring or changing the currently checked-out branch; apply or discard afterwards. When applying, the checked-out branch is fast-forwarded if it is the selected base branch; otherwise only the selected branch ref advances while the current checkout stays untouched.
 - **Requirement identity**: before creating the requirement card, the main AI analyzes the request and extracts requirement id, iteration id, requirement title and platform; the host validates them, writes the snapshot and records the user-confirmed base branch. The branch must exist locally with a commit. `identity.branchPatterns` and `baseline` remain only for historical snapshots and old configuration; new runs never infer their development branch from iteration ids. Text parsing remains a compatibility fallback for direct commands and historical runs.
@@ -60,6 +60,8 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 | `strict` | Permissions, security, data integrity, broad regressions | all five stages with human gates |
 
 Modes only adjust the built-in `default` workflow; custom workflows keep their YAML transitions.
+
+Use the selector at the right of the New Session row, or in the composer toolbar of a started session, to choose "follow default", "fast", "standard" or "strict" for that session. The choice is stored per session and applies to later runs started there while the Helios delivery-chain mode is selected; runs already started keep the mode frozen at startup. Outside Helios mode the stored choice is ignored by ordinary auto-dispatch. The "Global default delivery mode" applies only while the session has no explicit choice. When calling `helios_start`, the main agent leaves the mode unset unless the user explicitly requests another mode in the current message, so the Host applies the session selection or global default.
 
 ## Default flow
 
@@ -146,7 +148,7 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 
 | Command | Purpose |
 |---|---|
-| `/helios run --role <frontend\|backend\|fullstack> --branch <local-branch> <task>` | Start the default workflow (`--mode fast\|standard\|strict`, `--workflow <id>`); role and base branch are required |
+| `/helios run --role <frontend\|backend\|fullstack> --branch <local-branch> <task>` | Start the default workflow (`--mode fast\|standard\|strict` explicitly overrides this run, `--workflow <id>`). Without `--mode`, the current session selection and then the global default apply; role and base branch are required |
 | `/helios status [runId]` / `runs [--all]` | Inspect runs |
 | `/helios approve [feedback]` / `reject <feedback>` | Decide a human gate |
 | `/helios clarify <json>` | Record structured choices by clarification ID, for example `{"CL-1":"default behavior"}` |

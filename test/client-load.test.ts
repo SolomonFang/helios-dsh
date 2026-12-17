@@ -35,6 +35,11 @@ function makeContext() {
     listAllRunItems: async () => ({ ok: true, value: [] }),
     inspectRun: async () => ({ ok: true, value: {} }),
     attentionCount: async () => ({ ok: true, value: 0 }),
+    sessionDeliveryMode: async () => ({ ok: true, value: { selected: null, defaultMode: 'standard' } }),
+    setSessionDeliveryMode: async (_sessionId: string, mode: string | null) => ({
+      ok: true,
+      value: { selected: mode, defaultMode: 'standard' },
+    }),
   }
   const remote = {
     $mount(contribution: unknown) {
@@ -43,6 +48,16 @@ function makeContext() {
     },
     commands: {
       execute: async () => ({ ok: true, value: { result: { kind: 'success', text: 'ok' } } }),
+    },
+  }
+  const slotService = {
+    inject(_name: string, callback: () => unknown) {
+      callback()
+      return () => {}
+    },
+    register(registration: SlotRegistration) {
+      slots.push(registration)
+      return () => {}
     },
   }
   const ctx = {
@@ -63,7 +78,7 @@ function makeContext() {
       return typeof result === 'function' ? result : () => {}
     },
     inject(_dependencies: string[], callback: (scope: unknown) => void) {
-      if (_dependencies.includes('remote.helios')) callback({ remote: { helios: heliosRemote } })
+      if (_dependencies.includes('remote.helios')) callback({ remote: { helios: heliosRemote }, slots: slotService })
       return () => {}
     },
     remote,
@@ -75,16 +90,7 @@ function makeContext() {
         },
       },
     },
-    slots: {
-      inject(_name: string, callback: () => unknown) {
-        callback()
-        return () => {}
-      },
-      register(registration: SlotRegistration) {
-        slots.push(registration)
-        return () => {}
-      },
-    },
+    slots: slotService,
     configForms: {
       whileServed(_ids: string[], callback: () => unknown) {
         callback()
@@ -125,6 +131,8 @@ describe('client entry', () => {
       expect.objectContaining({ name: 'conversation.chat.node', key: 'helios-run', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.view', id: 'helios-runs', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.session.header.utilities', id: 'helios-run-center', locale: 'helios' }),
+      expect.objectContaining({ name: 'conversation.hero.options', id: 'helios-delivery-mode', locale: 'helios' }),
+      expect.objectContaining({ name: 'conversation.input.right', id: 'helios-delivery-mode', locale: 'helios' }),
       expect.objectContaining({ name: 'settings.section', id: 'helios', locale: 'helios' }),
     ]))
   })

@@ -18,7 +18,21 @@ describe('typert host artifact', () => {
       'helios/fileDiff',
       'helios/inspectRun',
       'helios/listAllRunItems',
+      'helios/sessionDeliveryMode',
+      'helios/setSessionDeliveryMode',
     ])
     expect(new Set(invocations.map(invocation => invocation.service))).toEqual(new Set(['helios']))
+  })
+
+  it('validates nullable per-session delivery mode updates', () => {
+    const descriptors = TYPERT_REMOTE.descriptors as unknown as Array<{
+      method: string
+      input: (options?: { strict?: boolean }) => { create: () => { parse: (value: unknown) => unknown } }
+    }>
+    const update = descriptors.find(descriptor => descriptor.method === 'setSessionDeliveryMode')!
+    const input = update.input({ strict: true }).create()
+    expect(input.parse({ agentId: 'session-1', mode: 'fast' })).toEqual({ agentId: 'session-1', mode: 'fast' })
+    expect(input.parse({ agentId: 'session-1', mode: null })).toEqual({ agentId: 'session-1', mode: null })
+    expect(() => input.parse({ agentId: 'session-1', mode: 'turbo' })).toThrow()
   })
 })

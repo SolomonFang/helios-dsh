@@ -6,32 +6,12 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { publicRun } from './format.js'
-import { isRootAgent, sessionCwd, type HeliosService, type StartRunInput } from './runner.js'
+import { currentPreset, isRootAgent, sessionCwd, type HeliosService, type StartRunInput } from './runner.js'
 import { captureWorkspaceDiff } from './revision.js'
 
 export interface ToolOptions {
   /** Whether the profile allows the model to dispatch runs without the Helios mode. */
   autoDispatch?: () => boolean
-}
-
-interface PresetReader {
-  presetForSession(session: unknown): string | null
-}
-
-/**
- * Resolve the session's current preset.
- *
- * The durable header records the preset at creation; switching the mode later
- * appends `agent-preset/selected`, so the header alone can be stale. The
- * registry exposes the latest selection synchronously.
- */
-export function currentPreset(ctx: Context, agent: Agent): string | undefined {
-  const reader = ctx.get('agentPresets') as PresetReader | undefined
-  try {
-    return reader?.presetForSession(agent.session) ?? agent.session.header.agentPreset
-  } catch {
-    return agent.session.header.agentPreset
-  }
 }
 
 /** `helios` starts a run; only that mode or the explicit auto-dispatch setting may. */
@@ -119,7 +99,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
 
   ctx.effect(() => tools.register(defineTool({
     name: 'helios_start',
-    description: 'Analyze the user requirement first, then create its requirement card and start the multi-agent software delivery workflow. Before calling, you MUST confirm with the user two required inputs: role (the current user role: frontend, backend, or fullstack; different roles receive different task scopes and stage instructions) and base_branch (the branch this run must be based on; the isolated git worktree is cut from that branch rather than assuming the checked-out branch). Ask the user when either is missing or ambiguous; never guess. Also extract the key requirement-card fields (requirement_id, iteration_id, requirement_title, platform) when available using read-only requirement/PRD queries, and never invent unknown values; omit identity fields only when the requirement genuinely has no ids. Pass role, base_branch and the extracted fields together with the complete original task. Use this instead of writing code directly when the task changes the repository. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
+    description: 'Analyze the user requirement first, then create its requirement card and start the multi-agent software delivery workflow. Before calling, you MUST confirm with the user two required inputs: role (the current user role: frontend, backend, or fullstack; different roles receive different task scopes and stage instructions) and base_branch (the branch this run must be based on; the isolated git worktree is cut from that branch rather than assuming the checked-out branch). Ask the user when either is missing or ambiguous; never guess. Also extract the key requirement-card fields (requirement_id, iteration_id, requirement_title, platform) when available using read-only requirement/PRD queries, and never invent unknown values; omit identity fields only when the requirement genuinely has no ids. Pass role, base_branch and the extracted fields together with the complete original task. Omit mode unless the user explicitly requests one in this message; the host uses the current session\'s selected delivery mode, then the configured global default. Use this instead of writing code directly when the task changes the repository. It runs in the background; use helios_status to inspect it. Human approval gates cannot be approved by the model.',
     parameters: {
       task: { type: 'string', required: true, description: 'Complete user task and relevant context' },
       role: { type: 'string', enum: ['frontend', 'backend', 'fullstack'], required: true, description: 'Current user role confirmed with the user. frontend = page/client/interaction delivery; backend = server/API/data delivery; fullstack = end-to-end delivery across layers. Ask the user if unknown; do not assume.' },
@@ -129,7 +109,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
       requirement_title: { type: 'string', description: 'Requirement title analyzed from the user requirement, without inventing or paraphrasing the business meaning.' },
       platform: { type: 'string', description: 'Platform or end named by the requirement, e.g. APP, 中控 后端, H5.' },
       workflow: { type: 'string', description: 'Workflow id; defaults to default' },
-      mode: { type: 'string', enum: ['fast', 'standard', 'strict'], description: 'For the default workflow. Fast skips technical design but keeps code review and testing. Standard follows the current configuration. Strict defaults to all five stages with approval after design, review and testing. Explicit stage settings take precedence in every mode.' },
+      mode: { type: 'string', enum: ['fast', 'standard', 'strict'], description: 'For the default workflow. Omit unless the user explicitly requests this mode in the current message; when omitted, the host uses the delivery mode selected for this session, then the global default. Fast skips technical design but keeps code review and testing. Standard follows the current configuration. Strict defaults to all five stages with approval after design, review and testing. Explicit stage settings take precedence in every mode.' },
     },
     output: objectOutput,
     async execute(args, exec) {

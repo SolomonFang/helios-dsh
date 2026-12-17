@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChangeFile } from '../src/domain.js'
 import { HeliosRunCardContent } from '../src/client/run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
+import { HeliosSessionMode, type HeliosSessionModeProps } from '../src/client/session-mode.js'
 import { DiffBody } from '../src/client/diff-drawer.js'
 import { InlineConfirmation } from '../src/client/confirmation.js'
 import { DeliveryIntegration } from '../src/client/integration.js'
@@ -186,6 +187,172 @@ describe('settings DOM interactions', () => {
     await change(prompt, 'Preserve every acceptance criterion')
     await click(button(t('settings.prompts.save')))
     expect(mutate).toHaveBeenCalledWith([{ op: 'set', path: ['requirementsPrompt'], value: 'Preserve every acceptance criterion' }])
+  })
+})
+
+function sessionModeHarness(options: {
+  sessionId?: string
+  preset?: string | null
+  blank?: boolean
+  surface?: 'hero' | 'composer'
+  main?: number
+  selected?: 'fast' | 'standard' | 'strict' | null
+  defaultMode?: 'fast' | 'standard' | 'strict'
+  liveDefault?: 'fast' | 'standard' | 'strict'
+} = {}) {
+  const sessionId = options.sessionId ?? 'session-1'
+  let state: { selected: 'fast' | 'standard' | 'strict' | null; defaultMode: 'fast' | 'standard' | 'strict' } = {
+    selected: options.selected ?? null,
+    defaultMode: options.defaultMode ?? 'standard',
+  }
+  const sessions = {
+    byId: {
+      [sessionId]: {
+        projectionValues: {
+          agentPreset: options.preset === undefined ? 'helios' : options.preset,
+          sessionListMetadata: { blank: options.blank ?? false },
+        },
+      },
+    },
+  }
+  const retain = { retainedBy: { mainView: options.main ?? 1 } }
+  const useSessions: HeliosSessionModeProps['useSessions'] = selector => selector(sessions)
+  const useSessionRetainInfo: HeliosSessionModeProps['useSessionRetainInfo'] = selector => selector(retain)
+  const load = vi.fn(async () => ({ ...state }))
+  const save = vi.fn(async (_sessionId: string, mode: 'fast' | 'standard' | 'strict' | null) => {
+    state = { ...state, selected: mode }
+    return { ...state }
+  })
+  const props: HeliosSessionModeProps = {
+    sessionId,
+    useSessions,
+    useSessionRetainInfo,
+    load,
+    save,
+    subscribeDefaultMode: () => () => {},
+    readDefaultMode: () => options.liveDefault,
+    surface: options.surface ?? 'hero',
+    t,
+  }
+  return { props, load, save, state }
+}
+
+async function settleSessionMode(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+describe('session delivery mode control', () => {
+  it('renders only in a main-view Helios session and on the surface that owns the current phase', async () => {
+    const standard = sessionModeHarness({ preset: 'standard' })
+    await render(createElement(HeliosSessionMode, standard.props))
+    await settleSessionMode()
+    expect(container.querySelector('select')).toBeNull()
+    expect(standard.load).not.toHaveBeenCalled()
+
+    const hero = sessionModeHarness({ blank: true, surface: 'hero', defaultMode: 'standard', liveDefault: 'strict' })
+    await render(createElement(HeliosSessionMode, hero.props))
+    await settleSessionMode()
+    const heroSelect = container.querySelector('select')
+    expect(heroSelect).not.toBeNull()
+    expect(heroSelect?.options[0]?.textContent).toBe(t('sessionMode.followDefault', { mode: t('mode.strict') }))
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('title')).toContain('global default')
+
+    const hiddenComposer = sessionModeHarness({ blank: true, surface: 'composer' })
+    await render(createElement(HeliosSessionMode, hiddenComposer.props))
+    await settleSessionMode()
+    expect(container.querySelector('select')).toBeNull()
+
+    const composer = sessionModeHarness({ blank: false, surface: 'composer' })
+    await render(createElement(HeliosSessionMode, composer.props))
+    await settleSessionMode()
+    expect(container.querySelector('select')).not.toBeNull()
+
+    const sidebar = sessionModeHarness({ main: 0 })
+    await render(createElement(HeliosSessionMode, sidebar.props))
+    await settleSessionMode()
+    expect(container.querySelector('select')).toBeNull()
+  })
+
+  it('saves fast, standard, strict or the global default for the current session', async () => {
+    const { props, save } = sessionModeHarness()
+    await render(createElement(HeliosSessionMode, props))
+    await settleSessionMode()
+    const select = container.querySelector('select')!
+    expect(select.getAttribute('aria-label')).toBe(t('sessionMode.aria'))
+    expect([...select.options].map(option => [option.value, option.textContent])).toEqual([
+      ['', t('sessionMode.followDefault', { mode: t('mode.standard') })],
+      ['fast', t('mode.fast')],
+      ['standard', t('mode.standard')],
+      ['strict', t('mode.strict')],
+    ])
+
+    await change(select, 'fast')
+    expect(save).toHaveBeenCalledWith('session-1', 'fast')
+    expect(select.value).toBe('fast')
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('data-source')).toBe('session')
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('title')).toContain('global default: Standard')
+
+    await change(select, 'fast')
+    expect(save).toHaveBeenCalledTimes(1)
+
+    await change(select, '')
+    expect(save).toHaveBeenLastCalledWith('session-1', null)
+    expect(select.value).toBe('')
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('data-source')).toBe('default')
+  })
+
+  it('reports a load failure without rendering an unusable selector', async () => {
+    const { props, load } = sessionModeHarness()
+    load.mockRejectedValueOnce(new Error('remote unavailable'))
+    await render(createElement(HeliosSessionMode, props))
+    await settleSessionMode()
+    const alert = container.querySelector('[role="alert"]')
+    expect(alert?.textContent).toBe(t('sessionMode.loadFailed'))
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('title')).toBe('remote unavailable')
+    expect(container.querySelector('select')).toBeNull()
+    await click(button(t('sessionMode.retry')))
+    await settleSessionMode()
+    expect(container.querySelector('select')).not.toBeNull()
+  })
+
+  it('keeps the previous choice and reports a save failure', async () => {
+    const { props, save } = sessionModeHarness({ selected: 'fast' })
+    await render(createElement(HeliosSessionMode, props))
+    await settleSessionMode()
+    const select = container.querySelector('select')!
+    expect(select.value).toBe('fast')
+    save.mockRejectedValueOnce(new Error('write failed'))
+    await change(select, 'strict')
+    expect(select.value).toBe('fast')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(t('sessionMode.saveFailed'))
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('title')).toBe('write failed')
+  })
+
+  it('ignores a pending save from the previous session after the session changes', async () => {
+    const first = sessionModeHarness({ sessionId: 'session-a' })
+    let resolveSave!: () => void
+    first.save.mockImplementationOnce((_sessionId, mode) => new Promise((resolve) => {
+      resolveSave = () => resolve({ selected: mode, defaultMode: 'standard' })
+    }))
+    await render(createElement(HeliosSessionMode, first.props))
+    await settleSessionMode()
+    await change(container.querySelector('select')!, 'fast')
+    expect(container.querySelector('select')?.disabled).toBe(true)
+
+    const second = sessionModeHarness({ sessionId: 'session-b', selected: 'strict' })
+    await render(createElement(HeliosSessionMode, second.props))
+    await settleSessionMode()
+    const secondSelect = container.querySelector('select')!
+    expect(secondSelect.value).toBe('strict')
+    expect(secondSelect.disabled).toBe(false)
+
+    resolveSave()
+    await settleSessionMode()
+    expect(secondSelect.value).toBe('strict')
+    expect(container.querySelector('.helios-session-mode')?.getAttribute('data-source')).toBe('session')
   })
 })
 

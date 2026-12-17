@@ -106,6 +106,26 @@ export function isRootAgent(ctx: Context, agent: Agent): boolean {
   }
 }
 
+interface PresetReader {
+  presetForSession(session: unknown): string | null
+}
+
+/**
+ * Resolve the session's current preset.
+ *
+ * The durable header records the preset at creation; switching the mode later
+ * appends `agent-preset/selected`, so the header alone can be stale. The
+ * registry exposes the latest selection synchronously.
+ */
+export function currentPreset(ctx: Context, agent: Agent): string | undefined {
+  const reader = ctx.get('agentPresets') as PresetReader | undefined
+  try {
+    return reader?.presetForSession(agent.session) ?? agent.session.header.agentPreset
+  } catch {
+    return agent.session.header.agentPreset
+  }
+}
+
 export class HeliosService extends TypertRemoteService {
   static inject = ['subagents', 'sessionPersistence']
 
@@ -133,6 +153,25 @@ export class HeliosService extends TypertRemoteService {
 
   language(): HeliosLanguage {
     return this.options.language?.() ?? 'zh'
+  }
+
+  /**
+   * The delivery mode selected for this session, with the global default used
+   * only when the session has no explicit choice.
+   */
+  sessionDeliveryMode(agent: Agent): { selected: DeliveryMode | null; defaultMode: DeliveryMode } {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios session settings.')
+    return {
+      selected: this.store.sessionDeliveryMode(String(agent.session.id)) ?? null,
+      defaultMode: this.options.defaultMode?.() ?? 'standard',
+    }
+  }
+
+  /** Save or clear the current session's delivery mode. */
+  setSessionDeliveryMode(agent: Agent, mode: DeliveryMode | null): { selected: DeliveryMode | null; defaultMode: DeliveryMode } {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios session settings.')
+    this.store.setSessionDeliveryMode(String(agent.session.id), mode === null ? null : deliveryModeSchema.parse(mode))
+    return this.sessionDeliveryMode(agent)
   }
 
   /** The workspace captured by a run, or the session's current directory for host-level operations. */
@@ -212,7 +251,10 @@ export class HeliosService extends TypertRemoteService {
           `Invalid base branch name: ${rawBranch}. Supply a local branch name such as main or release/260100.`,
         ))
       }
-      const selectedMode = deliveryModeSchema.parse(mode ?? (workflowId === 'default' ? this.options.defaultMode?.() ?? 'standard' : 'standard'))
+      const sessionMode = workflowId === 'default' && currentPreset(this.ctx, agent) === 'helios'
+        ? this.store.sessionDeliveryMode(String(agent.session.id))
+        : undefined
+      const selectedMode = deliveryModeSchema.parse(mode ?? sessionMode ?? (workflowId === 'default' ? this.options.defaultMode?.() ?? 'standard' : 'standard'))
       if (workflowId !== 'default' && mode && mode !== 'standard') {
         throw new Error('Fast and strict modes are only available with the default workflow; custom workflows keep their configured transitions.')
       }

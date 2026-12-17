@@ -24,9 +24,9 @@
 | 回写 | src/publish.ts | 接口契约渲染、追加/原地替换、读回校验 |
 | 隔离 | src/isolation.ts、src/conflicts.ts、src/integration.ts | Worktree、交付分支、冲突指纹与解决校验、apply/rebase/冲突修复/回滚 |
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
-| 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）+ 会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
+| 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）、会话级交付模式与会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
 | 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
-| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览 |
+| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、会话交付模式选择 |
 
 子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
 
@@ -161,7 +161,8 @@ workflows:{ <id>: { entry, stages } }
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
 - 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入，不是配置默认值；配置不能替调用方省略这两个必填项。
-- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认模式、隔离策略、并发数。
+- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、全局默认交付模式、隔离策略、并发数。
+- 会话级交付模式保存在同一 SQLite 的 `session_delivery_modes` 表，按 `session_id` 唯一；UI 可选择快速、标准、严格或清除选择（跟随全局默认）。当前 preset 为 `helios` 且启动 `default` 流程时，模式取值顺序是显式 `mode`、当前会话选择、Profile 的 `defaultMode`；其他 preset 和自定义流程仍按原规则。`run.mode` 在启动时冻结，修改当前会话选择只影响之后启动的运行。
 - 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`）。该段规定中文技术写作要求，由 DSH 的全局系统提示层自动传给主 Agent、阶段子 Agent 与冲突修复子 Agent；它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
 - 这段全局要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`；项目指令与全局要求同时生效。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
 

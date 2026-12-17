@@ -10,24 +10,28 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { runSnapshotSchema, type RunSnapshot } from '../domain.js'
+import { runSnapshotSchema, type DeliveryMode, type RunSnapshot } from '../domain.js'
 import heliosRemoteContribution from '../remote.js'
 import { setActiveLocale, type HeliosTranslate } from './copy.js'
 import { dictionaries, HELIOS_LOCALE } from './locales/index.js'
 import { HeliosRunCard, runNodeDefinition, type RunCommandExecutor } from './run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
+import { HeliosSessionMode, type SessionDeliveryModeState } from './session-mode.js'
 import { ensureThemedControlStyles } from './theme.js'
 import { RunCenterHeader, RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
 
 export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
 export { HeliosSettings } from './settings.js'
+export { HeliosSessionMode, type SessionDeliveryModeState, type SessionModeSurface } from './session-mode.js'
 
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
   inspectRun(agentId: SessionId, runId: string): Promise<RemoteResult<RunSnapshot>>
   fileDiff(agentId: SessionId, query: { runId: string; sourcePath: string; path: string }): Promise<RemoteResult<string>>
   attentionCount(agentId: SessionId): Promise<RemoteResult<number>>
+  sessionDeliveryMode(agentId: SessionId): Promise<RemoteResult<SessionDeliveryModeState>>
+  setSessionDeliveryMode(agentId: SessionId, mode: DeliveryMode | null): Promise<RemoteResult<SessionDeliveryModeState>>
 }
 
 export const inject = ['slots', 'uiConversation', 'remote', 'remote.commands', 'configForms', 'locale']
@@ -71,7 +75,44 @@ export function apply(ctx: Context): void {
   const runCenterStore = new RunCenterStore()
   let heliosRemote: HeliosRemote | undefined
   ctx.inject(['remote.helios'], scope => {
-    heliosRemote = (scope.remote as unknown as { helios: HeliosRemote }).helios
+    const remote = (scope.remote as unknown as { helios: HeliosRemote }).helios
+    heliosRemote = remote
+    const loadSessionMode = async (sessionId: string): Promise<SessionDeliveryModeState> =>
+      unwrap(await remote.sessionDeliveryMode(sessionId as SessionId))
+    const saveSessionMode = async (sessionId: string, mode: DeliveryMode | null): Promise<SessionDeliveryModeState> =>
+      unwrap(await remote.setSessionDeliveryMode(sessionId as SessionId, mode))
+    const settingsForm = ctx.configForms.get<HeliosSettingsValue>('helios')
+    const subscribeDefaultMode = (listener: () => void): (() => void) => settingsForm.subscribe(listener)
+    const readDefaultMode = (): DeliveryMode | undefined => {
+      const snapshot = settingsForm.getSnapshot()
+      return snapshot.status === 'ready' && snapshot.value ? snapshot.value.defaultMode : undefined
+    }
+    scope.slots.inject('conversation.hero.options', () => scope.slots.register({
+      name: 'conversation.hero.options',
+      id: 'helios-delivery-mode',
+      order: 10,
+      locale: HELIOS_LOCALE,
+    }, props => createElement(HeliosSessionMode, {
+      ...props,
+      load: loadSessionMode,
+      save: saveSessionMode,
+      subscribeDefaultMode,
+      readDefaultMode,
+      surface: 'hero',
+    })))
+    scope.slots.inject('conversation.input.right', () => scope.slots.register({
+      name: 'conversation.input.right',
+      id: 'helios-delivery-mode',
+      order: 10,
+      locale: HELIOS_LOCALE,
+    }, props => createElement(HeliosSessionMode, {
+      ...props,
+      load: loadSessionMode,
+      save: saveSessionMode,
+      subscribeDefaultMode,
+      readDefaultMode,
+      surface: 'composer',
+    })))
   })
   let navigation: { sessionId: string; open: (sessionId: SessionId) => void; selectView: (view: string) => void } | undefined
   let pendingChatSession = ''

@@ -271,6 +271,51 @@ describe('RunStore schema upgrades', () => {
   })
 })
 
+describe('RunStore session delivery modes', () => {
+  it('persists independent session overrides and clears them without a global change', () => {
+    const path = tempDatabase()
+    const first = new RunStore(path)
+    first.setSessionDeliveryMode('session-a', 'fast')
+    first.setSessionDeliveryMode('session-b', 'strict')
+    expect(first.sessionDeliveryMode('session-a')).toBe('fast')
+    expect(first.sessionDeliveryMode('session-b')).toBe('strict')
+    expect(first.sessionDeliveryMode('missing')).toBeUndefined()
+    first.close()
+
+    const reopened = new RunStore(path)
+    try {
+      expect(reopened.sessionDeliveryMode('session-a')).toBe('fast')
+      reopened.setSessionDeliveryMode('session-b', null)
+      expect(reopened.sessionDeliveryMode('session-b')).toBeUndefined()
+      expect(reopened.sessionDeliveryMode('session-a')).toBe('fast')
+      reopened.setSessionDeliveryMode('session-a', 'standard')
+      expect(reopened.sessionDeliveryMode('session-a')).toBe('standard')
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('treats an invalid stored value as following the global default', () => {
+    const path = tempDatabase()
+    const store = new RunStore(path)
+    store.setSessionDeliveryMode('session-a', 'fast')
+    store.close()
+    const database = new DatabaseSync(path)
+    try {
+      database.exec('PRAGMA ignore_check_constraints = ON')
+      database.prepare('UPDATE session_delivery_modes SET mode = ? WHERE session_id = ?').run('turbo', 'session-a')
+    } finally {
+      database.close()
+    }
+    const reopened = new RunStore(path)
+    try {
+      expect(reopened.sessionDeliveryMode('session-a')).toBeUndefined()
+    } finally {
+      reopened.close()
+    }
+  })
+})
+
 describe('RunStore local data protection', () => {
   it.skipIf(process.platform === 'win32')('uses a private data directory and tightens existing database permissions', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'helios-store-'))

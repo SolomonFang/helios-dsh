@@ -77,3 +77,22 @@ export declare function HeliosSettings(props: {
   form: ConfigForm<HeliosSettingsValue>
   t: Translate
 }): ReactElement | null
+
+/** Session-scoped delivery mode persisted by the Host; null selects the global default. */
+export interface SessionDeliveryModeState {
+  selected: 'fast' | 'standard' | 'strict' | null
+  defaultMode: 'fast' | 'standard' | 'strict'
+}
+
+/** Session-scoped delivery mode selector used in the New Session row and composer toolbar. */
+export declare function HeliosSessionMode(props: {
+  sessionId: string
+  useSessions: unknown
+  useSessionRetainInfo: unknown
+  load: (sessionId: string) => Promise<SessionDeliveryModeState>
+  save: (sessionId: string, mode: 'fast' | 'standard' | 'strict' | null) => Promise<SessionDeliveryModeState>
+  subscribeDefaultMode: (listener: () => void) => () => void
+  readDefaultMode: () => 'fast' | 'standard' | 'strict' | undefined
+  surface: 'hero' | 'composer'
+  t: Translate
+}): ReactElement | null

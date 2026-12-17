@@ -125,12 +125,13 @@ describe('HeliosService workflow contracts', () => {
     explicit: Partial<Record<AgentId, boolean>> = {},
     inheritTesting = false,
     childScript: (input: ChildScriptInput) => ChildScript = defaultChildScript,
+    defaultMode: 'fast' | 'standard' | 'strict' = 'standard',
   ): void {
     const attempts = new Map<AgentId, number>()
     agent = {
       session: {
         id: 'session-workflow',
-        header: { cwd: workspace },
+        header: { cwd: workspace, agentPreset: 'helios' },
         snapshotEvents: () => [],
       },
     } as unknown as Agent
@@ -176,6 +177,7 @@ describe('HeliosService workflow contracts', () => {
       isolationRequired: () => required,
       maxConcurrentRuns: () => 1,
       enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' && !inheritTesting ? testingEnabled : undefined),
+      defaultMode: () => defaultMode,
     })
   }
 
@@ -1095,6 +1097,34 @@ workflows:
     const started = await startTestRun(service!, agent, 'fast with explicit design', 'default', 'fast')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     expect(design.stages.design?.visits).toBe(1)
+  })
+
+  it('uses the session delivery mode before the global default and lets an explicit mode win', async () => {
+    setup(successfulResponses(), undefined, {}, false, defaultChildScript, 'strict')
+    expect(service!.sessionDeliveryMode(agent)).toEqual({ selected: null, defaultMode: 'strict' })
+    const fallback = await startTestRun(service!, agent, 'use the global default')
+    expect(fallback.mode).toBe('strict')
+    await service!.cancel(agent, fallback.id)
+
+    expect(service!.setSessionDeliveryMode(agent, 'fast')).toEqual({ selected: 'fast', defaultMode: 'strict' })
+    const selected = await startTestRun(service!, agent, 'use the session choice')
+    expect(selected.mode).toBe('fast')
+    await service!.cancel(agent, selected.id)
+
+    const explicit = await startTestRun(service!, agent, 'honor the current request', 'default', 'standard')
+    expect(explicit.mode).toBe('standard')
+    await service!.cancel(agent, explicit.id)
+
+    expect(service!.setSessionDeliveryMode(agent, null)).toEqual({ selected: null, defaultMode: 'strict' })
+    const cleared = await startTestRun(service!, agent, 'follow the global default again')
+    expect(cleared.mode).toBe('strict')
+    await service!.cancel(agent, cleared.id)
+
+    ;(agent.session.header as { agentPreset?: string }).agentPreset = 'standard'
+    service!.setSessionDeliveryMode(agent, 'fast')
+    const hiddenSelection = await startTestRun(service!, agent, 'ignore a hidden selection outside Helios mode')
+    expect(hiddenSelection.mode).toBe('strict')
+    await service!.cancel(agent, hiddenSelection.id)
   })
 
   it('skips technical design but runs code review and testing in fast mode', async () => {

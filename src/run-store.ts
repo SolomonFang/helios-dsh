@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
+import { deliveryModeSchema, runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
 import { attentionKindOf, type RunCenterItem } from './format.js'
 import { hostAppendPluginRecord } from './host-session.js'
 import { RUN_RECORD, runRecordOf } from './records.js'
@@ -175,6 +175,11 @@ export class RunStore {
         PRIMARY KEY (run_id, source_path)
       );
       CREATE INDEX IF NOT EXISTS run_repositories_path_idx ON run_repositories(source_path, run_id);
+      CREATE TABLE IF NOT EXISTS session_delivery_modes (
+        session_id TEXT PRIMARY KEY,
+        mode TEXT NOT NULL CHECK (mode IN ('fast', 'standard', 'strict')),
+        updated_at TEXT NOT NULL
+      );
     `)
     const columns = new Set((database.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map(column => column.name))
     for (const column of ['error', 'summary', 'attention_kind', 'owner', 'heartbeat_at', 'profile']) {
@@ -399,6 +404,29 @@ export class RunStore {
     if (!runs) return
     this.sessions.delete(sessionId)
     this.sessions.set(sessionId, runs)
+  }
+
+  /** A delivery mode selected only for one session, or undefined when it follows the global default. */
+  sessionDeliveryMode(sessionId: string): DeliveryMode | undefined {
+    const row = this.ensureOpen()
+      .prepare('SELECT mode FROM session_delivery_modes WHERE session_id = ?')
+      .get(sessionId) as { mode?: unknown } | undefined
+    const parsed = deliveryModeSchema.safeParse(row?.mode)
+    return parsed.success ? parsed.data : undefined
+  }
+
+  /** Persist or clear one session's delivery mode without changing the global default. */
+  setSessionDeliveryMode(sessionId: string, mode: DeliveryMode | null): void {
+    const database = this.ensureOpen()
+    if (mode === null) {
+      database.prepare('DELETE FROM session_delivery_modes WHERE session_id = ?').run(sessionId)
+      return
+    }
+    database.prepare(`
+      INSERT INTO session_delivery_modes (session_id, mode, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at
+    `).run(sessionId, deliveryModeSchema.parse(mode), new Date().toISOString())
   }
 
   async ensureLoaded(agent: Agent): Promise<void> {

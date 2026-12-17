@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **会话级交付模式**：选择“Helios 开发链”后，新建任务行右侧和已开始会话的输入框工具栏会显示交付模式选择，可按当前会话选择快速、标准或严格，或清除选择以跟随全局默认。全局设置改为只作为默认值。`helios_start` 和 `/helios run` 未显式指定模式时，会依次使用当前会话的选择和全局默认；显式参数仍然优先，已启动运行的 `run.mode` 保持冻结。全局设置说明、预设提示词与文档同步更新，明确主 Agent 不应自行评级或覆盖当前会话的选择。
+
 - **Fast mode keeps code review**: `fast` now skips only technical design and still runs the code review stage between development and testing; final human acceptance remains in place. Development, review and testing prompts work directly from the requirements artifact and acceptance baseline when no design artifact exists, and explicit Profile stage overrides still take precedence.
 
 - **Structured stage prompts**: every built-in Helios agent prompt (requirements, design, development, review, testing and conflict fix, in Chinese and English) now follows the same playbook: clear role and goal, ordered working steps, an explicit Markdown artifact outline, the machine-checked structured-field constraints, and a pre-submission checklist. The stage prompt builder also appends a shared checklist that elevates human feedback and forbids fabricated evidence or repeated rejected approaches. The shipped `helios.example.yml` overrides follow the same structure. Workflow gates, fields and control actions are unchanged.

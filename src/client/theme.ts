@@ -4,6 +4,7 @@ import { runCardStyles } from './styles/run-card.js'
 import { runCenterListStyles } from './styles/run-center-list.js'
 import { runCenterDetailStyles } from './styles/run-center-detail.js'
 import { deliveryStyles } from './styles/delivery.js'
+import { sessionModeStyles } from './styles/session-mode.js'
 
 export const theme = {
   base: 'var(--dsw-alias-bg-base)',
@@ -80,4 +81,5 @@ export const themedControlStyles = [
   runCenterListStyles,
   runCenterDetailStyles,
   deliveryStyles,
+  sessionModeStyles,
 ].join('\n')
