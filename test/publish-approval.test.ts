@@ -6,6 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { REQUIRED_ENDS } from '../src/coverage.js'
 import { HeliosService } from '../src/runner.js'
+import { startTestRun } from './helpers.js'
 
 const criterion = { id: 'AC-001', text: 'the interface works', status: 'pending', evidence: [] }
 const endpoint = {
@@ -124,7 +125,7 @@ describe('design approval publishing', () => {
   }
 
   it.skipIf(process.platform === 'win32')('writes only after approval and freezes the published revision', async () => {
-    const started = await service.start(agent, '需求：https://example.feishu.cn/docx/prd')
+    const started = await startTestRun(service, agent, '需求：https://example.feishu.cn/docx/prd')
     const waiting = await waitForDesign(started.id)
     expect(waiting.publish?.status).toBe('preview')
     expect(state().updates).toBe(0)
@@ -139,7 +140,7 @@ describe('design approval publishing', () => {
   })
 
   it.skipIf(process.platform === 'win32')('keeps approval open when the write fails', async () => {
-    const started = await service.start(agent, '需求：https://example.feishu.cn/docx/prd')
+    const started = await startTestRun(service, agent, '需求：https://example.feishu.cn/docx/prd')
     await waitForDesign(started.id)
     writeFileSync(statePath, JSON.stringify({ ...state(), failUpdate: true }))
     await expect(service.approve(agent, started.id)).rejects.toThrow(/接口文档回写失败/)
@@ -151,7 +152,7 @@ describe('design approval publishing', () => {
   })
 
   it.skipIf(process.platform === 'win32')('blocks competing controls until publishing and approval commit together', async () => {
-    const started = await service.start(agent, '需求：https://example.feishu.cn/docx/prd')
+    const started = await startTestRun(service, agent, '需求：https://example.feishu.cn/docx/prd')
     await waitForDesign(started.id)
     writeFileSync(statePath, JSON.stringify({ ...state(), deferUpdate: true }))
     const peerContext = new Context()

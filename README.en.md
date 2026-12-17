@@ -31,7 +31,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 
 1. Open **Settings → Helios delivery chain → Quick start** and review quality gates, repository discovery, external integrations and isolation. Standard mode now includes testing and final human acceptance by default; explicit testing bypasses still take precedence.
 2. Create a task and choose the **Helios delivery chain** mode (auto-dispatch can be enabled in settings).
-3. Describe the delivery; include a requirement title such as `er-1002【260100】【APP】…` when available.
+3. Before entering the delivery chain, confirm two required inputs: the current user role (`frontend`, `backend` or `fullstack`) and the local branch this run should be based on. The main AI asks when either is missing and never assumes a role or defaults to the checked-out branch. It then analyzes the request and extracts the requirement id, iteration id, title and platform when available before calling `helios_start`. Direct command: `/helios run --role frontend --branch release/260100 <task>`, optionally including a requirement title such as `er-1002【260100】【APP】…`.
 4. Use the card to inspect artifacts, approve the design, resolve failures and apply the result; review acceptance gaps in the run result summary.
 
 ## What it does
@@ -39,8 +39,9 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Five-stage pipeline**: requirements → design → approval → development → review (optional testing), with rework loops.
 - **Human gates**: approve, reject, pause, resume, retry and cancel are human-only; the model has no such tools.
 - **Three delivery modes**: `fast`, `standard`, `strict`.
-- **Isolated delivery**: clean repositories develop in a dedicated worktree; apply or discard afterwards, and start a fresh run when the baseline advances.
-- **Requirement identity**: before creating the requirement card, the main AI analyzes the request and extracts requirement id, iteration id, requirement title and platform; the host validates them, writes the snapshot, resolves the baseline branch and checks ancestry. Text parsing remains a compatibility fallback for direct commands and historical runs.
+- **Role-specific delivery**: every run records the current user role and changes each stage's task focus accordingly. Frontend runs focus on pages, interactions, client state and API consumption while treating backend work as an external dependency; backend runs focus on server logic, APIs, data, permissions and migrations while treating client pages as an external dependency; full-stack runs own the end-to-end implementation and integration across layers. The role guidance is injected into every stage prompt and the conflict-fix prompt.
+- **Isolated delivery**: clean repositories develop in a dedicated worktree cut from the selected base branch's commit without requiring or changing the currently checked-out branch; apply or discard afterwards. When applying, the checked-out branch is fast-forwarded if it is the selected base branch; otherwise only the selected branch ref advances while the current checkout stays untouched.
+- **Requirement identity**: before creating the requirement card, the main AI analyzes the request and extracts requirement id, iteration id, requirement title and platform; the host validates them, writes the snapshot and records the user-confirmed base branch. The branch must exist locally with a commit. `identity.branchPatterns` and `baseline` remain only for historical snapshots and old configuration; new runs never infer their development branch from iteration ids. Text parsing remains a compatibility fallback for direct commands and historical runs.
 - **Requirement card check**: an optional external command verifies the card against the task.
 - **Requirement package**: reads the PRD, interface document and embedded metadata; reports empty sections and contradictions.
 - **External facts**: the host runs `context.command` (an argv template printing JSON) and injects the result into every stage prompt, so a stage never has to fetch it itself.
@@ -74,7 +75,7 @@ requirements → design → [approval] → development → review → testing �
 ## Run card
 
 - Stage progress, attempts, findings, checks, acceptance criteria and artifacts; the result summary includes execution count, rework cycles and recorded execution duration.
-- Preflight: repository scan, Git baseline, requirement identity, package status and warnings.
+- Preflight: confirmed user role, base branch, repository scan, Git baseline, requirement identity, package status and warnings; each repository target also shows the branch its worktree came from.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
 - Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.
 - Completed isolated deliveries list local source branches so you can rebase the accepted delivery onto a chosen branch before applying; conflicts remain fixable with AI, and a content-changing rebase requires confirming its result.
@@ -82,9 +83,11 @@ requirements → design → [approval] → development → review → testing �
 
 ## Isolated delivery
 
-- **Apply**: fast-forward the source branch to the delivery commit when it is still on the baseline.
+- **Apply**: apply when the selected base branch is still at the starting baseline and the source checkout is clean. If that branch is checked out, the branch and working tree fast-forward to the delivery commit; if another branch (or a detached HEAD) is checked out, only the selected branch ref advances and the current checkout is left untouched. Applying is blocked when the source workspace changed or the base branch moved during the run.
 - **Advanced baseline / switching target branch**: choose a target branch on the run card and rebase the accepted delivery onto that branch HEAD. The clean source checkout switches to the branch when needed. An unchanged patch carries approval records to the replayed commit; a conflict fix that changes content must be confirmed with `/helios revalidate`. `/helios branches` refreshes the selector. You still need to apply afterwards.
 - **Discard**: remove the worktree; delivery commits remain reachable by SHA.
+
+A clean repository's worktree is cut from the base branch confirmed at start. Non-Git directories or dirty repositories fall back to the original workspace with a warning when allowed; when the selected base branch differs from the current checkout, disabling isolation or having uncommitted changes rejects target preparation instead of developing on the wrong branch.
 
 ## Configuration
 
@@ -113,7 +116,7 @@ checks:
 
 | Section | Purpose |
 |---|---|
-| `identity` | Requirement ids, baseline branch, card check |
+| `identity` | Requirement ids, card check; `branchPatterns` / `baseline` remain legacy compatibility settings |
 | `spec` | Requirement package reading and revision watching |
 | `publish` | Interface document write-back |
 | `lanes` | Lane owners (end first, repository path second) |
@@ -143,7 +146,7 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 
 | Command | Purpose |
 |---|---|
-| `/helios run <task>` | Start the default workflow (`--mode fast\|standard\|strict`) |
+| `/helios run --role <frontend\|backend\|fullstack> --branch <local-branch> <task>` | Start the default workflow (`--mode fast\|standard\|strict`, `--workflow <id>`); role and base branch are required |
 | `/helios status [runId]` / `runs [--all]` | Inspect runs |
 | `/helios approve [feedback]` / `reject <feedback>` | Decide a human gate |
 | `/helios clarify <json>` | Record structured choices by clarification ID, for example `{"CL-1":"default behavior"}` |

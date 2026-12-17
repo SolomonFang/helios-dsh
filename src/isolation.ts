@@ -43,6 +43,43 @@ function worktreeRoot(runId: string): string {
   return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios-worktrees', runId)
 }
 
+/** Canonical local branch name supplied by the operator, or undefined when invalid. */
+export function normalizeBaseBranch(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let name = value.trim()
+  if (name.startsWith('refs/heads/')) name = name.slice('refs/heads/'.length)
+  if (!name || name === '@' || name.startsWith('-') || name.endsWith('/') || name.endsWith('.')
+    || name.includes('..') || name.includes('@{') || name.includes('//') || /[\s\0~^:?*[\]\\]/.test(name)
+    || name.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) return undefined
+  return name
+}
+
+/** Commit tip of a local branch, or undefined when the branch does not exist. */
+export async function localBranchHead(cwd: string, branch: string): Promise<string | undefined> {
+  const ref = `refs/heads/${branch}`
+  const format = await gitResult(cwd, ['check-ref-format', ref])
+  if (!format.ok) return undefined
+  const tip = await gitResult(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  return tip.ok ? tip.stdout.trim() || undefined : undefined
+}
+
+/** A target whose delivery lands in a branch ref while the source checkout stays elsewhere. */
+function isRefOnlyDelivery(target: RepositoryTarget): boolean {
+  return Boolean(target.checkedOutBranch && target.sourceBranch && target.checkedOutBranch !== target.sourceBranch)
+}
+
+/** Refuse to move a branch that is checked out in another worktree. */
+async function assertRefBranchAvailable(target: RepositoryTarget): Promise<void> {
+  if (!target.sourceBranch?.startsWith('refs/heads/')) throw new Error(`Invalid delivery target branch: ${target.sourceBranch ?? '(missing)'}`)
+  const result = await gitResult(target.sourcePath, ['worktree', 'list', '--porcelain'])
+  if (!result.ok) throw new Error(`Unable to list worktrees of ${target.sourcePath}: ${combinedOutput(result.stderr, result.stdout)}`)
+  for (const line of result.stdout.split('\n')) {
+    if (line.trim() === `branch ${target.sourceBranch}`) {
+      throw new Error(`The base branch is checked out in another worktree; free it before applying: ${target.sourceBranch.replace(/^refs\/heads\//, '')} (${target.sourcePath})`)
+    }
+  }
+}
+
 async function untrackedFiles(cwd: string): Promise<string[]> {
   const { stdout } = await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])
   return stdout.split('\0').filter(safeRelativePath)
@@ -57,34 +94,59 @@ export async function availableDeliveryBranch(sourcePath: string, runId: string,
   }
 }
 
-export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath), requirementId?: string): Promise<RepositoryTarget> {
+export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath), requirementId?: string, requestedBranch?: string): Promise<RepositoryTarget> {
   const baseline = await baselineCheck
+  const baseBranch = requestedBranch === undefined ? undefined : normalizeBaseBranch(requestedBranch)
+  if (requestedBranch !== undefined && !baseBranch) throw new Error(`Invalid base branch name: ${requestedBranch}`)
+  const currentCheckout = await captureSourceBranch(sourcePath)
+  const onBaseBranch = !baseBranch || currentCheckout === `refs/heads/${baseBranch}`
   if (!baseline?.revision) {
     return { sourcePath, path: sourcePath, isolated: false, warning: '无法获得 Git 基线，已回退到原工作区，且不能执行版本一致性检查。' }
   }
-  if (!isolationEnabled) return { sourcePath, path: sourcePath, isolated: false, baseRevision: baseline.revision }
+  if (!isolationEnabled) {
+    if (!onBaseBranch) throw new Error(`Worktree isolation is disabled, so the run cannot be based on branch ${baseBranch}; the source checkout is ${currentCheckout || 'detached'}: ${sourcePath}. Enable isolation or check out that branch first.`)
+    return { sourcePath, path: sourcePath, isolated: false, baseRevision: baseline.revision, ...(baseBranch ? { baseBranch } : {}) }
+  }
   if (baseline.dirty) {
+    if (!onBaseBranch) throw new Error(`The source repository is dirty, so a clean worktree cannot be cut from branch ${baseBranch}; the source checkout is ${currentCheckout || 'detached'}: ${sourcePath}. Commit or stash pending changes first.`)
     return {
       sourcePath,
       path: sourcePath,
       isolated: false,
       baseRevision: baseline.revision,
+      ...(baseBranch ? { baseBranch } : {}),
       warning: '仓库存在未提交修改，为避免遗漏或覆盖用户改动，本次不创建 Worktree，仍在原工作区执行。',
     }
   }
   const root = worktreeRoot(runId)
   const path = join(root, `${index + 1}-${basename(sourcePath).replace(/[^a-zA-Z0-9._-]/g, '-')}`)
-  const { stdout: head } = await git(sourcePath, ['rev-parse', 'HEAD'])
+  let baseHead: string
+  let targetBranchRef: string | undefined
+  if (baseBranch) {
+    const ref = `refs/heads/${baseBranch}`
+    const tip = await localBranchHead(sourcePath, baseBranch)
+    if (!tip) throw new Error(`Base branch does not exist or has no commit: ${baseBranch} (${sourcePath})`)
+    baseHead = tip
+    targetBranchRef = ref
+  } else {
+    const { stdout: head } = await git(sourcePath, ['rev-parse', 'HEAD'])
+    baseHead = head.trim()
+    targetBranchRef = currentCheckout || undefined
+  }
   await mkdir(root, { recursive: true })
-  const baseHead = head.trim()
   const deliveryBranch = await availableDeliveryBranch(sourcePath, runId, requirementId)
-  const sourceBranch = (await gitResult(sourcePath, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
+  const sourceBranch = targetBranchRef ?? ''
+  const checkedOutBranch = baseBranch && currentCheckout !== targetBranchRef
+    ? (currentCheckout || 'detached')
+    : undefined
   try {
     await git(sourcePath, ['-c', hooksPathConfig(), 'worktree', 'add', '-b', deliveryBranch, path, baseHead])
     let sourceBranches: string[] | undefined
     try { sourceBranches = await listSourceBranches(sourcePath) } catch { /* The selector stays empty until refresh. */ }
     return { sourcePath, path, isolated: true, checkpointed: true, baseRevision: baseline.revision, baseHead,
       deliveryBase: baseHead, deliveryHead: baseHead, deliveryBranch,
+      ...(baseBranch ? { baseBranch } : {}),
+      ...(checkedOutBranch ? { checkedOutBranch } : {}),
       ...(sourceBranches?.length ? { sourceBranches } : {}),
       ...(sourceBranch ? { sourceBranch } : {}) }
   } catch (error) {
@@ -284,6 +346,8 @@ export async function switchSourceBranch(target: RepositoryTarget, branch: strin
     }
   }
   target.sourceBranch = ref
+  target.baseBranch = branch
+  delete target.checkedOutBranch
   try { target.sourceBranches = await listSourceBranches(target.sourcePath) } catch { /* Keep the previous selector list. */ }
   return (await captureGitHead(target.sourcePath)) ?? ''
 }
@@ -763,6 +827,17 @@ export async function recoverCopiedFiles(target: RepositoryTarget, intents: Copy
 
 async function checkSource(target: RepositoryTarget, expected: string): Promise<void> {
   const cwd = target.sourcePath
+  if (isRefOnlyDelivery(target)) {
+    const actual = await captureSourceBranch(cwd)
+    const expectedCheckout = target.checkedOutBranch === 'detached' ? undefined : target.checkedOutBranch
+    const tip = await gitResult(cwd, ['rev-parse', '--verify', '--quiet', `${target.sourceBranch}^{commit}`])
+    const tipMatches = tip.ok && tip.stdout.trim() === expected
+    if (actual !== expectedCheckout || !tipMatches || (await captureSourceStatus(cwd)).length
+      || await rebaseInProgress(cwd) || await mergeInProgress(cwd)) {
+      throw new Error(`Source repository changed; restore the clean original checkout and baseline branch, or start a new run: ${cwd}`)
+    }
+    return
+  }
   const branch = await currentBranch(cwd)
   // A detached HEAD is a valid source: the run records no branch and the fast
   // forward moves HEAD itself. Any other branch mismatch still blocks.
@@ -779,6 +854,15 @@ async function checkSource(target: RepositoryTarget, expected: string): Promise<
 /** Reverse only our exact fast-forward, keeping later user changes for manual recovery. */
 export async function rollbackDelivery(target: RepositoryTarget, base: string, head: string, branch: string | undefined): Promise<void> {
   if (base !== target.deliveryBase || head !== target.deliveryHead || branch !== target.sourceBranch) throw new Error('Invalid fast-forward recovery record')
+  if (isRefOnlyDelivery(target)) {
+    const tip = await gitResult(target.sourcePath, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`])
+    const current = tip.ok ? tip.stdout.trim() : ''
+    if (current === base) return
+    if (current !== head) throw new Error(`Base branch moved; cannot roll back the delivery safely: ${target.sourceBranch} (${target.sourcePath})`)
+    const restored = await gitResult(target.sourcePath, ['update-ref', branch!, base, head])
+    if (!restored.ok) throw new Error(`Unable to restore base branch ${branch}: ${combinedOutput(restored.stderr, restored.stdout)}`)
+    return
+  }
   if (await currentBranch(target.sourcePath) === (branch ?? '') && await captureGitHead(target.sourcePath) === base) return
   await checkSource(target, head)
   // A two-tree dry run (without ignore exclusions) detects untracked/ignored
@@ -801,6 +885,7 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
   }
   if (target.checkpointed) {
     await assertDeliveryCheckpoint(target)
+    if (isRefOnlyDelivery(target)) await assertRefBranchAvailable(target)
     await checkSource(target, target.deliveryBase!)
     return { target, patchPath: '', untracked: [], copied: [], copyIntents: [], patchApplied: false }
   }
@@ -866,7 +951,13 @@ export async function applyPreparedTarget(plan: ApplyPlan, journal?: (phase: 'st
     journal?.('started')
     await checkSource(target, target.deliveryBase!)
     plan.fastForwardStarted = true
-    await git(target.sourcePath, ['-c', hooksPathConfig(), 'merge', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target.deliveryHead!])
+    if (isRefOnlyDelivery(target)) {
+      await assertRefBranchAvailable(target)
+      const updated = await gitResult(target.sourcePath, ['update-ref', target.sourceBranch!, target.deliveryHead!, target.deliveryBase!])
+      if (!updated.ok) throw new Error(`Unable to fast-forward base branch ${target.sourceBranch} in ${target.sourcePath}: ${combinedOutput(updated.stderr, updated.stdout)}`)
+    } else {
+      await git(target.sourcePath, ['-c', hooksPathConfig(), 'merge', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target.deliveryHead!])
+    }
     plan.patchApplied = true
     journal?.('applied')
     return

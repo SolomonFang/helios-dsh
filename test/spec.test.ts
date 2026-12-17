@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { specConfigSchema } from '../src/domain.js'
+import { startTestRun } from './helpers.js'
 import { collectSpec, countDecisionTables, extractRequirementLinks, looksEmptyInterfaceDocument, parseDocument } from '../src/spec.js'
 
 const PRD = [
@@ -163,7 +164,7 @@ describe('spec prompt injection', () => {
     } as unknown as Context['subagents'])
     const service = new HeliosService(ctx, { isolationEnabled: () => false })
     try {
-      await service.start(agent, '需求：https://a.feishu.cn/docx/prd')
+      await startTestRun(service, agent, '需求：https://a.feishu.cn/docx/prd')
       for (let attempt = 0; attempt < 1000 && !prompts.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5))
       expect(prompts[0]).toContain('老账本的消费账单挂在国内 tab 下')
       expect(prompts[0]).toContain('| 仅国内入口 | 不显示 tab |')
@@ -196,7 +197,7 @@ describe('spec start gate', () => {
     ctx.provide('subagents', { rootOf: () => agent, startActivation: async () => { throw new Error('not expected') } } as unknown as Context['subagents'])
     const service = new HeliosService(ctx, { isolationEnabled: () => false })
     try {
-      await expect(service.start(agent, '需求：https://a.feishu.cn/docx/missing')).rejects.toThrow(/需求包读取失败/)
+      await expect(startTestRun(service, agent, '需求：https://a.feishu.cn/docx/missing')).rejects.toThrow(/需求包读取失败/)
     } finally {
       service.store.close()
       if (previousHome === undefined) delete process.env.DSH_HOME

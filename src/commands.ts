@@ -45,9 +45,8 @@ function tokenize(input: string): string[] {
 }
 
 const HELP = `Helios commands:
-  /helios run <task>                 Start the default workflow
-  /helios run --mode <mode> <task>   Start with fast, standard, or strict mode
-  /helios run --workflow <id> <task> Start a selected custom workflow
+  /helios run --role <role> --branch <branch> [--mode <mode>] [--workflow <id>] <task>
+                                     Start a run; role is frontend, backend, or fullstack and branch is the local base branch
   /helios status [runId]             Show the latest or selected run
   /helios runs                       List runs in this session
   /helios runs --all [--attention]   List runs across sessions
@@ -79,7 +78,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
     name: 'helios',
     description: 'Run and control configurable multi-agent delivery workflows',
-    input: { hint: 'run <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary' },
+    input: { hint: 'run --role <frontend|backend|fullstack> --branch <branch> <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary' },
     recordInput: false,
     async handler({ agent, rawInput }): Promise<CommandResult> {
       try {
@@ -94,20 +93,29 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
           case 'run': {
             let workflow = 'default'
             let mode: DeliveryMode | undefined
+            let role: string | undefined
+            let branch: string | undefined
             let task = remainder
             while (task.startsWith('--')) {
-              const option = /^--(workflow|mode)\s+(\S+)(?:\s+|$)/.exec(task)
+              const option = /^--(workflow|mode|role|branch|base-branch)\s+(\S+)(?:\s+|$)/.exec(task)
               if (!option) break
               if (option[1] === 'workflow') {
                 workflow = option[2] ?? ''
-              } else {
+              } else if (option[1] === 'mode') {
                 const parsed = deliveryModeSchema.safeParse(option[2])
                 if (!parsed.success) throw new Error('Mode must be fast, standard, or strict.')
                 mode = parsed.data
+              } else if (option[1] === 'role') {
+                role = option[2] ?? ''
+              } else {
+                branch = option[2] ?? ''
               }
               task = task.slice(option[0].length)
             }
-            const run = await service.start(agent, task, workflow, mode)
+            if (!role || !branch) {
+              throw new Error('Usage: /helios run --role <frontend|backend|fullstack> --branch <local-branch> [--mode fast|standard|strict] [--workflow <id>] <task>')
+            }
+            const run = await service.start(agent, task, workflow, mode, { role, baseBranch: branch })
             return { kind: 'success', text: `Started Helios run.\n${renderRun(run)}\nUse /helios status to follow progress.` }
           }
           case 'status':

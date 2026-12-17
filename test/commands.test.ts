@@ -86,12 +86,21 @@ describe('/helios command parsing', () => {
 
   it('parses run options before the task', async () => {
     const { run, calls, agent } = harness()
-    await run('/helios run --mode fast add login')
-    await run('/helios run --workflow secure-delivery harden auth')
+    await run('/helios run --role frontend --branch release/260100 --mode fast add login')
+    await run('/helios run --workflow secure-delivery --base-branch main --role backend harden auth')
     expect(calls).toEqual([
-      { method: 'start', args: [agent, 'add login', 'default', 'fast'] },
-      { method: 'start', args: [agent, 'harden auth', 'secure-delivery', undefined] },
+      { method: 'start', args: [agent, 'add login', 'default', 'fast', { role: 'frontend', baseBranch: 'release/260100' }] },
+      { method: 'start', args: [agent, 'harden auth', 'secure-delivery', undefined, { role: 'backend', baseBranch: 'main' }] },
     ])
+  })
+
+  it('requires role and base branch options before starting a run', async () => {
+    const { run, calls } = harness()
+    const missingRole = await run('/helios run --branch main add login')
+    const missingBranch = await run('/helios run --role frontend add login')
+    expect(missingRole.kind === 'error' ? missingRole.text : '').toContain('--role <frontend|backend|fullstack> --branch <local-branch>')
+    expect(missingBranch.kind === 'error' ? missingBranch.text : '').toContain('--branch <local-branch>')
+    expect(calls.filter(call => call.method === 'start')).toEqual([])
   })
 
   it('validates list filters and renders JSON', async () => {

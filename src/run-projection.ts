@@ -15,6 +15,7 @@ function clipCardText(value: string, limit: number): string {
 }
 
 const tombstoneOptionalFields = [
+  'role', 'baseBranch',
   'identity', 'spec', 'externalContext', 'publish', 'contractFreeze', 'coverage', 'specDrift', 'lanes',
   'feedback', 'error', 'baseRevision', 'initiallyDirty', 'repositoryDiscovery', 'isolationEnabled',
   'isolationRequired', 'isolationBlockId', 'isolationBlockedPaths', 'originalWorkspaceConsent',

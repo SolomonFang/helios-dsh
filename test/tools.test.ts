@@ -112,9 +112,9 @@ describe('registered Helios tools', () => {
     const { run, currentAgent, registration, service, execute } = toolHarness()
     expect(registration.tools.getAll().map(tool => tool.name)).toEqual(['helios_git_diff', 'helios_start', 'helios_status', 'helios_list', 'helios_artifact'])
 
-    const started = await execute('helios_start', { task: 'Deliver feature', workflow: 'default', mode: 'strict' }) as { id: string }
+    const started = await execute('helios_start', { task: 'Deliver feature', role: 'backend', base_branch: 'main', workflow: 'default', mode: 'strict' }) as { id: string }
     expect(started.id).toBe(run.id)
-    expect(service.start).toHaveBeenCalledWith(currentAgent, 'Deliver feature', 'default', 'strict')
+    expect(service.start).toHaveBeenCalledWith(currentAgent, 'Deliver feature', 'default', 'strict', { role: 'backend', baseBranch: 'main' })
     await execute('helios_status', { run_id: run.id })
     expect(service.get).toHaveBeenCalledWith(currentAgent, run.id)
     expect(await execute('helios_list', { kind: 'runs' })).toMatchObject({ runs: [{ id: run.id }] })
@@ -148,6 +148,8 @@ describe('registered Helios tools', () => {
     const { currentAgent, service, execute } = toolHarness()
     await execute('helios_start', {
       task: '原始需求：支持解析波兰电子发票xml文件',
+      role: 'frontend',
+      base_branch: 'release/270115',
       requirement_id: 'er-212158',
       iteration_id: '270115',
       requirement_title: '支持解析波兰电子发票xml文件-丁浩',
@@ -156,11 +158,19 @@ describe('registered Helios tools', () => {
       mode: 'standard',
     })
     expect(service.start).toHaveBeenLastCalledWith(currentAgent, '原始需求：支持解析波兰电子发票xml文件', 'default', 'standard', {
+      role: 'frontend',
+      baseBranch: 'release/270115',
       requirementId: 'er-212158',
       iterationId: '270115',
       title: '支持解析波兰电子发票xml文件-丁浩',
       platform: '中控 后端',
     })
+  })
+
+  it('requires the user role and base branch in the helios_start schema', async () => {
+    const { execute } = toolHarness()
+    await expect(execute('helios_start', { task: 'Deliver feature', base_branch: 'main' })).rejects.toThrow(/role/)
+    await expect(execute('helios_start', { task: 'Deliver feature', role: 'frontend' })).rejects.toThrow(/base_branch/)
   })
 
   it('allows ordinary modes to dispatch only when auto-dispatch is enabled', () => {

@@ -1324,4 +1324,128 @@ describe('checkpointed delivery', () => {
       await removeRepositoryTargets([target])
     }
   })
+
+  it('cuts the worktree from the selected base branch and applies by advancing that branch only', async () => {
+    const mainBranch = git(repo, ['branch', '--show-current']).trim()
+    git(repo, ['switch', '-qc', 'release/next'])
+    writeFileSync(join(repo, 'release.txt'), 'release only\n')
+    commitRepo(repo, 'release base')
+    const releaseHead = git(repo, ['rev-parse', 'HEAD']).trim()
+    git(repo, ['switch', '-q', mainBranch])
+    const target = await createRepositoryTarget(repo, 'run-selected-branch', 0, true, undefined, undefined, 'release/next')
+    try {
+      expect(target.isolated).toBe(true)
+      expect(target.baseBranch).toBe('release/next')
+      expect(target.baseHead).toBe(releaseHead)
+      expect(target.sourceBranch).toBe('refs/heads/release/next')
+      expect(target.checkedOutBranch).toBe(`refs/heads/${mainBranch}`)
+      expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('v1\n')
+      expect(readFileSync(join(target.path, 'release.txt'), 'utf8')).toBe('release only\n')
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(mainBranch)
+      writeFileSync(join(target.path, 'delivered.txt'), 'delivered\n')
+      await checkpointDelivery(target, 'deliver on selected branch')
+      const run = reviewed([target])
+      await mergeRun(run, deps())
+      expect(run.integration?.status).toBe('succeeded')
+      expect(run.deliveryState).toBe('applied')
+      expect(git(repo, ['rev-parse', 'refs/heads/release/next']).trim()).toBe(target.deliveryHead)
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(mainBranch)
+      expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v1\n')
+      expect(git(repo, ['show', 'release/next:release.txt']).trim()).toBe('release only')
+      expect(git(repo, ['show', 'release/next:delivered.txt']).trim()).toBe('delivered')
+      expect(existsSync(join(repo, 'delivered.txt'))).toBe(false)
+      expectPersistable(run)
+    } finally {
+      if (existsSync(target.path)) await removeRepositoryTargets([target])
+    }
+  })
+
+  it('refuses to create a worktree when the selected branch is missing or cannot be honoured', async () => {
+    const mainBranch = git(repo, ['branch', '--show-current']).trim()
+    await expect(createRepositoryTarget(repo, 'run-missing-branch', 0, true, undefined, undefined, 'missing')).rejects.toThrow(/Base branch does not exist/)
+    git(repo, ['branch', 'release/dirty'])
+    await expect(createRepositoryTarget(repo, 'run-non-isolated', 0, false, undefined, undefined, 'release/dirty'))
+      .rejects.toThrow(/cannot be based on branch release\/dirty/)
+    writeFileSync(join(repo, 'app.txt'), 'pending user change\n')
+    await expect(createRepositoryTarget(repo, 'run-dirty-other-branch', 0, true, undefined, undefined, 'release/dirty'))
+      .rejects.toThrow(/repository is dirty/)
+    const fallback = await createRepositoryTarget(repo, 'run-dirty-same-branch', 0, true, undefined, undefined, mainBranch)
+    expect(fallback).toMatchObject({ isolated: false, path: repo, baseBranch: mainBranch })
+    expect(fallback.warning).toContain('Worktree')
+  })
+
+  it('rolls back a ref-only fast-forward when a later repository fails to apply', async () => {
+    const mainBranch = git(repo, ['branch', '--show-current']).trim()
+    git(repo, ['branch', 'release'])
+    const targetA = await createRepositoryTarget(repo, 'run-ref-rollback-a', 0, true, undefined, undefined, 'release')
+    const repoB = join(root, 'repo-b-ref')
+    initRepo(repoB)
+    const mainBranchB = git(repoB, ['branch', '--show-current']).trim()
+    git(repoB, ['branch', 'release'])
+    const targetB = await createRepositoryTarget(repoB, 'run-ref-rollback-b', 0, true, undefined, undefined, 'release')
+    try {
+      writeFileSync(join(targetA.path, 'app.txt'), 'delivered a\n')
+      await checkpointDelivery(targetA, 'deliver a')
+      writeFileSync(join(targetB.path, 'app.txt'), 'delivered b\n')
+      await checkpointDelivery(targetB, 'deliver b')
+      const beforeA = git(repo, ['rev-parse', 'refs/heads/release']).trim()
+      const beforeB = git(repoB, ['rev-parse', 'refs/heads/release']).trim()
+      const run = reviewed([targetA, targetB])
+      let dirtied = false
+      await mergeRun(run, deps({
+        persist: () => {
+          if (!dirtied && run.integration?.resumePoints?.length === 2) {
+            dirtied = true
+            writeFileSync(join(repoB, 'user-edit.txt'), 'user change\n')
+          }
+        },
+      }))
+      expect(run.integration?.status).toBe('failed')
+      expect(run.integration?.rollback).toMatchObject({ attempted: true, complete: true })
+      expect(run.deliveryState).toBe('pending')
+      expect(git(repo, ['rev-parse', 'refs/heads/release']).trim()).toBe(beforeA)
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(mainBranch)
+      expect(git(repoB, ['rev-parse', 'refs/heads/release']).trim()).toBe(beforeB)
+      expect(git(repoB, ['branch', '--show-current']).trim()).toBe(mainBranchB)
+      expect(existsSync(join(repo, 'delivered.txt'))).toBe(false)
+      expect(readFileSync(join(repoB, 'user-edit.txt'), 'utf8')).toBe('user change\n')
+      expectPersistable(run)
+    } finally {
+      if (existsSync(targetA.path)) await removeRepositoryTargets([targetA])
+      if (existsSync(targetB.path)) await removeRepositoryTargets([targetB])
+    }
+  })
+
+  it('keeps a selected-branch delivery applicable after rejecting a rebase onto an unrelated base', async () => {
+    const mainBranch = git(repo, ['branch', '--show-current']).trim()
+    git(repo, ['switch', '-qc', 'release/rebase'])
+    writeFileSync(join(repo, 'release-only.txt'), 'release\n')
+    commitRepo(repo, 'release base')
+    git(repo, ['switch', '-q', mainBranch])
+    const target = await createRepositoryTarget(repo, 'run-ref-rebase', 0, true, undefined, undefined, 'release/rebase')
+    try {
+      writeFileSync(join(target.path, 'delivered.txt'), 'delivered\n')
+      await checkpointDelivery(target, 'deliver from release base')
+      const run = reviewed([target])
+      await rebaseRun(run, deps())
+      expect(run.integration?.status).toBe('failed')
+      expect(run.integration?.message).toMatch(/neither the rebase target/)
+      const updated = run.repositoryTargets[0]!
+      expect(updated.checkedOutBranch).toBe(`refs/heads/${mainBranch}`)
+      expect(updated.baseBranch).toBe('release/rebase')
+      expect(updated.sourceBranch).toBe('refs/heads/release/rebase')
+      expect(updated.deliveryHead).toBe(target.deliveryHead)
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(mainBranch)
+      expect(readFileSync(join(target.path, 'delivered.txt'), 'utf8')).toBe('delivered\n')
+      await mergeRun(run, deps())
+      expect(run.integration?.status).toBe('succeeded')
+      expect(run.deliveryState).toBe('applied')
+      expect(git(repo, ['rev-parse', 'refs/heads/release/rebase']).trim()).toBe(target.deliveryHead)
+      expect(git(repo, ['branch', '--show-current']).trim()).toBe(mainBranch)
+      expect(git(repo, ['show', 'release/rebase:delivered.txt']).trim()).toBe('delivered')
+      expect(existsSync(join(repo, 'release-only.txt'))).toBe(false)
+    } finally {
+      if (existsSync(target.path)) await removeRepositoryTargets([target])
+    }
+  })
 })

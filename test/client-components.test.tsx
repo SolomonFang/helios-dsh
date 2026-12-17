@@ -101,6 +101,28 @@ describe('run card DOM interactions', () => {
     expect(container.textContent).toContain('remote approval failed')
     expect(container.querySelector('textarea')?.value).toBe('Keep this feedback')
   })
+
+  it('shows the confirmed user role, base branch and target base branch', async () => {
+    const run = waitingRun()
+    run.role = 'frontend'
+    run.baseBranch = 'release/260100'
+    run.preflight = {
+      workspace: '/repo', stages: [], repositoryCount: 1, repositoryScanComplete: true,
+      hasGitBaseline: true, warnings: [], checkedAt: run.updatedAt,
+    }
+    run.repositoryTargets = [{
+      sourcePath: '/repo', path: '/worktree', isolated: true, baseBranch: 'release/260100',
+      checkpointed: true, baseHead: '1'.repeat(40), deliveryBase: '1'.repeat(40), deliveryHead: '2'.repeat(40),
+      deliveryBranch: 'helios-demo', sourceBranch: 'refs/heads/release/260100',
+    }]
+    await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
+    const text = container.textContent ?? ''
+    expect(text).toContain('User role')
+    expect(text).toContain('Frontend')
+    expect(text).toContain('Base branch')
+    expect(text).toContain('release/260100')
+    expect(text).toContain('Based on branch release/260100')
+  })
 })
 
 function settingsHarness() {

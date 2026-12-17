@@ -41,6 +41,10 @@
 
 ### Added
 
+- **进入开发链前确认角色与基线分支**：`helios_start`、`/helios run` 和自动派工指引现在强制要求两项输入：当前用户角色（`frontend` 前端 / `backend` 后端 / `fullstack` 全栈）和要基于哪个本地分支开发（`base_branch` / `--branch`）。缺失或无效会在创建运行前拒绝；主 AI 遇到未说明的情况会先询问用户，不再假定全栈或默认当前分支。角色写入运行快照并按阶段与语言生成不同的任务重点：前端聚焦页面、交互、客户端状态与接口消费，后端聚焦服务端逻辑、接口、数据、权限与迁移，全栈端到端负责各层实现与联调；角色说明也进入冲突修复提示词，运行卡片和结果摘要展示角色与基线分支。
+
+- **从所选分支切出隔离 Worktree**：新建的隔离目标严格以用户确认的本地分支提交为起点执行 `git worktree add`，即使源仓库当前检出的是另一分支或分离头，也不切换用户的检出分支。需求与设计提示词会说明代码以所选基线分支为准；所选分支不存在、关闭隔离或工作区脏且当前不在该分支时会拒绝准备目标。应用交付时，若源仓库正检出该基线分支则快进分支和工作区，否则用原子引用更新只推进该分支，当前工作区保持不变；基线分支移动、源工作区变化或目标分支已被其他 Worktree 检出会阻止应用，失败回滚与中断恢复按同样规则还原引用。
+
 - **全局中文表述校准**：Helios 插件通过 `ctx.systemPrompt.section` 注册全局系统提示词段 `helios:chinese-writing-guidance`，要求主 Agent、阶段子 Agent 以及测试与冲突修复子 Agent 在生成技术文档、代码注释、评审发现和相互传递信息时使用自然且成分完整的中文句法，并在写入文件或发送消息前回读检查。该段落是通用表达质量的补充，不替代项目约定；各预设仍通过 `@deepseek-ai/dsh-agent-instructions` 自动读取项目里的 `AGENTS.md` 等指令文件，两者同时生效。该段落也不依赖阶段 `instructions`，项目或用户的 `.helios.yml` 覆盖阶段提示词时不会丢失。
 
 - **Rebase approved deliveries onto a selected source branch**: completed isolated deliveries now expose local source branches on the card. Choosing another branch switches the clean source checkout to it and replays the approved delivery commit there; an unchanged patch carries development, review and approval revision records to the new commit. A conflict fix that changes delivered content leaves approvals pinned and requires an explicit “Confirm rebase result” (`/helios revalidate`) before apply. `/helios branches` refreshes the selector, and `/helios rebase [branch...]` remains available from the command line. Legacy uncheckpointed rebases keep their existing behavior.

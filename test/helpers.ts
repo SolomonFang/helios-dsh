@@ -1,6 +1,20 @@
 import { runSnapshotSchema, type RunSnapshot, type StageExecution } from '../src/domain.js'
+import type { DeliveryMode } from '../src/domain.js'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { HeliosService, StartRunInput } from '../src/runner.js'
 
 export const RUN_ID = '00000000-0000-4000-8000-000000000001'
+
+export function startTestRun(
+  service: Pick<HeliosService, 'start'>,
+  agent: Agent,
+  task: string,
+  workflowId = 'default',
+  mode?: DeliveryMode,
+  intake: StartRunInput = {},
+): Promise<RunSnapshot> {
+  return service.start(agent, task, workflowId, mode, { role: 'fullstack', baseBranch: 'main', ...intake })
+}
 
 const stage = (agent: string, overrides: Record<string, unknown> = {}) => ({
   agent,

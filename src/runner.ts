@@ -19,7 +19,8 @@ import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, typ
 import type { RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from './identity.js'
-import { isAncestor, resolveBaselineBranch } from './identity-git.js'
+import { runGitResult } from './git.js'
+import { normalizeUserRole } from './roles.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
 import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isReviewStage, isTestingStage } from './stage-kind.js'
@@ -29,7 +30,7 @@ import { bindPassedChecksToHost } from './execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from './child-events.js'
 import { applyClarificationAnswers, formatClarificationFeedback } from './clarify.js'
 import { discoverRepositories } from './repository.js'
-import { checkpointDelivery, removeRepositoryTargets } from './isolation.js'
+import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
@@ -63,6 +64,12 @@ export interface HeliosRuntimeOptions {
   isolationRequired?: () => boolean
   maxConcurrentRuns?: () => number
   conflictFixPrompt?: () => string
+}
+
+/** Input collected before entering the delivery chain: operator role, base branch and optional card identity. */
+export interface StartRunInput extends RequirementIdentityInput {
+  role?: string
+  baseBranch?: string
 }
 
 function cwdOf(agent: Agent): string {
@@ -171,11 +178,40 @@ export class HeliosService extends TypertRemoteService {
     return resolved
   }
 
-  async start(agent: Agent, task: string, workflowId = 'default', mode?: DeliveryMode, intake?: RequirementIdentityInput): Promise<RunSnapshot> {
+  async start(agent: Agent, task: string, workflowId = 'default', mode?: DeliveryMode, intake?: StartRunInput): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot start another Helios workflow.')
       if (!task.trim()) throw new Error('Task must not be empty.')
       if (task.length > 100000) throw new Error('Task exceeds 100,000 characters.')
+      const language = this.language()
+      const rawRole = typeof intake?.role === 'string' ? intake.role.trim() : ''
+      if (!rawRole) {
+        throw new Error(pick(language,
+          '进入 Helios 开发链前必须确认当前用户角色（前端 frontend、后端 backend、全栈 fullstack）。请先询问用户，不要自行假定。',
+          'Confirm the current user role (frontend, backend or fullstack) before starting the Helios delivery chain. Ask the user; never assume it.',
+        ))
+      }
+      const role = normalizeUserRole(rawRole)
+      if (!role) {
+        throw new Error(pick(language,
+          `无效的用户角色：${rawRole}。请使用 frontend（前端）、backend（后端）或 fullstack（全栈）。`,
+          `Invalid user role: ${rawRole}. Use frontend, backend or fullstack.`,
+        ))
+      }
+      const rawBranch = typeof intake?.baseBranch === 'string' ? intake.baseBranch.trim() : ''
+      if (!rawBranch) {
+        throw new Error(pick(language,
+          '进入 Helios 开发链前必须确认本次基于哪个分支开发（base_branch）。请先询问用户，不要默认当前分支。',
+          'Confirm which branch this run should be based on (base_branch) before starting the Helios delivery chain. Ask the user; never assume the current branch.',
+        ))
+      }
+      const baseBranch = normalizeBaseBranch(rawBranch)
+      if (!baseBranch) {
+        throw new Error(pick(language,
+          `无效的基线分支名：${rawBranch}。请提供本地分支名，例如 main 或 release/260100。`,
+          `Invalid base branch name: ${rawBranch}. Supply a local branch name such as main or release/260100.`,
+        ))
+      }
       const selectedMode = deliveryModeSchema.parse(mode ?? (workflowId === 'default' ? this.options.defaultMode?.() ?? 'standard' : 'standard'))
       if (workflowId !== 'default' && mode && mode !== 'standard') {
         throw new Error('Fast and strict modes are only available with the default workflow; custom workflows keep their configured transitions.')
@@ -188,6 +224,25 @@ export class HeliosService extends TypertRemoteService {
         throw new Error(`An active run already exists for this task: ${duplicate.id} (${duplicate.status}). Resume or cancel it before starting a duplicate.`)
       }
       const workspace = sessionCwd(this.ctx, agent)
+      const probe = await runGitResult(workspace, ['rev-parse', '--is-inside-work-tree'])
+      if (probe.ok && probe.stdout.trim() === 'true') {
+        if (!await localBranchHead(workspace, baseBranch)) {
+          throw new Error(pick(language,
+            `基线分支不存在或没有提交：${baseBranch}（${workspace}）。请确认本地已创建该分支，或改选其他分支。`,
+            `Base branch does not exist or has no commit: ${baseBranch} (${workspace}). Create the local branch or choose another branch.`,
+          ))
+        }
+        const isolationEnabled = this.options.isolationEnabled?.() ?? true
+        if (!isolationEnabled) {
+          const checkout = (await runGitResult(workspace, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim()
+          if (checkout !== `refs/heads/${baseBranch}`) {
+            throw new Error(pick(language,
+              `Worktree 隔离已关闭，当前检出不是所选分支 ${baseBranch}（${workspace}）。请启用隔离、切换到该分支或改选分支。`,
+              `Worktree isolation is disabled and the source checkout is not on the selected branch ${baseBranch} (${workspace}). Enable isolation, check out that branch, or choose another branch.`,
+            ))
+          }
+        }
+      }
       const config = this.config(agent, workspace)
       let suppliedIdentity: ParsedIdentity | undefined
       try {
@@ -199,7 +254,7 @@ export class HeliosService extends TypertRemoteService {
           `Invalid requirement-card fields from the analyzing agent: ${message}. Supply requirement_id, iteration_id and requirement_title together, or omit all of them.`,
         ))
       }
-      const resolvedIdentity = await this.resolveIdentity(workspace, task.trim(), config.identity, suppliedIdentity)
+      const resolvedIdentity = await this.resolveIdentity(task.trim(), config.identity, suppliedIdentity, baseBranch)
       const identity = resolvedIdentity.identity
       const specIntake = config.spec.enabled
         ? await collectSpec({
@@ -251,6 +306,8 @@ export class HeliosService extends TypertRemoteService {
         workflowId,
         mode: selectedMode,
         task: task.trim(),
+        role,
+        baseBranch,
         ...(identity ? { identity } : {}),
         ...(specIntake ? { spec: specIntake.bundle } : {}),
         ...(externalContext ? { externalContext } : {}),
@@ -285,14 +342,13 @@ export class HeliosService extends TypertRemoteService {
   }
 
   /**
-   * Read the requirement identity and map the iteration id to a Git baseline.
+   * Read the requirement identity and attach the operator-selected base branch.
    *
    * A configured `require` turns a missing identity into a hard block before the
-   * run exists. Baseline problems follow `identity.baseline`: warn (default) or
-   * block. Git failures never block, because an unavailable repository is an
-   * infrastructure problem, not a wrong requirement.
+   * run exists. The explicit base branch is authoritative; legacy branch
+   * pattern candidates are still recorded for display and older snapshots.
    */
-  private async resolveIdentity(workspace: string, task: string, settings: IdentityConfig, supplied?: ParsedIdentity): Promise<{ identity?: RunIdentity; cardText?: string }> {
+  private async resolveIdentity(task: string, settings: IdentityConfig, supplied: ParsedIdentity | undefined, baseBranch: string): Promise<{ identity?: RunIdentity; cardText?: string }> {
     const language = this.language()
     let cardText: string | undefined
     const parsed = supplied ?? parseRequirementIdentity(task, settings.titlePattern)
@@ -311,6 +367,7 @@ export class HeliosService extends TypertRemoteService {
       ...(parsed.platform ? { platform: parsed.platform } : {}),
       title: parsed.title,
       baselineCandidates: expandBranchCandidates(parsed, settings.branchPatterns),
+      baselineBranch: baseBranch,
       warnings: [],
     }
     if (settings.cardCheck.enabled) {
@@ -339,35 +396,6 @@ export class HeliosService extends TypertRemoteService {
         identity.warnings.push(message)
       }
     }
-    if (settings.baseline === 'off' || !identity.baselineCandidates.length) return { identity, ...(cardText ? { cardText } : {}) }
-    const resolution = await resolveBaselineBranch(workspace, identity.baselineCandidates)
-    if (resolution.branch) {
-      identity.baselineBranch = resolution.branch
-      const ancestor = await isAncestor(workspace, resolution.branch)
-      if (ancestor === false) {
-        const message = pick(language,
-          `当前 HEAD 不是基线分支 ${resolution.branch} 的后代，可能从错误的分支开始开发。`,
-          `HEAD is not a descendant of the baseline branch ${resolution.branch}; the run may have started from the wrong branch.`,
-        )
-        if (settings.baseline === 'block') throw new Error(message)
-        identity.warnings.push(message)
-      }
-      return { identity, ...(cardText ? { cardText } : {}) }
-    }
-    if (resolution.error && resolution.error !== 'not a Git work tree') {
-      identity.warnings.push(pick(language,
-        `无法解析基线分支：${resolution.error}`,
-        `Could not resolve the baseline branch: ${resolution.error}`,
-      ))
-      return { identity, ...(cardText ? { cardText } : {}) }
-    }
-    const matched = resolution.matches.length ? resolution.matches.join('、') : '无'
-    const message = pick(language,
-      `迭代号 ${identity.iterationId} 无法映射到唯一基线分支（候选：${identity.baselineCandidates.join('、')}；匹配：${matched}）。`,
-      `Iteration ${identity.iterationId} does not map to a unique baseline branch (candidates: ${identity.baselineCandidates.join(', ')}; matches: ${matched}).`,
-    )
-    if (settings.baseline === 'block') throw new Error(message)
-    identity.warnings.push(message)
     return { identity, ...(cardText ? { cardText } : {}) }
   }
 

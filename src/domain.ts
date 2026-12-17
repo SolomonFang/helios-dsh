@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { DEFAULT_BRANCH_PATTERNS, DEFAULT_IDENTITY_PATTERN, compileIdentityPattern } from './identity.js'
+import { userRoles } from './roles.js'
 
 const idSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter')
 const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])])
@@ -7,6 +8,8 @@ const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])
 export const deliveryModes = ['fast', 'standard', 'strict'] as const
 export const deliveryModeSchema = z.enum(deliveryModes)
 export type DeliveryMode = z.infer<typeof deliveryModeSchema>
+export const userRoleSchema = z.enum(userRoles)
+export type UserRole = z.infer<typeof userRoleSchema>
 
 const agentInputSchema = z.object({
   description: z.string().min(1),
@@ -500,6 +503,12 @@ export const repositoryTargetSchema = z.object({
   // New runs pin isolated stage results to commits on a dedicated delivery branch.
   checkpointed: z.boolean().optional(),
   sourceBranch: z.string().optional(),
+  // Branch the isolated worktree was cut from (the operator's chosen base).
+  baseBranch: z.string().min(1).max(200).optional(),
+  // Set when the source checkout was on another branch (or detached) at
+  // creation: applying then advances `sourceBranch` by ref without switching
+  // the user's checkout. `detached` records a detached source checkout.
+  checkedOutBranch: z.union([z.string().min(1).max(300), z.literal('detached')]).optional(),
   // Local branches that can become the rebase target. Branches checked out in
   // another worktree are omitted because Git cannot switch to them safely.
   sourceBranches: z.array(z.string().min(1).max(200)).max(200).optional(),
@@ -732,6 +741,10 @@ export const runSnapshotSchema = z.object({
   workflowId: idSchema,
   mode: deliveryModeSchema.default('standard'),
   task: z.string().min(1).max(100000),
+  // Operator role and the branch selected before entering the chain. Optional
+  // only so snapshots saved by earlier versions keep loading.
+  role: userRoleSchema.optional(),
+  baseBranch: z.string().min(1).max(200).optional(),
   identity: runIdentitySchema.optional(),
   spec: specBundleSchema.optional(),
   externalContext: externalContextSchema.optional(),

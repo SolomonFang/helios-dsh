@@ -86,7 +86,7 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
   }
   for (const sourcePath of paths) {
     if (prepared.has(sourcePath)) continue
-    const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run))
+    const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), run.baseBranch)
     targets.push(target)
     if (!context.canPrepare()) return false
     if (context.isolationRequired() && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {

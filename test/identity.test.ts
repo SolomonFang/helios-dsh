@@ -12,7 +12,7 @@ import { DEFAULT_IDENTITY_PATTERN, compileIdentityPattern, expandBranchCandidate
 import { isAncestor, resolveBaselineBranch } from '../src/identity-git.js'
 import { publicRun } from '../src/format.js'
 import { HeliosService } from '../src/runner.js'
-import { makeRun } from './helpers.js'
+import { makeRun, startTestRun } from './helpers.js'
 
 const title = 'er-1002【260100】【APP】示例功能显示优化'
 
@@ -266,10 +266,18 @@ describe('identity at run start', () => {
   it('blocks the run when card verification is enabled without a command', async () => {
     writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  cardCheck:', '    enabled: true'].join('\n'))
     const agent = setup()
-    await expect(service!.start(agent, title)).rejects.toThrow(/需求卡校验失败/)
+    await expect(startTestRun(service!, agent, title)).rejects.toThrow(/需求卡校验失败/)
   })
 
-  it('blocks when HEAD is not a descendant of the required baseline', async () => {
+  it('requires a role and a base branch before creating a run', async () => {
+    const agent = setup()
+    await expect(service!.start(agent, title)).rejects.toThrow(/必须确认当前用户角色/)
+    await expect(service!.start(agent, title, 'default', undefined, { role: 'qa', baseBranch: 'main' })).rejects.toThrow(/无效的用户角色/)
+    await expect(service!.start(agent, title, 'default', undefined, { role: 'frontend' })).rejects.toThrow(/必须确认本次基于哪个分支/)
+    await expect(service!.start(agent, title, 'default', undefined, { role: 'frontend', baseBranch: '-bad' })).rejects.toThrow(/无效的基线分支名/)
+  })
+
+  it('uses the explicit base branch instead of legacy branch patterns', async () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
     git('init', '-q', '-b', 'main')
     git('config', 'user.email', 'test@example.com')
@@ -284,13 +292,18 @@ describe('identity at run start', () => {
     git('checkout', '-q', 'main')
     writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  baseline: block', '  branchPatterns: ["release/{iter}"]'].join('\n'))
     const agent = setup()
-    await expect(service!.start(agent, title)).rejects.toThrow(/不是基线分支 release\/260100 的后代/)
+    await expect(service!.start(agent, title, 'default', undefined, { role: 'frontend', baseBranch: 'missing-branch' })).rejects.toThrow(/基线分支不存在/)
+    const started = await service!.start(agent, title, 'default', undefined, { role: 'frontend', baseBranch: 'refs/heads/main' })
+    expect(started.role).toBe('frontend')
+    expect(started.baseBranch).toBe('main')
+    expect(started.identity?.baselineBranch).toBe('main')
+    expect(started.preflight?.warnings.join('\n') ?? '').not.toContain('不是基线分支')
   })
 
   it('blocks the run when identity is required but the title has no ids', async () => {
     writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  require: true'].join('\n'))
     const agent = setup()
-    await expect(service!.start(agent, '普通的一句话需求')).rejects.toThrow(/无法从任务文本解析需求号与迭代号/)
+    await expect(startTestRun(service!, agent, '普通的一句话需求')).rejects.toThrow(/无法从任务文本解析需求号与迭代号/)
   })
 })
 

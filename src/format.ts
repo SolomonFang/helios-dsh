@@ -3,6 +3,7 @@ import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot,
 import { contractSummary } from './contract.js'
 import { clarificationValue } from './clarify.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { roleLabel } from './roles.js'
 import { acceptanceGaps, verificationPlan, verificationResult } from './verification.js'
 
 export function formatAcceptanceCriterion(criterion: AcceptanceCriterion, language: HeliosLanguage = 'zh'): string {
@@ -89,6 +90,8 @@ export function publicRun(run: RunSnapshot) {
     id: run.id,
     workflow: run.workflowId,
     mode: run.mode,
+    role: run.role ?? null,
+    baseBranch: run.baseBranch ?? null,
     identity: run.identity ? identityJson(run.identity) : null,
     ...(run.spec ? { spec: { ...run.spec, content: run.spec.content ?? null, interfaceContent: run.spec.interfaceContent ?? null } } : {}),
     status: run.status,
@@ -101,6 +104,7 @@ export function publicRun(run: RunSnapshot) {
       sourcePath: target.sourcePath,
       path: target.path,
       isolated: target.isolated,
+      ...(target.baseBranch ? { baseBranch: target.baseBranch } : {}),
       ...(target.baseRevision ? { baseRevision: target.baseRevision } : {}),
       ...(target.checkpointed && target.deliveryBranch && target.deliveryBase && target.deliveryHead
         ? { deliveryBranch: target.deliveryBranch, baseSha: target.deliveryBase, deliverySha: target.deliveryHead } : {}),
@@ -204,6 +208,8 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
       `- Requirement: ${run.identity.requirementId} (iteration ${run.identity.iterationId}${run.identity.platform ? `, platform ${run.identity.platform}` : ''}${run.identity.baselineBranch ? `, baseline ${run.identity.baselineBranch}` : ''})`,
     )] : []),
     L(`- 交付模式：${run.mode}`, `- Delivery mode: ${run.mode}`),
+    ...(run.role ? [L(`- 当前用户角色：${roleLabel(run.role, 'zh')}`, `- Current user role: ${roleLabel(run.role, 'en')}`)] : []),
+    ...(run.baseBranch ? [L(`- 开发基线分支：${run.baseBranch}`, `- Base branch for development: ${run.baseBranch}`)] : []),
     L(`- 完成时间：${run.updatedAt}`, `- Completed at: ${run.updatedAt}`),
     L(`- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`, `- Testing stage: ${actual.testing === 'performed' ? 'executed' : 'skipped'}`),
     L(`- 最终人工验收：${actual.finalApproval === 'performed' ? '已执行' : '已跳过'}`, `- Final human acceptance: ${actual.finalApproval === 'performed' ? 'executed' : 'skipped'}`),
@@ -273,6 +279,8 @@ export function renderRun(run: RunSnapshot): string {
     `Run: ${value.id}`,
     `Workflow: ${value.workflow}`,
     `Mode: ${value.mode}`,
+    ...(value.role ? [`Role: ${roleLabel(value.role, 'en')}`] : []),
+    ...(value.baseBranch ? [`Base branch: ${value.baseBranch}`] : []),
     `Status: ${value.status}`,
     `Verification plan: testing stage ${value.verificationPlan.testing}, final human approval ${value.verificationPlan.finalApproval}`,
     ...(value.verificationResult ? [`Verification result: testing stage ${value.verificationResult.testing}, final human approval ${value.verificationResult.finalApproval}`] : []),

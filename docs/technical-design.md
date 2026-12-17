@@ -14,9 +14,9 @@
 |---|---|---|
 | 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
 | 编排 | src/runner.ts | `HeliosService`：启动、阶段循环、审批、门禁、聚合、重试、恢复 |
-| 编排辅助 | src/prompt.ts、src/prompt-presets.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建与内置提示词预设、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
+| 编排辅助 | src/prompt.ts、src/prompt-presets.ts、src/roles.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建与内置提示词预设、角色规范化与分工指引、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
 | 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
-| 身份 | src/identity.ts、src/identity-git.ts | 标题解析、分支候选、基线祖先校验 |
+| 身份 | src/identity.ts、src/identity-git.ts | 标题解析与旧快照的分支候选、祖先校验辅助 |
 | 需求包 | src/spec.ts、src/card-check.ts | 文档/表格读取、章节与空栏、外部需求卡命令 |
 | 契约 | src/contract.ts、src/clarify.ts | 决策表完备性、未定义组合、默认假设 |
 | 设计 | src/coverage.ts、src/lanes.ts | 改动面矩阵、泳道计划、契约冻结 |
@@ -55,6 +55,7 @@ requirements → design → [人工批准] → development → review → testin
 | 字段 | 说明 |
 |---|---|
 | id / sessionId / workflowId / mode / task | 运行标识与冻结的流程快照 |
+| role / baseBranch | 启动前由用户确认的当前用户角色（frontend/backend/fullstack）与开发基线分支；旧快照可以缺省 |
 | status / currentStage | `queued/running/waiting_approval/paused/completed/cancelled/failed` |
 | identity | 需求号、迭代号、平台、基线分支、需求卡核验结果 |
 | spec | 需求包：资源三态、章节、空栏、元数据、决策表数量、findings |
@@ -65,7 +66,7 @@ requirements → design → [人工批准] → development → review → testin
 | publish | 接口文档回写记录：状态、revision、hash、旧段、读回问题 |
 | clarifications | 决策表缺口的默认假设（问题、选项、默认值） |
 | stages | 每阶段的尝试历史、仓库执行、产物与证据 |
-| repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态 |
+| repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态。目标记录 `baseBranch`（切出 Worktree 的分支）与 `baseHead`（该分支提交）；若创建时源仓库检出的是其他分支或分离头，还记录 `checkedOutBranch`，应用时只推进所选分支引用 |
 | preflight | 仓库扫描、Git 基线、启动告警 |
 
 阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`repositoryRoles`、`repositoryComparisons`、`repositoryExclusions`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。`repositoryPaths` 仅表示改动目标；每个仓库的 `repositoryRoles` 必须与 `repositoryPaths`/`repositoryExclusions` 一致；基线/对照仓放在 `repositoryExclusions`，同一路径不得同时出现在两者中，宿主会在所有阶段校验。
@@ -74,11 +75,12 @@ requirements → design → [人工批准] → development → review → testin
 
 ### G0 身份与需求卡
 
+- 角色与基线分支（必填）：主 AI 调用 `helios_start`、用户执行 `/helios run` 前必须确认当前用户角色（`frontend` 前端 / `backend` 后端 / `fullstack` 全栈）和 `base_branch`；缺失或无效直接拒绝创建运行，不提供默认值。角色归一化后写入 `run.role`，并按角色和阶段把不同任务范围注入每个阶段提示词与冲突修复提示词。
+- 基线分支校验：主仓库是 Git 仓库时，`base_branch` 必须是本地存在且有提交的分支；需求阶段选定改动仓库后，每个目标仓库在切 Worktree 前再次校验该分支。非 Git 目录保留原有回退告警；关闭隔离或工作区脏且当前检出不是所选分支时拒绝准备目标。
 - 主 AI 建卡前分析需求并提取结构化字段 `requirement_id` / `iteration_id` / `requirement_title` / `platform`，通过 `helios_start` 传入；Host 校验三者（需求号、迭代号、标题）完整且合法，拒绝半套字段并规范化。
 - 文本标题解析（可配置正则，必须有 `req`/`iter` 命名分组）只在调用方未提供结构化身份字段时作为直接命令/历史记录兜底；身份缺失时按 `identity.require` 决定是否阻塞。
 - 需求卡校验：`identity.cardCheck.command` 为 argv 模板（`{reqId}`/`{project}` 替换），输出 JSON；命令为空、失败、超时均阻塞。
-- 基线分支：候选 pattern 替换 `{iter}`/`{reqId}` 后在真实仓库查找，唯一命中才采用；命中 0 个或多个按 `baseline` 处理。
-- 祖先校验：HEAD 不是基线分支后代时告警或阻塞。
+- 基线分支：显式 `base_branch` 是唯一权威来源，并写入 `run.baseBranch` 与 `run.identity.baselineBranch`。`identity.branchPatterns` 只继续填充历史字段 `baselineCandidates`；`identity.baseline` 与祖先校验不再参与新运行的分支选择。
 
 ### 需求包（Intake）
 
@@ -147,7 +149,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ```yaml
 repositoryRoots: []
-identity: { require, titlePattern, branchPatterns, baseline, cardCheck }
+identity: { require, titlePattern, branchPatterns, baseline, cardCheck }  # branchPatterns/baseline 仅兼容旧快照
 spec:     { enabled, cli, timeoutMs, onUnreadable, maxChars, watchRevision }
 publish:  { mode, cli, timeoutMs }
 lanes:    { owners }
@@ -158,6 +160,7 @@ workflows:{ <id>: { entry, stages } }
 
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
+- 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入，不是配置默认值；配置不能替调用方省略这两个必填项。
 - Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认模式、隔离策略、并发数。
 - 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`）。该段规定中文技术写作要求，由 DSH 的全局系统提示层自动传给主 Agent、阶段子 Agent 与冲突修复子 Agent；它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
 - 这段全局要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`；项目指令与全局要求同时生效。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
@@ -172,11 +175,13 @@ workflows:{ <id>: { entry, stages } }
 
 ## 8. 隔离与交付
 
-- 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；开发成功后 Host 提交并记录 SHA。
+- 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；Worktree 从所选 `baseBranch` 的当前提交切出并记录为 `baseHead` / `deliveryBase`，不要求源仓库当前检出该分支。开发成功后 Host 提交并记录 SHA。
+- 若源仓库检出的是其他分支或分离头，目标记录 `checkedOutBranch`；应用时通过 `git update-ref` 原子快进所选分支引用，当前检出与工作区保持不变，并挡住该分支已在其他 Worktree 检出的情况。工作区与所选分支相同时沿用原快进行为。
 - 评审与测试记录各自检查的版本；最终验收要求版本仍然新鲜。
-- 应用：源分支仍在基线且工作区干净时，快进到交付提交。
+- 应用：源仓库版本仍与启动基线一致、所选分支未移动且工作区干净时，应用交付；任一漂移会阻止应用。回滚按同一判定恢复原分支引用或工作区。
 - 基线前进 / 切换目标分支：可基于源仓库当前分支或所选本地分支变基已批准的交付提交；补丁内容不变时审批记录自动重新锚定到新提交，冲突解决改变内容时需人工确认变基结果后才能应用。冲突修复 Agent 同时支持旧版未 checkpoint 交付和 checkpoint 交付的变基冲突。
 - 回滚：写前记录恢复点，合并失败可回滚；丢弃 Worktree 不影响已创建的交付提交。
+- 非 Git 或脏仓库回退原工作区时仍保留风险提示；若所选基线分支与当前检出不同，关闭隔离或工作区脏会阻止准备目标，而不是在错误分支继续。
 
 ## 9. 安全边界
 

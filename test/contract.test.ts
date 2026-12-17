@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { contractSummary, evaluateContract } from '../src/contract.js'
 import { contractSchema, stageOutputSchema } from '../src/domain.js'
-import { makeExecution, makeRun } from './helpers.js'
+import { makeExecution, makeRun, startTestRun } from './helpers.js'
 
 const table = (rows: Array<{ when: Record<string, string>; then: string }>) => contractSchema.parse({
   dimensions: [
@@ -228,7 +228,7 @@ describe('contract at run time', () => {
     const service = new HeliosService(ctx, { isolationEnabled: () => false })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const started = await service.start(agent, '按入口显示 tab', 'one-shot')
+      const started = await startTestRun(service, agent, '按入口显示 tab', 'one-shot')
       let run = await service.get(agent, started.id)
       for (let attempt = 0; attempt < 200 && run.status !== 'completed'; attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 10))
@@ -296,7 +296,7 @@ describe('contract gate failures', () => {
     } as unknown as Context['subagents'])
     const service = new HeliosService(ctx, { isolationEnabled: () => false })
     try {
-      const started = await service.start(agent, '按入口显示 tab', 'one-shot')
+      const started = await startTestRun(service, agent, '按入口显示 tab', 'one-shot')
       let run = await service.get(agent, started.id)
       for (let attempt = 0; attempt < 200 && run.status === 'running'; attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 10))

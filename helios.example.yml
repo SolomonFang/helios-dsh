@@ -6,6 +6,8 @@ repositoryRoots: []
 
 # Requirement identity is extracted by the analyzing AI before helios_start and validated here.
 # The titlePattern below is the legacy fallback for direct commands (e.g. /helios run) and old runs.
+# Every new run also requires the user-confirmed role (frontend/backend/fullstack) and base_branch;
+# the isolated worktree is cut from that local branch instead of the current checkout.
 # Default title grammar: "er-1002【260100】【APP】标题" or "er-1002 【260100】【APP】标题".
 # The plugin treats the iteration id as an opaque label: it never infers a date from it.
 identity:
@@ -13,13 +15,13 @@ identity:
   require: false
   # Named groups: req and iter are required; platform and title are optional.
   # titlePattern: '^(?<req>[a-z]+-[0-9]+)【(?<iter>[0-9]{6})】【(?<platform>[^】]+)】(?<title>.+)$'
-  # Branch candidates tried in order. {reqId} and {iter} are replaced; a single
-  # match becomes the baseline, zero or several matches are reported (or block).
+  # Legacy compatibility only: new runs record the explicit base_branch selected by the user.
+  # Historical snapshots still expand these candidates for display.
   branchPatterns:
     - master-{iter}-fast
     - master-{iter}
     - release/{iter}
-  # off: skip baseline resolution; warn: record a warning; block: stop the run.
+  # Legacy automatic baseline policy; no longer used to guess a new run's branch.
   baseline: warn
   # Optional external requirement-card check. The command is an argv template
   # ({reqId} / {project} are substituted) and must print JSON.

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { contextConfigSchema, type RunSnapshot } from '../src/domain.js'
 import { fetchExternalContext, renderExternalContext } from '../src/external-context.js'
 import { HeliosService } from '../src/runner.js'
+import { startTestRun } from './helpers.js'
 
 const payload = {
   ok: true,
@@ -208,7 +209,7 @@ describe('external context in a run', () => {
       '  project: DEMO',
     ])
     const agent = setup()
-    const run = await service!.start(agent, task)
+    const run = await startTestRun(service!, agent, task)
     await waitForPrompt()
     expect(prompts[0]).toContain('外部系统事实')
     expect(prompts[0]).toContain('示例页面文案重复（示例）')
@@ -227,7 +228,7 @@ describe('external context in a run', () => {
       '  project: DEMO',
     ])
     const agent = setup()
-    const run = await service!.start(agent, '修复缺陷：er-1001 现象：中控示例文案显示重复')
+    const run = await startTestRun(service!, agent, '修复缺陷：er-1001 现象：中控示例文案显示重复')
     await waitForPrompt()
     expect(prompts[0]).toContain('外部系统事实')
     expect(prompts[0]).toContain('er-1001')
@@ -245,7 +246,7 @@ describe('external context in a run', () => {
       '  project: DEMO',
     ])
     const agent = setup()
-    await service!.start(agent, '修复bug：er-1001 APP正常，中控不正常')
+    await startTestRun(service!, agent, '修复bug：er-1001 APP正常，中控不正常')
     await waitForPrompt()
     expect(prompts[0]).toContain('端间差异')
     expect(prompts[0]).toContain('/example-service/api/demo/aliases/{vendorType}/{code}')
@@ -254,7 +255,7 @@ describe('external context in a run', () => {
 
   it('flags an unverified cross-platform gap when the stage pauses for a human', async () => {
     const agent = setup()
-    const run = await service!.start(agent, '修复bug：er-1001 APP正常，中控不正常')
+    const run = await startTestRun(service!, agent, '修复bug：er-1001 APP正常，中控不正常')
     await waitForPrompt()
     for (let attempt = 0; attempt < 1000; attempt += 1) {
       const current = await service!.get(agent, run.id)
@@ -276,7 +277,7 @@ describe('external context in a run', () => {
       '  onError: warn',
     ])
     const agent = setup()
-    const run = await service!.start(agent, task)
+    const run = await startTestRun(service!, agent, task)
     await waitForPrompt()
     expect(prompts[0]).toContain('查询失败')
     const stored = await service!.get(agent, run.id)
@@ -291,12 +292,12 @@ describe('external context in a run', () => {
       '  onError: block',
     ])
     const agent = setup()
-    await expect(service!.start(agent, task)).rejects.toThrow(/外部事实查询失败/)
+    await expect(startTestRun(service!, agent, task)).rejects.toThrow(/外部事实查询失败/)
   })
 
   it('leaves the prompt untouched when the lookup is disabled', async () => {
     const agent = setup()
-    await service!.start(agent, task)
+    await startTestRun(service!, agent, task)
     await waitForPrompt()
     expect(prompts[0]).not.toContain('外部系统事实')
   })

@@ -297,6 +297,8 @@ const PreflightSection = memo(function PreflightSection({ run, t }: { run: RunSn
       </summary>
       <div className="helios-details-body helios-preflight-body">
         <div><strong>{t('card.preflight.workspace')}</strong><div className="helios-path">{preflight.workspace}</div></div>
+        {run.role ? <div><strong>{t('card.preflight.role')}</strong><div>{t(('card.role.' + run.role) as CardKey)}</div></div> : null}
+        {run.baseBranch ? <div><strong>{t('card.preflight.branch')}</strong><div className="helios-path">{run.baseBranch}</div></div> : null}
         {run.spec ? (
           <div>
             <strong>{t('card.preflight.spec')}</strong>
@@ -353,7 +355,8 @@ const RepositoryTargets = memo(function RepositoryTargets({ run, t }: { run: Run
               <span>{target.isolated ? t('card.repository.isolated') : t('card.repository.original')}</span>
             </div>
             {target.checkpointed && target.deliveryBranch && target.deliveryHead ? <div className="helios-path">{t('card.repository.branchCommit', { branch: target.deliveryBranch, commit: target.deliveryHead.slice(0, 12) })}</div> : null}
-            {target.sourceBranch ? <div className="helios-path">{t('card.repository.sourceBranch', { branch: target.sourceBranch.replace(/^refs\/heads\//, '') })}</div> : null}
+            {target.baseBranch ? <div className="helios-path">{t('card.repository.baseBranch', { branch: target.baseBranch })}</div> : null}
+            {target.sourceBranch && target.sourceBranch !== `refs/heads/${target.baseBranch}` ? <div className="helios-path">{t('card.repository.sourceBranch', { branch: target.sourceBranch.replace(/^refs\/heads\//, '') })}</div> : null}
             {target.isolated ? <div className="helios-path">{t('card.repository.executionDir', { path: target.path })}</div> : null}
             {target.baseRevision ? <div className="helios-repository-meta">{t('card.repository.baseRevision', { revision: target.baseRevision.slice(0, 12) })}</div> : null}
             {target.warning ? <div className="helios-repository-warning">{target.warning}</div> : null}
