@@ -83,4 +83,22 @@ describe('stage prompt assembly', () => {
     expect(prompt).toContain('Pre-submission checklist:')
     expect(prompt).toContain('helios_git_diff')
   })
+
+  it('tells downstream stages to work from requirements when design is skipped', () => {
+    const base = makeRun()
+    const targeted = { sourcePath: '/repo', path: '/repo', isolated: false } as RepositoryTarget
+    const skipped = makeRun({
+      workflow: {
+        ...base.workflow,
+        stages: {
+          ...base.workflow.stages,
+          design: { ...base.workflow.stages.design!, enabled: false },
+        },
+      },
+    })
+    expect(buildStagePrompt(skipped, 'development', skipped.agents.development!, targeted, 'zh')).toContain('本次流程未启用技术设计阶段')
+    expect(buildStagePrompt(skipped, 'review', skipped.agents.review!, targeted, 'en')).toContain('does not enable a technical design stage')
+    expect(buildStagePrompt(base, 'development', base.agents.development!, targeted, 'zh')).not.toContain('本次流程未启用技术设计阶段')
+    expect(buildStagePrompt(skipped, 'design', skipped.agents.design!, targeted, 'zh')).not.toContain('本次流程未启用技术设计阶段')
+  })
 })

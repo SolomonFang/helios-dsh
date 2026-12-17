@@ -55,7 +55,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 
 | Mode | Use | Stages |
 |---|---|---|
-| `fast` | Low-risk, well-scoped edits | requirements → development → testing → acceptance |
+| `fast` | Low-risk, well-scoped edits | requirements → development → review → testing → acceptance (technical design skipped; code review kept) |
 | `standard` | Regular feature delivery | follows YAML and profile settings |
 | `strict` | Permissions, security, data integrity, broad regressions | all five stages with human gates |
 

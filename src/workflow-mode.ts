@@ -33,7 +33,9 @@ export function workflowForMode(workflow: WorkflowDefinition, mode: DeliveryMode
     if (mode === 'fast') {
       if (!explicit('design')) design.enabled = false
       design.skipTo = 'development'
-      if (!explicit('review')) review.enabled = false
+      // Fast delivery skips only technical design. Code review remains a
+      // required stage unless the Profile explicitly opts out of it.
+      if (!explicit('review')) review.enabled = true
       review.skipTo = 'testing'
     }
     if (mode === 'strict') {

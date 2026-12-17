@@ -1097,6 +1097,26 @@ workflows:
     expect(design.stages.design?.visits).toBe(1)
   })
 
+  it('skips technical design but runs code review and testing in fast mode', async () => {
+    setup(successfulResponses(), undefined, {}, true)
+    const started = await startTestRun(service!, agent, 'fast with code review', 'default', 'fast')
+    const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
+    expect(testing.stages.design?.visits).toBe(0)
+    expect(testing.stages.review?.visits).toBe(2)
+    expect(calls).toEqual(['requirements', 'development', 'review', 'development', 'review', 'testing'])
+
+    const promptText = (stage: AgentId): string => {
+      const activation = activationOptions.find(options => String(options.label).startsWith(`${stage}:`))
+      return (activation?.prompt as Array<{ text?: string }> | undefined)?.[0]?.text ?? ''
+    }
+    expect(promptText('development')).toContain('本次流程未启用技术设计阶段')
+    expect(promptText('review')).toContain('本次流程未启用技术设计阶段')
+
+    await service!.approve(agent, started.id)
+    const completed = await waitFor(started.id, run => run.status === 'completed')
+    expect(completed.stages.testing?.history.at(-1)?.output?.outcome).toBe('passed')
+  })
+
   it('keeps an explicit testing disable in strict mode', async () => {
     setup(successfulResponses(), undefined, { testing: false })
     const started = await startTestRun(service!, agent, 'strict with explicit testing skip', 'default', 'strict')
