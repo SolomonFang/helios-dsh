@@ -484,6 +484,35 @@ describe('HeliosService workflow contracts', () => {
     expect(settled.repositoryTargets[0]?.deliveryHead).toBe(commits.at(-1))
   })
 
+  it('drops the previous task breakdown when a redesign returns none', async () => {
+    const responses = successfulResponses()
+    responses.design = [
+      { ...completed(), tasks: [{ id: 'T001', title: '旧方案第一段', acceptance: ['AC-001'] }, { id: 'T002', title: '旧方案第二段', acceptance: ['AC-001'] }] },
+      completed(),
+    ]
+    responses.development = [completed([criterion('met', ['code'])])]
+    responses.review = [{
+      outcome: 'approved', summary: 'approved', artifact: '# approved',
+      acceptanceCriteria: [criterion('met', ['code', 'review'])],
+    }]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'redesign without tasks')
+    const firstDesign = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    expect(firstDesign.tasks).toHaveLength(2)
+    await service!.reject(agent, 'change the approach', firstDesign.id)
+    const redesign = await waitFor(started.id, run =>
+      run.status === 'waiting_approval' && run.currentStage === 'design' && (run.stages.design?.visits ?? 0) === 2)
+    // The approved plan is the new one, even though it declares no breakdown.
+    expect(redesign.tasks).toEqual([])
+    await service!.approve(agent, redesign.id)
+    const settled = await waitFor(started.id, run =>
+      Boolean(run.stages.development?.history.at(-1)?.output)
+      && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
+    // Without a breakdown the stage must fall back to one call, not the old plan.
+    expect(settled.stages.development!.history.at(-1)!.batches ?? []).toEqual([])
+  })
+
   it('runs development in task batches and merges their results', async () => {
     const responses = successfulResponses()
     const twoCriteria = (status: 'pending' | 'met') => [

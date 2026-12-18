@@ -165,7 +165,9 @@ export function enforceDesignConsistency(
   if (!isDesignStage(stageId, profile.preset)) return
   const settings = context.config(agent).checks
   // The breakdown is run data, not a check result, so record it either way.
-  if (aggregated.output.tasks?.length) run.tasks = aggregated.output.tasks
+  // Assign even when empty: a redesign that legitimately drops the breakdown
+  // must not leave the previous plan frozen and still driving development.
+  run.tasks = aggregated.output.tasks ?? []
   if (!settings.consistency.enabled) return
   const baseline = acceptanceBaseline(run, stageId)
   const findings = checkDesignConsistency({

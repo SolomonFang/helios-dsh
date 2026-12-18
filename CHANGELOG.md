@@ -51,6 +51,11 @@
 
 ### Fixed
 
+- **重新设计后旧任务清单残留**：设计阶段只在返回了任务清单时才更新 `run.tasks`，导致"第一版设计有清单、重新设计没有清单"时旧方案仍冻结在运行里，开发阶段会按废弃方案分批并把旧清单注入提示词。现在设计阶段每次都覆盖（未返回则清空），没有清单时退化为单次调用。
+- **证据锚点过期检查落地**：设计文档承诺的检查此前没有实现。`staleCodeEvidence` 在最终校验时逐仓库核对「已满足」标准的 `kind=code` 证据：引用形如仓库内相对路径且文件在最终树中不存在时记一条 medium finding；接口名、符号、绝对路径和含空格的描述不检查。
+- **项目原则分支显式化**：`publish-required` 之前靠前两个分支的 `continue` 隐式到达，新增第四种规则时会误入该分支；改为显式判断 kind。
+- **文档与实现对齐**：分批设计文档中"任务依赖成环时拒绝执行"改为实际的告警加回退；"每批产物单独落盘"改为实际的合并产物按批次分节。
+
 - **阶段交接精简与阶段超时**：阶段提示词只对最近一次可执行的交接产物（例如退回开发的评审结论）注入有界节选、findings 以及失败和警告检查，其他上游产物只保留 outcome、摘要和完整产物路径；已通过或跳过的检查不再进入提示词。内置阶段 Agent 默认超时统一为 `7200000ms`（2 小时），冲突修复默认继承开发配置；已启动的运行仍使用各自冻结的快照。
 
 - **Stage-scoped structured output**: development, review and testing stages no longer receive the requirements-owned `contract` field (or design-owned `coverage`/`interfaces`) in their output tool schema, so models cannot fill an empty `contract.dimensions` and fail with `expected array to have >=1 items`. A misplaced stage-owned field is also rejected with an explicit message instead of a Zod size error.

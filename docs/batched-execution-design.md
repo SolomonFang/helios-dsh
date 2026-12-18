@@ -59,7 +59,7 @@
 
 ```text
 1. 按 repository 过滤：只保留属于当前仓库的任务（单仓库时全部保留）
-2. 按 dependsOn 做拓扑排序；有环时拒绝执行并报错（design 阶段本应由 checkPlanTasks 拦下）
+2. 按 dependsOn 做拓扑排序；有环时给出告警并按给定顺序执行（环通常已被设计阶段的任务校验拦下，这里不阻断）
 3. 贪心装箱：按拓扑序依次放入当前批次，直到达到 maxTasks，然后开新批次
 4. 依赖约束：任务所在批次的序号必须大于它所有前置任务的批次序号
 5. 上限保护：超过 maxBatches 时不再切分，把剩余任务合并进最后一批并在卡片上告警
@@ -109,6 +109,8 @@
 处理方式：
 
 1. **最终校验时增加一条确定性检查**：对每个 `met` 的 AC，若其 `kind=code` 的证据 reference 形如仓库内相对路径（含扩展名）而该文件在最终树中不存在，记一条 medium finding「证据引用的文件在最终树中不存在」。只查"看起来像路径"的引用，不查接口名等非路径引用，避免误报。
+
+   实现：`src/evidence.ts` 的 `staleCodeEvidence`，在 `executeRepository` 校验证据之后按每个仓库的树检查（`runner.ts`）。
 2. 不做"最后再跑一个整合批次强制重申证据"——那会变成模型自我背书，成本高且不可信。
 
 ---
@@ -208,7 +210,7 @@ batches: z.array(z.object({
 })).max(50).optional()
 ```
 
-`run.tasks` 已经是冻结的任务清单，不需要改。批次产物另外落盘到 `helios-artifacts/<runId>/development-<attempt>-batch-<i>.md`。
+`run.tasks` 已经是冻结的任务清单，不需要改。产物不按批次单独落盘：合并后的产物按批次分节写入 `helios-artifacts/<runId>/development-<attempt>.md`，批次边界由 `stageExecution.batches` 记录。
 
 ---
 

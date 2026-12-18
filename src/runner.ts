@@ -9,7 +9,7 @@ import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, type Aggregate
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import { stageArtifactDirectory, writeStageArtifact } from './artifacts.js'
 import { buildStagePrompt } from './prompt.js'
-import { changeRepositoryPaths, validateEvidence } from './evidence.js'
+import { changeRepositoryPaths, staleCodeEvidence, validateEvidence } from './evidence.js'
 import { workflowForMode } from './workflow-mode.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
@@ -1405,6 +1405,12 @@ export class HeliosService extends TypertRemoteService {
       // Evidence is validated once, after every batch has reported, so a batch
       // that only covers part of the baseline is not rejected for being partial.
       validateEvidence(run, stageId, profile.preset, output, this.language())
+      // A met criterion whose cited file no longer exists is the exact failure
+      // batching can introduce, so check it against this repository's tree.
+      for (const finding of staleCodeEvidence(output, target.path, this.language())) {
+        if (output.findings.length >= 50) break
+        output.findings.push(finding)
+      }
       repositoryExecution.output = output
       repositoryExecution.status = 'completed'
       const revision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)

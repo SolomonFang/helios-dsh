@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs'
-import { normalize, resolve } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { isAbsolute, normalize, resolve } from 'node:path'
 import type { RunSnapshot, StageOutput } from './domain.js'
 import { latestOutput } from './format.js'
 import { runCrossEndSignal } from './cross-end.js'
@@ -345,4 +345,61 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
       ))
     }
   }
+}
+
+/** A code citation that no longer resolves inside the repository. */
+export interface StaleEvidence {
+  severity: 'medium'
+  message: string
+}
+
+const CODE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|vue|svelte|java|kt|kts|scala|py|go|rs|rb|php|cs|swift|sql|ya?ml|json|toml|gradle|xml|css|scss|less|md|sh)$/i
+const MAX_REFERENCES = 200
+const MAX_STALE = 20
+
+/**
+ * Report code evidence that cites a file missing from the final tree.
+ *
+ * Batching makes this failure mode real: a later batch can rename or delete the
+ * file an earlier batch cited, and nothing else notices because evidence is only
+ * validated structurally. Only references shaped like an in-repository path are
+ * checked — interface names, symbols and prose are left alone.
+ */
+export function staleCodeEvidence(output: StageOutput, root: string, language: HeliosLanguage = 'en'): StaleEvidence[] {
+  const L = (zh: string, en: string) => pick(language, zh, en)
+  const findings: StaleEvidence[] = []
+  const seen = new Set<string>()
+  let checked = 0
+  for (const criterion of output.acceptanceCriteria) {
+    if (criterion.status !== 'met') continue
+    for (const evidence of criterion.evidence) {
+      if (evidence.kind !== 'code') continue
+      if (checked >= MAX_REFERENCES) return findings
+      checked += 1
+      if (!evidence.reference) continue
+      const candidate = pathCandidate(evidence.reference)
+      if (!candidate || seen.has(candidate)) continue
+      seen.add(candidate)
+      if (existsSync(resolve(root, candidate))) continue
+      findings.push({
+        severity: 'medium',
+        message: L(
+          `验收标准 ${criterion.id} 声称已满足，但证据引用的文件在最终树中不存在：${candidate}。分批或重构可能让引用过期，请更新引用或确认改动仍在。`,
+          `Acceptance criterion ${criterion.id} is marked met, but its evidence cites a file missing from the final tree: ${candidate}. Batching or refactoring can leave the citation stale; update it or confirm the change still exists.`,
+        ),
+      })
+      if (findings.length >= MAX_STALE) return findings
+    }
+  }
+  return findings
+}
+
+/** Extract an in-repository relative path, or undefined for anything else. */
+function pathCandidate(reference: string): string | undefined {
+  const trimmed = reference.trim()
+  if (!trimmed || trimmed.includes(' ') || isAbsolute(trimmed) || trimmed.includes('..')) return undefined
+  // Strip a trailing line anchor such as `src/a.ts:12` or `src/a.ts#L12`.
+  const withoutAnchor = trimmed.replace(/[:#](?:L)?\d+.*$/, '')
+  if (!withoutAnchor || !CODE_EXTENSIONS.test(withoutAnchor)) return undefined
+  return withoutAnchor
 }

@@ -50,6 +50,9 @@ export function evaluatePrinciples(input: PrincipleInput, language: HeliosLangua
       })
       continue
     }
+    // Explicit rather than falling through: a fourth kind must not silently be
+    // treated as publish-required.
+    if (rule.kind !== 'publish-required') continue
     if (!input.interfaceRequired) continue
     if (input.publish?.status === 'written' || input.publish?.status === 'already-written') continue
     findings.push({
