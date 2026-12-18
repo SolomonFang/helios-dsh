@@ -3,6 +3,7 @@ import type { AcceptanceCriterion, AgentDefinition, ResolvedConfig, RunSnapshot,
 import { contractSummary } from './contract.js'
 import { clarificationValue } from './clarify.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { summariseGaps } from './gaps.js'
 import { roleLabel } from './roles.js'
 import { acceptanceGaps, verificationPlan, verificationResult } from './verification.js'
 
@@ -154,6 +155,10 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
         `- 改动面：${coverage.cells.length} 个端，其中 ${change} 个需要改动`,
         `- Impact map: ${coverage.cells.length} ends, ${change} changed`,
       )]
+    })(),
+    ...(() => {
+      const summary = summariseGaps(run.gaps, language)
+      return summary ? [`- ${summary}`] : []
     })(),
     ...(() => {
       const contract = Object.values(run.stages)

@@ -68,6 +68,9 @@ export function parseOutput(value: unknown, outcomes: string[], scope: OutputSch
       throw new Error(`Agent returned invalid output:\n- ${designFields.join(', ')}: only the design stage may return coverage, interfaces or tasks.`)
     }
   }
+  if (scope.review === false && fields.gaps !== undefined) {
+    throw new Error('Agent returned invalid output:\n- gaps: only a review stage may return gaps; report problems through findings and leave rework planning to the review.')
+  }
   const parsed = stageOutputSchema.safeParse(value)
   if (!parsed.success) throw new Error(invalidOutputMessage(parsed.error.issues))
   if (!outcomes.includes(parsed.data.outcome)) {

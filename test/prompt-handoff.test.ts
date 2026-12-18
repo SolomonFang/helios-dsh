@@ -200,4 +200,32 @@ describe('stage handoff prompt', () => {
     const requirements = buildStagePrompt(run, 'requirements', run.agents.requirements!, target, 'zh')
     expect(requirements).not.toContain('以下澄清决定已由人确认')
   })
+
+  it('hands the gap ledger to development as a rework checklist', () => {
+    const run = makeRun()
+    run.stages.requirements?.history.push(makeExecution(1, {
+      output: output({
+        acceptanceCriteria: criteria,
+        repositoryPaths: ['/repo'],
+        repositoryRoles: [{ path: '/repo', role: 'change' }],
+      }),
+    }))
+    run.gaps = [{
+      id: 'GAP-001',
+      kind: 'partial',
+      severity: 'high',
+      source: 'AC-001',
+      detail: '网络错误时没有提示',
+      round: 2,
+    }]
+
+    const development = buildStagePrompt(run, 'development', run.agents.development!, target, 'zh')
+    expect(development).toContain('上一轮评审记录到以下缺口')
+    expect(development).toContain('GAP-001 [partial] (AC-001)')
+    expect(development).toContain('第 2 轮')
+
+    // The review produces the ledger; it does not receive one.
+    const review = buildStagePrompt(run, 'review', run.agents.review!, target, 'zh')
+    expect(review).not.toContain('上一轮评审记录到以下缺口')
+  })
 })

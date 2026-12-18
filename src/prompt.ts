@@ -286,6 +286,17 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       `The approved task breakdown follows. Implement it item by item and explain where each one lands; when reworking, touch only the affected tasks and state which tasks are unchanged:\n${lines.join('\n')}`,
     ))
   }
+  if (run.gaps.length && isDevelopmentStage(stageId, profile.preset)) {
+    // Rework is a checklist: the review itemised these gaps with source refs,
+    // so the development stage answers each one instead of re-reading a report.
+    const lines = run.gaps
+      .map(gap => `- ${gap.id} [${gap.kind}] (${gap.source}) ${gap.detail}`)
+      .join('\n')
+    sections.push(L(
+      `上一轮评审记录到以下缺口（第 ${run.gaps[0]?.round ?? 1} 轮），逐条处理，并在产物中按缺口 ID 说明每一处的处理结果；确实不处理的要写明理由：\n${lines}`,
+      `The previous review recorded these gaps (round ${run.gaps[0]?.round ?? 1}). Address them one by one and, in the artifact, report the outcome by gap id; state a reason for any gap you deliberately leave unresolved:\n${lines}`,
+    ))
+  }
   if (run.clarifications.length && !isRequirementsStage(stageId, profile.preset)) {
     // The artifact carries these decisions, but handoffs are excerpted; state
     // them again so a clipped artifact cannot drop a confirmed decision.

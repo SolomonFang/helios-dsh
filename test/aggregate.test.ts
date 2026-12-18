@@ -180,6 +180,49 @@ describe('aggregateRepositoryOutputs', () => {
     ])).toThrow(/Conflicting interface contract POST \/api\/invoice/)
   })
 
+  it('renumbers task breakdowns from several repositories into one ledger', () => {
+    const { output, warnings } = aggregateRepositoryOutputs([
+      execution('/repo/a', {
+        outcome: 'completed', summary: 'a', artifact: 'A',
+        tasks: [
+          { id: 'T001', title: '后端接口' },
+          { id: 'T002', title: '后端测试', dependsOn: ['T001'] },
+        ],
+      }),
+      execution('/repo/b', {
+        outcome: 'completed', summary: 'b', artifact: 'B',
+        tasks: [{ id: 'T001', title: '前端页面' }],
+      }),
+    ])
+    expect(output.tasks?.map(task => task.id)).toEqual(['T001', 'T002', 'T003'])
+    expect(output.tasks?.map(task => task.title)).toEqual(['后端接口', '后端测试', '前端页面'])
+    // Dependencies are remapped inside their own repository.
+    expect(output.tasks?.[1]?.dependsOn).toEqual(['T001'])
+    // Every task is attributed to the repository that plans it.
+    expect(output.tasks?.map(task => task.repository)).toEqual(['/repo/a', '/repo/a', '/repo/b'])
+    expect(warnings).toEqual([])
+  })
+
+  it('reports a dependency that no repository in the run can satisfy', () => {
+    const { output, warnings } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', tasks: [{ id: 'T001', title: 'a' }] }),
+      execution('/repo/b', {
+        outcome: 'completed', summary: 'b', artifact: 'B',
+        tasks: [{ id: 'T001', title: 'b', dependsOn: ['T009'] }],
+      }),
+    ])
+    expect(warnings.some(warning => warning.includes('跨仓库'))).toBe(true)
+    expect(output.tasks?.[1]?.dependsOn).toEqual([])
+  })
+
+  it('keeps the review gap ledger through aggregation', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'changes_requested', summary: 'a', artifact: 'A', gaps: [{ kind: 'missing', source: 'AC-001', detail: 'a 缺' }] }),
+      execution('/repo/b', { outcome: 'changes_requested', summary: 'b', artifact: 'B', gaps: [{ kind: 'partial', source: 'AC-002', detail: 'b 半' }] }),
+    ])
+    expect(output.gaps?.map(gap => gap.kind)).toEqual(['missing', 'partial'])
+  })
+
   it('rejects conflicting decision-table contracts instead of picking one', () => {
     const contract = {
       dimensions: [{ id: 'locale', name: 'Locale', values: ['cn', 'global'] }],

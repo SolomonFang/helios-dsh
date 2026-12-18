@@ -327,6 +327,8 @@ export interface OutputSchemaScope {
   contract?: boolean
   /** Include the coverage matrix and interface endpoints owned by design. */
   design?: boolean
+  /** Include the gap ledger owned by review. */
+  review?: boolean
 }
 
 export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = {}): ObjectJsonSchema {
@@ -505,6 +507,25 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
             dependsOn: { type: 'array', items: { type: 'string' }, description: 'Task ids that must finish first; must reference earlier ids and form no cycle.' },
           },
           required: ['id', 'title'],
+        },
+      } }),
+      ...(scope.review === false ? {} : { gaps: {
+        type: 'array',
+        description: 'Review-owned rework ledger. When the review asks for changes, one entry per gap between the artifacts and the delivery. The host assigns GAP ids and validates the source reference, so cite real ids.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['missing', 'partial', 'contradicts', 'unrequested'],
+              description: 'missing: the artifacts ask for it and it is absent. partial: present but incomplete or unverified. contradicts: the delivery does something the artifacts rule out. unrequested: extra work the artifacts never asked for.',
+            },
+            severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low', 'info'] },
+            source: { type: 'string', description: 'Where the promise lives: an AC id from the baseline, a task id, coverage:<end>, or spec:/plan: followed by the artifact section.' },
+            detail: { type: 'string', description: 'What is missing or wrong, and what evidence shows it; specific enough to act on without re-reading the whole artifact.' },
+          },
+          required: ['kind', 'source', 'detail'],
         },
       } }),
       acceptanceCriteria: {

@@ -69,6 +69,10 @@ describe('stage output parsing', () => {
       .toThrow(/coverage: only the design stage/)
     expect(() => parseOutput({ ...valid(), interfaces: [] }, ['completed'], { design: false }))
       .toThrow(/interfaces: only the design stage/)
+    expect(() => parseOutput({ ...valid(), tasks: [] }, ['completed'], { design: false }))
+      .toThrow(/tasks: only the design stage/)
+    expect(() => parseOutput({ ...valid(), gaps: [] }, ['completed'], { review: false }))
+      .toThrow(/gaps: only a review stage/)
   })
 })
 

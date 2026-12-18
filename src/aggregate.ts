@@ -1,4 +1,4 @@
-import type { CoverageCell, InterfaceEndpoint, RepositoryExecution, StageOutput } from './domain.js'
+import type { CoverageCell, InterfaceEndpoint, PlanTask, RepositoryExecution, StageOutput } from './domain.js'
 import type { HeliosLanguage } from './language.js'
 
 /** Clip a string to `max` characters, keeping a truncation marker. */
@@ -80,6 +80,36 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reference === entry.reference && candidate.detail === entry.detail) === index)
   const repositoryExclusions = outputs.flatMap(output => output.repositoryExclusions ?? [])
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.reason === entry.reason) === index)
+  // Each repository designs its own breakdown with ids starting at T001, so a
+  // multi-repository design has to be renumbered into one ledger. Dependencies
+  // are remapped inside the repository that declared them; a dependency that
+  // crosses repositories cannot be expressed and is reported instead of dropped
+  // silently.
+  const tasks: PlanTask[] = []
+  const taskWarnings: string[] = []
+  let taskSequence = 0
+  for (const execution of executions) {
+    const local = execution.output?.tasks ?? []
+    if (!local.length) continue
+    const renamed = new Map(local.map(task => [task.id, `T${String(++taskSequence).padStart(3, '0')}`]))
+    for (const task of local) {
+      const dependsOn = task.dependsOn.flatMap(dependency => {
+        const mapped = renamed.get(dependency)
+        if (mapped) return [mapped]
+        taskWarnings.push(zh
+          ? `任务 ${task.id}（${execution.sourcePath}）依赖其他仓库的任务 ${dependency}，跨仓库依赖无法表达，已忽略。`
+          : `Task ${task.id} (${execution.sourcePath}) depends on ${dependency} from another repository; cross-repository dependencies cannot be expressed and were dropped.`)
+        return []
+      })
+      tasks.push({
+        ...task,
+        id: renamed.get(task.id) as string,
+        dependsOn,
+        ...(outputs.length > 1 ? { repository: task.repository ?? execution.sourcePath } : {}),
+      })
+    }
+  }
+  const gaps = outputs.flatMap(output => output.gaps ?? []).slice(0, 50)
   const contracts = outputs.flatMap(output => output.contract ? [output.contract] : [])
   const contract = contracts[0]
   if (contract && contracts.some(candidate => JSON.stringify(candidate) !== JSON.stringify(contract))) {
@@ -139,7 +169,9 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       ...(contract ? { contract } : {}),
       ...(coverage ? { coverage } : {}),
       ...(interfaces.length ? { interfaces: interfaces.slice(0, 20) } : {}),
+      ...(tasks.length ? { tasks: tasks.slice(0, 100) } : {}),
+      ...(gaps.length ? { gaps } : {}),
     },
-    warnings,
+    warnings: [...warnings, ...taskWarnings],
   }
 }

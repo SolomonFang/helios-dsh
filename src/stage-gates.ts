@@ -9,6 +9,7 @@ import { evaluateCoverage } from './coverage.js'
 import type { AgentDefinition, ResolvedConfig, RunSnapshot } from './domain.js'
 import { acceptanceBaseline, changeRepositoryPaths, requirementsOutput } from './evidence.js'
 import { buildLanePlan } from './lanes.js'
+import { buildGapLedger } from './gaps.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { publishInterfaces } from './publish.js'
 import { checkPlanTasks } from './tasks.js'
@@ -205,4 +206,55 @@ export function enforceDesignConsistency(
     `设计与需求基线不一致，已按 checks.consistency.onFinding=block 阻止进入开发：${blocking.slice(0, 3).map(finding => finding.message).join('；')}`,
     `The design contradicts the requirements baseline; checks.consistency.onFinding=block rejected the stage: ${blocking.slice(0, 3).map(finding => finding.message).join('; ')}`,
   ))
+}
+
+/**
+ * Record the review's gap ledger so rework is a checklist, not a paragraph.
+ *
+ * The review classifies each gap and cites where the promise lives; the host
+ * validates the citation, assigns ids and the round, and hands the result to
+ * the development stage. A review that asks for changes without itemising any
+ * gap is itself reported, because unitemised rework cannot be counted or
+ * re-checked.
+ */
+export function enforceReviewGaps(
+  agent: Agent,
+  run: RunSnapshot,
+  stageId: string,
+  profile: AgentDefinition,
+  aggregated: AggregatedStageOutput,
+  context: StageGateContext,
+): void {
+  if (!isReviewStage(stageId, profile.preset)) return
+  const drafts = aggregated.output.gaps ?? []
+  if (!drafts.length) {
+    if (aggregated.output.outcome === 'changes_requested') {
+      if (aggregated.output.findings.length < 50) {
+        aggregated.output.findings.push({
+          severity: 'high',
+          message: pick(context.language,
+            '评审要求修改，但没有返回任何缺口条目（gaps），返工无法按项执行与复核。',
+            'The review asked for changes but returned no gap entries, so the rework cannot be executed or re-checked item by item.',
+          ),
+        })
+      }
+    } else {
+      // An approving review resolves the previous ledger; keeping it would make
+      // the summary claim gaps that no longer exist.
+      run.gaps = []
+    }
+    return
+  }
+  const ledger = buildGapLedger({
+    drafts,
+    round: Math.max(1, run.stages[stageId]?.visits ?? 1),
+    acceptanceCriteria: acceptanceBaseline(run, stageId)?.acceptanceCriteria ?? aggregated.output.acceptanceCriteria,
+    tasks: run.tasks,
+    coverage: run.coverage,
+  }, context.language)
+  for (const finding of ledger.findings) {
+    if (aggregated.output.findings.length >= 50) break
+    aggregated.output.findings.push(finding)
+  }
+  run.gaps = ledger.gaps
 }

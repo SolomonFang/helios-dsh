@@ -13,7 +13,7 @@ import {
   type ResolvedConfig,
   type RunSnapshot,
 } from '../src/domain.js'
-import { enforceDesignConsistency, enforceRequirementsChecklist } from '../src/stage-gates.js'
+import { enforceDesignConsistency, enforceRequirementsChecklist, enforceReviewGaps } from '../src/stage-gates.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 const agent = {} as Agent
@@ -163,6 +163,59 @@ describe('design consistency gate', () => {
       strict,
       context(baseConfig({ consistency: { enabled: true, onFinding: 'block', requireTasks: true } })),
     )).toThrow(/任务分解/)
+  })
+})
+
+describe('review gap ledger', () => {
+  const reviewOutput = (overrides: Record<string, unknown> = {}) => ({
+    output: stageOutputSchema.parse({
+      outcome: 'changes_requested',
+      summary: 'needs work',
+      artifact: '# review',
+      acceptanceCriteria: [{ id: 'AC-001', text: 'x', status: 'unmet' }],
+      ...overrides,
+    }),
+    warnings: [] as string[],
+  })
+
+  it('records the validated ledger with ids and the review round', () => {
+    const run = runWithBaseline()
+    run.stages.review!.visits = 2
+    const output = reviewOutput({
+      gaps: [{ kind: 'partial', source: 'AC-002', detail: '网络错误没有提示' }],
+    })
+    enforceReviewGaps(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(run.gaps).toHaveLength(1)
+    expect(run.gaps[0]).toMatchObject({ id: 'GAP-001', kind: 'partial', source: 'AC-002', round: 2 })
+  })
+
+  it('reports a review that asks for changes without itemising them', () => {
+    const run = runWithBaseline()
+    const output = reviewOutput()
+    enforceReviewGaps(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(output.output.findings.some(finding => finding.message.includes('缺口条目'))).toBe(true)
+  })
+
+  it('clears the previous ledger once a review approves', () => {
+    const run = runWithBaseline()
+    run.gaps = [{ id: 'GAP-001', kind: 'missing', severity: 'medium', source: 'AC-001', detail: '旧缺口', round: 1 }]
+    enforceReviewGaps(agent, run, 'review', profile('helios-review'), reviewOutput({ outcome: 'approved' }), context(baseConfig()))
+    expect(run.gaps).toEqual([])
+  })
+
+  it('drops gaps whose source does not exist', () => {
+    const run = runWithBaseline()
+    const output = reviewOutput({ gaps: [{ kind: 'missing', source: 'AC-999', detail: '不存在的标准' }] })
+    enforceReviewGaps(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(run.gaps).toEqual([])
+    expect(output.output.findings.some(finding => finding.message.includes('AC-999'))).toBe(true)
+  })
+
+  it('ignores stages that are not the review', () => {
+    const run = runWithBaseline()
+    run.gaps = [{ id: 'GAP-001', kind: 'missing', severity: 'medium', source: 'AC-001', detail: '旧缺口', round: 1 }]
+    enforceReviewGaps(agent, run, 'development', profile('helios-development'), reviewOutput(), context(baseConfig()))
+    expect(run.gaps).toHaveLength(1)
   })
 })
 

@@ -258,6 +258,28 @@ const findingInputSchema = z.union([z.string().max(2000), findingSchema]).transf
   typeof finding === 'string' ? { severity: 'info' as const, message: finding } : finding,
 )
 
+/**
+ * One gap between what the artifacts promised and what the delivery shows.
+ *
+ * A gap is itemised so rework is a checklist instead of a paragraph: the model
+ * proposes the classification and the source reference, and the host assigns
+ * the id and round after checking the reference points at something real.
+ */
+export const gapKindSchema = z.enum(['missing', 'partial', 'contradicts', 'unrequested'])
+
+export const gapDraftSchema = z.object({
+  kind: gapKindSchema,
+  severity: findingSeveritySchema.default('medium'),
+  /** An acceptance criterion id, task id, `coverage:<end>` or `plan:` reference. */
+  source: z.string().min(1).max(200),
+  detail: z.string().min(1).max(1000),
+})
+
+export const gapSchema = gapDraftSchema.extend({
+  id: z.string().regex(/^GAP-\d{3}$/, 'Gap ids use the GAP-001 form'),
+  round: z.number().int().positive(),
+})
+
 export const validationCheckSchema = z.object({
   name: z.string().min(1).max(200),
   status: z.enum(['passed', 'failed', 'warning', 'skipped']),
@@ -469,6 +491,8 @@ export const stageOutputSchema = z.object({
   interfaces: z.array(interfaceEndpointSchema).max(20).optional(),
   /** Task breakdown owned by the design stage. */
   tasks: z.array(planTaskSchema).max(100).optional(),
+  /** Gaps between the artifacts and the delivery, owned by the review stage. */
+  gaps: z.array(gapDraftSchema).max(50).optional(),
 })
 
 export const repositoryExecutionSchema = z.object({
@@ -837,6 +861,8 @@ export const runSnapshotSchema = z.object({
   qualityChecklist: z.array(checklistItemSchema).max(50).default([]),
   /** Approved task breakdown, frozen into the run when the design completes. */
   tasks: z.array(planTaskSchema).max(100).default([]),
+  /** Latest itemised rework ledger, replaced by each review that reports gaps. */
+  gaps: z.array(gapSchema).max(50).default([]),
   workflow: workflowDefinitionSchema,
   agents: z.record(idSchema, agentDefinitionSchema),
   stages: z.record(idSchema, runStageStateSchema),
@@ -876,6 +902,9 @@ export type StageOutput = z.infer<typeof stageOutputSchema>
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>
 export type ChecklistItem = z.infer<typeof checklistItemSchema>
 export type PlanTask = z.infer<typeof planTaskSchema>
+export type GapKind = z.infer<typeof gapKindSchema>
+export type GapDraft = z.infer<typeof gapDraftSchema>
+export type Gap = z.infer<typeof gapSchema>
 export type Clarification = z.infer<typeof clarificationSchema>
 export type RunPreflight = z.infer<typeof runPreflightSchema>
 export type RunIdentity = z.infer<typeof runIdentitySchema>

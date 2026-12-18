@@ -383,6 +383,42 @@ describe('HeliosService workflow contracts', () => {
     expect(hookCount()).toBe(0)
   })
 
+  it('itemsises review rework and clears the ledger once the review approves', async () => {
+    const responses = successfulResponses()
+    responses.review = [
+      {
+        outcome: 'changes_requested',
+        summary: 'rework',
+        artifact: '# rework',
+        acceptanceCriteria: [criterion('unmet')],
+        findings: [{ severity: 'high', message: 'edge case is not handled' }],
+        gaps: [{ kind: 'partial', source: 'AC-001', detail: '边界条件没有处理' }],
+      },
+      {
+        outcome: 'approved',
+        summary: 'approved',
+        artifact: '# approved',
+        acceptanceCriteria: [criterion('met', ['code', 'review'])],
+      },
+    ]
+    // Fast mode skips the design gate, so the rework loop runs without an
+    // approval in the way while keeping the review stage.
+    setup(responses, true, {}, false, defaultChildScript, 'fast')
+    const started = await startTestRun(service!, agent, 'rework by the gap ledger', 'default', 'fast')
+    const withGaps = await waitFor(started.id, run => run.gaps.length > 0)
+    expect(withGaps.gaps[0]).toMatchObject({ id: 'GAP-001', kind: 'partial', source: 'AC-001' })
+
+    // Development re-runs against the itemised ledger.
+    const developmentPrompts = activationOptions
+      .filter(options => String(options.label).startsWith('development:'))
+      .map(options => (options.prompt as Array<{ text?: string }> | undefined)?.[0]?.text ?? '')
+    expect(developmentPrompts.at(-1)).toContain('GAP-001')
+    expect(developmentPrompts.at(-1)).toContain('边界条件没有处理')
+
+    const approved = await waitFor(started.id, run => run.currentStage === 'testing' || run.status === 'completed')
+    expect(approved.gaps).toEqual([])
+  })
+
   it('writes the clarification history into the specification artifact', async () => {
     const responses = successfulResponses()
     responses.requirements = [
