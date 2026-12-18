@@ -48,6 +48,7 @@ dsh plugin --profile web add "$PWD"
 - **需求包读取**：自动读取 PRD、接口文档和嵌入的基础信息表，报出未填写章节与矛盾项。
 - **跨端对照**：任务命中「APP 正常 / 中控不正常」这类信号时，必须对端取证或给出可核验的排除理由，不能只看主仓库就收工。
 - **外部事实注入**：宿主按 `context.command` 代查缺陷/工单/需求卡详情，并把结果注入**每个阶段**的提示词——不需要模型主动去查，也不依赖它会不会查。
+- **执行授权**：项目 `.helios.yml` 可以声明外部命令与 CLI（`context.command`、`identity.cardCheck.command`、`spec.cli`、`publish.cli`），但**声明不等于授权**。这些设置只有在你的用户级信任记录里登记过才会执行，授权按当前值哈希锁定，命令改动后需要重新授权；未授权时对应功能本次不执行，启动检查会列出被忽略的项。用 `/helios trust` 查看、`/helios trust --accept` 授权、`/helios trust --revoke` 撤销。这样克隆一个仓库再跑 Helios，不会执行到仓库作者指定的命令。
 - **技能目录**：六个预设都挂了本地技能提供方，磁盘上的技能自动进入会话目录，模型用 `skill` 工具按需加载；安装只需放目录，不必改插件。
 - **决策表契约**：规则型需求输出维度与规则，插件枚举缺失组合，并按最近规则给出默认假设。
 - **改动面矩阵**：启用需求包后，设计必须逐项声明 12 个端改不改、为什么；由此推导泳道，并在批准时冻结接口契约。
@@ -105,6 +106,8 @@ dsh plugin --profile web add "$PWD"
 ## 配置
 
 复制 [`helios.example.yml`](helios.example.yml) 到项目 `.helios.yml`，或放到 `$DSH_HOME/helios.yml` 作为全局默认。项目值覆盖全局值，`repositoryRoots` 累加。
+
+放在 `$DSH_HOME/helios.yml` 的值由你自己维护，视为已授权；项目 `.helios.yml` 里声明的外部命令必须先用 `/helios trust --accept` 登记到 `$DSH_HOME/helios-trust.json`（按值哈希锁定）才会执行。显式指定的配置文件同样视为已授权，因为它由你直接指向。
 
 ```yaml
 identity:

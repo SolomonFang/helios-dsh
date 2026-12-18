@@ -918,4 +918,16 @@ export interface ResolvedConfig {
   agents: Record<string, AgentDefinition>
   workflows: Record<string, WorkflowDefinition>
   sources: string[]
+  /**
+   * Executable settings declared by a project config that the user has not
+   * approved. Those settings are inert in this resolution, so nothing runs.
+   */
+  untrusted: UntrustedExecution[]
+}
+
+/** One project-declared executable setting that still needs a human decision. */
+export interface UntrustedExecution {
+  surface: string
+  value: string | string[]
+  hash: string
 }

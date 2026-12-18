@@ -1,5 +1,9 @@
 # Copy to .helios.yml in a project, or $DSH_HOME/helios.yml for global defaults.
 # Project agent/workflow values override global values; repository roots are additive. Existing runs keep their frozen snapshot.
+# Global values are treated as authorized. External commands declared in a project
+# .helios.yml (context.command, identity.cardCheck.command, spec.cli, publish.cli)
+# do not run until a human registers them with /helios trust --accept; the approval
+# is pinned to the exact value, so editing the command requires a new approval.
 # Directories authorized for automatic Git repository discovery; the current workspace is always included.
 repositoryRoots: []
 # Add entries such as "~/code" or "/absolute/path/to/projects".

@@ -38,6 +38,7 @@ function baseConfig(checks: Partial<ResolvedConfig['checks']> = {}): ResolvedCon
     agents: {},
     workflows: {},
     sources: ['built-in'],
+    untrusted: [],
   } as ResolvedConfig
 }
 

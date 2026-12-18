@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { specConfigSchema } from '../src/domain.js'
-import { startTestRun } from './helpers.js'
+import { approveProjectConfig, startTestRun } from './helpers.js'
 import { collectSpec, countDecisionTables, extractRequirementLinks, looksEmptyInterfaceDocument, parseDocument } from '../src/spec.js'
 
 const PRD = [
@@ -148,6 +148,7 @@ describe('spec prompt injection', () => {
     chmodSync(cli, 0o755)
     process.env.FAKE_PRD = PRD
     writeFileSync(join(workspace, '.helios.yml'), ['spec:', '  enabled: true', '  cli: ' + cli].join('\n'))
+    approveProjectConfig(workspace)
     const agent = { session: { id: 'session-spec-prompt', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
     const ctx = new Context()
     const prompts: string[] = []
@@ -192,6 +193,7 @@ describe('spec start gate', () => {
     writeFileSync(script, '#!/bin/sh\nexec "' + process.execPath + '" "' + join(root, 'empty.mjs') + '" "$@"\n')
     chmodSync(script, 0o755)
     writeFileSync(join(workspace, '.helios.yml'), ['spec:', '  enabled: true', '  cli: ' + script].join('\n'))
+    approveProjectConfig(workspace)
     const agent = { session: { id: 'session-spec', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
     const ctx = new Context()
     ctx.provide('subagents', { rootOf: () => agent, startActivation: async () => { throw new Error('not expected') } } as unknown as Context['subagents'])

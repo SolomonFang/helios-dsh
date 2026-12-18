@@ -2,6 +2,19 @@ import { runSnapshotSchema, type RunSnapshot, type StageExecution } from '../src
 import type { DeliveryMode } from '../src/domain.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { HeliosService, StartRunInput } from '../src/runner.js'
+import { join } from 'node:path'
+import { readConfig } from '../src/config.js'
+import { approveExecution, projectExecution } from '../src/trust.js'
+
+/**
+ * Record the approval a human gives with `/helios trust --accept`.
+ *
+ * A project-declared external command is inert until this exists, so any test
+ * that runs one has to perform the same explicit approval a user would.
+ */
+export function approveProjectConfig(projectRoot: string): void {
+  approveExecution(projectRoot, projectExecution(readConfig(join(projectRoot, '.helios.yml'))))
+}
 
 export const RUN_ID = '00000000-0000-4000-8000-000000000001'
 

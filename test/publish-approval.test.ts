@@ -6,7 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { REQUIRED_ENDS } from '../src/coverage.js'
 import { HeliosService } from '../src/runner.js'
-import { startTestRun } from './helpers.js'
+import { approveProjectConfig, startTestRun } from './helpers.js'
 
 const criterion = { id: 'AC-001', text: 'the interface works', status: 'pending', evidence: [] }
 const endpoint = {
@@ -79,6 +79,7 @@ describe('design approval publishing', () => {
       '  mode: append',
       '  cli: ' + cli,
     ].join('\n'))
+    approveProjectConfig(workspace)
     agent = { session: { id: 'publish-approval-session', header: { cwd: workspace }, snapshotEvents: () => [] } } as unknown as Agent
     const ctx = new Context()
     ctx.provide('subagents', {

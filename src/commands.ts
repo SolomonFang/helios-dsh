@@ -1,9 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { readConfig } from './config.js'
 import { buildDeliverySummary, renderAgents, renderRun, renderRunList, renderWorkflows, runCenterItem } from './format.js'
 import { deliveryModeSchema, type DeliveryMode, type RunStatus } from './domain.js'
+import { pick } from './language.js'
 import type { RunQuery } from './run-store.js'
-import type { HeliosService } from './runner.js'
+import { sessionCwd, type HeliosService } from './runner.js'
+import { approveExecution, describeExecution, projectExecution, readTrustStore, revokeExecution, untrustedExecution } from './trust.js'
 
 const runStatuses = ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed']
 
@@ -72,7 +78,75 @@ const HELP = `Helios commands:
   /helios agents                     List effective Agent definitions
   /helios workflows                  List effective workflows
   /helios artifact [stage]           Print the latest stage artifact
-  /helios summary [runId]            Print the run result summary`
+  /helios summary [runId]            Print the run result summary
+  /helios trust [--accept|--revoke]  Review the external commands this project's .helios.yml declares; --accept records approval for the exact values, --revoke clears this project's approvals`
+
+/**
+ * Review and record approvals for the external commands a project declares.
+ *
+ * This is deliberately a human-only surface: the settings it approves make the
+ * plugin run an external program, and the model has no command or tool that can
+ * reach it.
+ */
+function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, service: HeliosService): CommandResult {
+  const language = service.language()
+  const L = (zh: string, en: string) => pick(language, zh, en)
+  const cwd = sessionCwd(ctx, agent)
+  const projectPath = join(cwd, '.helios.yml')
+  if (!existsSync(projectPath)) {
+    return {
+      kind: 'success',
+      text: L(
+        `当前项目没有 .helios.yml：${projectPath}\n没有需要授权的项目级外部命令。`,
+        `This project has no .helios.yml: ${projectPath}\nThere is no project-level external command to approve.`,
+      ),
+    }
+  }
+  let declared
+  try {
+    declared = projectExecution(readConfig(projectPath))
+  } catch (error) {
+    return { kind: 'error', text: `Invalid ${projectPath}: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (!declared.length) {
+    return { kind: 'success', text: L('该项目没有声明任何外部命令或 CLI。', 'This project declares no external command or CLI.') }
+  }
+  if (flag === '--revoke') {
+    revokeExecution(cwd)
+    return {
+      kind: 'success',
+      text: L(
+        `已清除 ${cwd} 的执行授权；这些命令在重新授权前不会再被执行。`,
+        `Cleared the execution approvals for ${cwd}; those commands will not run until approved again.`,
+      ),
+    }
+  }
+  if (flag === '--accept') {
+    approveExecution(cwd, declared)
+    const lines = declared.map(setting => `  ${describeExecution(setting)}`).join('\n')
+    return {
+      kind: 'success',
+      text: L(
+        `已授权 ${cwd} 执行以下项目命令（按当前值锁定，改动后会重新需要授权）：\n${lines}`,
+        `Approved these project commands for ${cwd}, pinned to their current values; editing them requires a new approval:\n${lines}`,
+      ),
+    }
+  }
+  if (flag && flag !== '--list') throw new Error('Usage: /helios trust [--list|--accept|--revoke]')
+  const pending = new Set(untrustedExecution(cwd, declared, readTrustStore()).map(setting => setting.surface))
+  const lines = declared.map(setting =>
+    `${pending.has(setting.surface) ? L('待授权', 'pending') : L('已授权', 'approved')}  ${describeExecution(setting)}`)
+  return {
+    kind: 'success',
+    text: [
+      L(`项目 ${cwd} 在 .helios.yml 中声明的外部命令：`, `External commands declared by ${cwd} in .helios.yml:`),
+      ...lines,
+      pending.size
+        ? L('待授权的命令当前不会被执行；确认来源可信后运行 /helios trust --accept。', 'Pending commands do not run. Run /helios trust --accept once you trust their source.')
+        : L('全部已授权。', 'All approved.'),
+    ].join('\n'),
+  }
+}
 
 export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
@@ -225,6 +299,8 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             if (run.status !== 'completed') return { kind: 'error', text: `Run ${run.id} is ${run.status}; the run result summary is available after completion.` }
             return { kind: 'success', text: buildDeliverySummary(run, service.language()) }
           }
+          case 'trust':
+            return trustCommand(ctx, agent, rest[0], service)
           default:
             return { kind: 'error', text: `Unknown action: ${action}\n\n${HELP}` }
         }

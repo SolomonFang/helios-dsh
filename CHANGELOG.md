@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- **项目配置不能自行授权执行外部命令**：`context.command`、`identity.cardCheck.command`、`spec.cli`、`publish.cli` 现在只有在用户级信任记录（`$DSH_HOME/helios-trust.json`）里登记过才会执行。授权按项目根目录与设置值的 SHA-256 锁定，命令改动后自动失效；未授权的设置不会执行，对应功能（外部事实注入、需求卡校验、需求包读取、接口文档回写）在本次运行中关闭，并在启动检查里列出被忽略的项。新增 `/helios trust` 查看声明、`/helios trust --accept` 授权、`/helios trust --revoke` 撤销，这三个动作只能由人在会话里触发。放在 `$DSH_HOME/helios.yml` 的全局设置与显式指定的配置文件视为用户已授权，不受影响。新增 `src/trust.ts`，配置加载时按层应用策略，并把信任记录纳入配置缓存键，因此授权后立即生效。
+
 ### Added
 
 - **开发前一致性检查**：在技术设计完成、进入开发前，宿主按需求阶段提交的验收标准基线逐条核对设计产物，检查内容包括每条 AC 是否在产物中出现、上游契约的每个维度是否被设计提到、契约是否仍有未定义组合，以及产物本身是否为空或过短。检查完全基于宿主已持有的产物，不追加模型调用；发现项写入设计阶段的 `findings`，默认只告警，`checks.consistency.onFinding=block` 时高危缺口会让设计阶段失败并回到设计返工。新增 `src/consistency.ts`，接入 `stage-gates.ts`；`checks.consistency.enabled` 可整体关闭。

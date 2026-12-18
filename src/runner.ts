@@ -332,6 +332,12 @@ export class HeliosService extends TypertRemoteService {
       // the same promise before the requirements prompt needs the candidate list.
       const preflightWarnings: string[] = []
       if (identity?.warnings.length) preflightWarnings.push(...identity.warnings)
+      if (config.untrusted.length) {
+        preflightWarnings.push(pick(this.language(),
+          `项目 .helios.yml 声明了 ${config.untrusted.length} 项外部命令或 CLI，但本机尚未授权，相关功能本次不执行：${config.untrusted.map(item => item.surface).join('、')}。确认来源可信后运行 /helios trust 查看，再用 /helios trust --accept 授权。`,
+          `The project .helios.yml declares ${config.untrusted.length} external command or CLI setting(s) this machine has not approved, so those features are inactive for this run: ${config.untrusted.map(item => item.surface).join(', ')}. Run /helios trust to review them, then /helios trust --accept once you trust the source.`,
+        ))
+      }
       for (const finding of specIntake?.bundle.findings ?? []) {
         if (finding.severity !== 'info') preflightWarnings.push(finding.message)
       }

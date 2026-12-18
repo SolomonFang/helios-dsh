@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { contextConfigSchema, type RunSnapshot } from '../src/domain.js'
 import { fetchExternalContext, renderExternalContext } from '../src/external-context.js'
 import { HeliosService } from '../src/runner.js'
-import { startTestRun } from './helpers.js'
+import { approveProjectConfig, startTestRun } from './helpers.js'
 
 const payload = {
   ok: true,
@@ -152,6 +152,7 @@ describe('external context in a run', () => {
 
   const writeConfig = (lines: string[]): void => {
     writeFileSync(join(workspace, '.helios.yml'), lines.join('\n'))
+    approveProjectConfig(workspace)
   }
 
   const setup = (): Agent => {

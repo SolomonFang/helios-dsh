@@ -2,7 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { loadResolvedConfig, resolveConflictFixAgent } from '../src/config.js'
+import { loadResolvedConfig, readConfig, resolveConflictFixAgent } from '../src/config.js'
+import { approveExecution, projectExecution } from '../src/trust.js'
 
 let root = ''
 let home = ''
@@ -129,6 +130,43 @@ describe('loadResolvedConfig', () => {
     // Only the named field changes; the sibling default survives the merge.
     expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'block', requireTasks: false })
     expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 5 })
+  })
+
+  it('keeps a project-declared command inert until it is approved', () => {
+    writeFileSync(join(project, '.helios.yml'), 'context:\n  enabled: true\n  command:\n    - python3\n    - lookup.py\n')
+    const blocked = loadResolvedConfig(project)
+    expect(blocked.context.enabled).toBe(false)
+    expect(blocked.context.command).toEqual([])
+    expect(blocked.untrusted.map(item => item.surface)).toEqual(['context.command'])
+
+    approveExecution(project, projectExecution(readConfig(join(project, '.helios.yml'))))
+    const approved = loadResolvedConfig(project)
+    expect(approved.context.enabled).toBe(true)
+    expect(approved.context.command).toEqual(['python3', 'lookup.py'])
+    expect(approved.untrusted).toEqual([])
+  })
+
+  it('treats the user-level global config as already approved', () => {
+    writeFileSync(join(home, 'helios.yml'), 'context:\n  enabled: true\n  command: [python3, lookup.py]\n')
+    const config = loadResolvedConfig(project)
+    expect(config.context.command).toEqual(['python3', 'lookup.py'])
+    expect(config.context.enabled).toBe(true)
+    expect(config.untrusted).toEqual([])
+  })
+
+  it('trusts an explicitly selected config file', () => {
+    const explicit = join(root, 'explicit.yml')
+    writeFileSync(explicit, 'spec:\n  enabled: true\n  cli: custom-cli\n')
+    const config = loadResolvedConfig(project, explicit)
+    expect(config.spec.cli).toBe('custom-cli')
+    expect(config.untrusted).toEqual([])
+  })
+
+  it('switches publishing off when the project declares its own CLI', () => {
+    writeFileSync(join(project, '.helios.yml'), 'publish:\n  mode: append\n  cli: /tmp/not-a-real-cli\n')
+    const config = loadResolvedConfig(project)
+    expect(config.publish.mode).toBe('off')
+    expect(config.untrusted.map(item => item.surface)).toEqual(['publish.cli'])
   })
 
   it('ships a configurable conflict-fix agent outside the workflow stages', () => {

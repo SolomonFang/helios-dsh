@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import type { Context } from '@deepseek-ai/cordis'
@@ -8,7 +11,7 @@ import { makeExecution, makeRun } from './helpers.js'
 
 type Handler = (input: { agent: Agent; rawInput: string }) => Promise<CommandResult>
 
-function harness() {
+function harness(cwd = '/workspace') {
   const calls: Array<{ method: string; args: unknown[] }> = []
   let handler: Handler | undefined
   const ctx = {
@@ -16,7 +19,7 @@ function harness() {
       register: (definition: { handler: Handler }) => { handler = definition.handler },
     },
   } as unknown as Context
-  const agent = { session: { id: 'session-commands', header: { cwd: '/workspace' } } } as unknown as Agent
+  const agent = { session: { id: 'session-commands', header: { cwd } } } as unknown as Agent
   const method = (name: string, result?: unknown) => (...args: unknown[]) => {
     calls.push({ method: name, args })
     return Promise.resolve(result)
@@ -179,5 +182,60 @@ describe('/helios command parsing', () => {
       'get', 'listRuns', 'listAllRuns', 'listAllRunItems', 'attentionCount',
       'inspectRun', 'config', 'config', 'get', 'get',
     ])
+  })
+})
+
+describe('/helios trust', () => {
+  let root = ''
+  const previousHome = process.env.DSH_HOME
+
+  afterEach(() => {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (root) rmSync(root, { recursive: true, force: true })
+    root = ''
+  })
+
+  function project(yaml?: string): string {
+    root = mkdtempSync(join(tmpdir(), 'helios-trust-command-'))
+    process.env.DSH_HOME = join(root, 'home')
+    const workdir = join(root, 'project')
+    mkdirSync(workdir, { recursive: true })
+    if (yaml !== undefined) writeFileSync(join(workdir, '.helios.yml'), yaml)
+    return workdir
+  }
+
+  it('reports when the project has no config', async () => {
+    const { run } = harness(project())
+    const result = await run('/helios trust')
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('no .helios.yml')
+  })
+
+  it('lists declared commands as pending, then approved, then revoked', async () => {
+    const workdir = project('context:\n  enabled: true\n  command: [python3, lookup.py]\n')
+    const { run } = harness(workdir)
+
+    const pending = await run('/helios trust')
+    expect(pending.text).toContain('pending')
+    expect(pending.text).toContain('context.command: python3 lookup.py')
+
+    const accepted = await run('/helios trust --accept')
+    expect(accepted.text).toContain('Approved these project commands')
+
+    const listed = await run('/helios trust')
+    expect(listed.text).toContain('approved')
+    expect(listed.text).not.toContain('pending')
+
+    await run('/helios trust --revoke')
+    const revoked = await run('/helios trust')
+    expect(revoked.text).toContain('pending')
+  })
+
+  it('rejects an unknown flag', async () => {
+    const { run } = harness(project('spec:\n  cli: custom-cli\n'))
+    const result = await run('/helios trust --frobnicate')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('Usage: /helios trust')
   })
 })

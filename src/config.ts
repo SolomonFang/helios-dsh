@@ -22,6 +22,7 @@ import {
   type WorkflowStage,
 } from './domain.js'
 import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
+import { projectExecution, trustStorePath, untrustedExecution, type ProjectExecution } from './trust.js'
 
 const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
@@ -202,16 +203,19 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     agents,
     workflows,
     sources: [...base.sources, ...(override.sources ?? [])],
+    // Trust is decided once the whole chain is merged; a later layer must not be
+    // able to inherit an approval given to an earlier one.
+    untrusted: base.untrusted,
   }
 }
 
-function readConfig(path: string): UserConfig & { sources: string[] } {
+export function readConfig(path: string): UserConfig & { sources: string[] } {
   const parsed = userConfigSchema.parse(load(readFileSync(path, 'utf8'), { filename: path }) ?? {})
   return { ...parsed, sources: [path] }
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'] }
+  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()
@@ -247,25 +251,66 @@ function rememberConfig(paths: string[], language: HeliosLanguage, config: Resol
   }
 }
 
+/**
+ * Make a project's executable settings inert until the user approves them.
+ *
+ * A repository can ship `.helios.yml`; without this step, cloning it and
+ * running Helios would execute whatever script the repository points at. The
+ * approval lives in the user's trust store and is pinned to the exact value, so
+ * editing the command later needs a new decision rather than inheriting the old
+ * one. The affected features are switched off instead of silently falling back
+ * to a different program.
+ */
+function applyProjectTrust(config: ResolvedConfig, projectRoot: string, declared: ProjectExecution[]): ResolvedConfig {
+  if (!declared.length) return config
+  const untrusted = untrustedExecution(projectRoot, declared)
+  if (!untrusted.length) return config
+  let next = config
+  for (const setting of untrusted) {
+    switch (setting.surface) {
+      case 'context.command':
+        next = { ...next, context: { ...next.context, enabled: false, command: [] } }
+        break
+      case 'identity.cardCheck.command':
+        next = { ...next, identity: { ...next.identity, cardCheck: { ...next.identity.cardCheck, enabled: false, command: [] } } }
+        break
+      case 'spec.cli':
+        next = { ...next, spec: { ...next.spec, enabled: false, cli: 'lark-cli' } }
+        break
+      case 'publish.cli':
+        next = { ...next, publish: { ...next.publish, mode: 'off', cli: 'lark-cli' } }
+        break
+    }
+  }
+  return { ...next, untrusted }
+}
+
 export function loadResolvedConfig(cwd: string, explicitPath?: string, language: HeliosLanguage = 'zh'): ResolvedConfig {
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const globalPath = join(home, 'helios.yml')
+  const projectPath = join(cwd, '.helios.yml')
   const paths = explicitPath
     ? [isAbsolute(explicitPath) ? explicitPath : resolve(cwd, explicitPath)]
-    : [
-        join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios.yml'),
-        join(cwd, '.helios.yml'),
-      ]
-  const cached = cachedConfig(paths, language)
+    : [globalPath, projectPath]
+  // The trust store participates in the cache key: approving a command must
+  // take effect without touching any YAML file.
+  const signature = [...paths, trustStorePath(home)]
+  const cached = cachedConfig(signature, language)
   if (cached) return cached
   let config = initialConfig(language)
+  let declared: ProjectExecution[] = []
   for (const path of paths) {
     if (!existsSync(path)) continue
     try {
-      config = mergeConfig(config, readConfig(path))
+      const layer = readConfig(path)
+      if (!explicitPath && path === projectPath) declared = projectExecution(layer)
+      config = mergeConfig(config, layer)
     } catch (error) {
       throw new Error(`Invalid Helios config ${path}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  rememberConfig(paths, language, config)
+  config = applyProjectTrust(config, cwd, declared)
+  rememberConfig(signature, language, config)
   return config
 }
 
