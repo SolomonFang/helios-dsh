@@ -9,6 +9,7 @@ import { acceptanceBaseline, requirementsOutput } from './evidence.js'
 import { formatFinding, formatValidationCheck } from './format.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { clarificationValue } from './clarify.js'
+import { describePrinciples } from './principles.js'
 import { isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 import { roleGuidance, type RoleStage } from './roles.js'
 
@@ -304,6 +305,14 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
     sections.push(L(
       `以下澄清决定已由人确认，属于需求的一部分，按它执行且不要重新提出：\n${lines}`,
       `A human already confirmed these decisions; treat them as part of the requirement, follow them and do not reopen them:\n${lines}`,
+    ))
+  }
+  if (run.principles.length) {
+    // These are host-evaluated rules, not advice: state them so the agent can
+    // steer around a violation instead of discovering it at review time.
+    sections.push(L(
+      `本项目为本次运行冻结了以下不可协商的原则，宿主会在评审阶段按真实 diff 逐条检查，违反会记入 findings 并可能阻止评审通过：\n${describePrinciples(run.principles, language).join('\n')}`,
+      `This run froze the following non-negotiable project principles. The host checks each one against the real diff at review time; a violation is recorded as a finding and can block the review:\n${describePrinciples(run.principles, language).join('\n')}`,
     ))
   }
   if (run.feedback) sections.push(L(`需要处理的反馈：\n${clipText(run.feedback)}`, `Feedback to address:\n${clipText(run.feedback)}`))

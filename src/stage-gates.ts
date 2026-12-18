@@ -10,6 +10,7 @@ import type { AgentDefinition, ResolvedConfig, RunSnapshot } from './domain.js'
 import { acceptanceBaseline, changeRepositoryPaths, requirementsOutput } from './evidence.js'
 import { buildLanePlan } from './lanes.js'
 import { buildGapLedger } from './gaps.js'
+import { evaluatePrinciples } from './principles.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { publishInterfaces } from './publish.js'
 import { checkPlanTasks } from './tasks.js'
@@ -257,4 +258,47 @@ export function enforceReviewGaps(
     aggregated.output.findings.push(finding)
   }
   run.gaps = ledger.gaps
+}
+
+/**
+ * Check the delivery against the project principles frozen into the run.
+ *
+ * The principles are host-evaluable rules, not prompt text, so a violation is a
+ * finding rather than a debate. `principles.onViolation=block` turns a high
+ * violation into a failed review; the default only records it, matching the
+ * product rule that the host surfaces problems instead of silently gating.
+ */
+export async function enforcePrinciples(
+  agent: Agent,
+  run: RunSnapshot,
+  stageId: string,
+  profile: AgentDefinition,
+  aggregated: AggregatedStageOutput,
+  context: StageGateContext,
+): Promise<void> {
+  if (!isReviewStage(stageId, profile.preset)) return
+  if (!run.principles.length) return
+  const settings = context.config(agent).principles
+  if (!settings.enabled) return
+  // The review gate is the first point with a real diff to judge; without one
+  // the rules would be evaluated against nothing and could pass falsely.
+  if (!run.changes) return
+  const files = run.changes.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
+  const findings = evaluatePrinciples({
+    rules: run.principles,
+    files,
+    ...(run.publish ? { publish: run.publish } : {}),
+    interfaceRequired: Boolean(run.spec?.sources.some(source => source.kind === 'interface-doc')),
+  }, context.language)
+  for (const finding of findings) {
+    if (aggregated.output.findings.length >= 50) break
+    aggregated.output.findings.push(finding)
+  }
+  if (settings.onViolation !== 'block') return
+  const blocking = findings.filter(finding => finding.severity === 'high')
+  if (!blocking.length) return
+  throw new Error(pick(context.language,
+    `违反项目原则，已按 principles.onViolation=block 阻止评审通过：${blocking.slice(0, 3).map(finding => finding.message).join('；')}`,
+    `A project principle was violated; principles.onViolation=block rejected the review: ${blocking.slice(0, 3).map(finding => finding.message).join('; ')}`,
+  ))
 }

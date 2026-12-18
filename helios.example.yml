@@ -77,6 +77,28 @@ publish:
 lanes:
   owners: {}
 
+# Project principles: non-negotiables the host evaluates by itself at review time.
+# A principle must be decidable from data the plugin already holds, so only these
+# three kinds exist; a rule the host cannot evaluate would just be prompt text.
+# No rules ship by default, so nothing changes until you declare one.
+principles:
+  enabled: true
+  # warn: record violations as findings; block: reject the review on a high one.
+  onViolation: warn
+  rules: []
+  # rules:
+  #   - id: no-dependency-changes
+  #     kind: forbidden-paths
+  #     description: 本次需求不新增依赖
+  #     paths:
+  #       - "**/package.json"
+  #       - "**/pnpm-lock.yaml"
+  #   - id: keep-the-change-small
+  #     kind: max-changed-files
+  #     limit: 40
+  #   - id: interfaces-must-be-published
+  #     kind: publish-required
+
 # Cross-check the impact map against the review diff. Patterns are merged over
 # the built-in defaults per end.
 checks:

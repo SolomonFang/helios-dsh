@@ -3,9 +3,12 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AggregatedStageOutput } from '../src/aggregate.js'
 import {
   checksConfigSchema,
+  changeListSchema,
   contextConfigSchema,
   identityConfigSchema,
   lanesConfigSchema,
+  principleRuleSchema,
+  principlesConfigSchema,
   publishConfigSchema,
   specConfigSchema,
   stageOutputSchema,
@@ -13,7 +16,7 @@ import {
   type ResolvedConfig,
   type RunSnapshot,
 } from '../src/domain.js'
-import { enforceDesignConsistency, enforceRequirementsChecklist, enforceReviewGaps } from '../src/stage-gates.js'
+import { enforceDesignConsistency, enforcePrinciples, enforceRequirementsChecklist, enforceReviewGaps } from '../src/stage-gates.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 const agent = {} as Agent
@@ -26,13 +29,17 @@ const profile = (preset: string): AgentDefinition => ({
   timeoutMs: 600000,
 })
 
-function baseConfig(checks: Partial<ResolvedConfig['checks']> = {}): ResolvedConfig {
+function baseConfig(
+  checks: Partial<ResolvedConfig['checks']> = {},
+  principles: Partial<ResolvedConfig['principles']> = {},
+): ResolvedConfig {
   return {
     identity: identityConfigSchema.parse({}),
     spec: specConfigSchema.parse({}),
     context: contextConfigSchema.parse({}),
     publish: publishConfigSchema.parse({}),
     lanes: lanesConfigSchema.parse({}),
+    principles: principlesConfigSchema.parse({ ...principles }),
     checks: checksConfigSchema.parse({ ...checks }),
     repositoryRoots: [],
     agents: {},
@@ -216,6 +223,86 @@ describe('review gap ledger', () => {
     run.gaps = [{ id: 'GAP-001', kind: 'missing', severity: 'medium', source: 'AC-001', detail: '旧缺口', round: 1 }]
     enforceReviewGaps(agent, run, 'development', profile('helios-development'), reviewOutput(), context(baseConfig()))
     expect(run.gaps).toHaveLength(1)
+  })
+})
+
+describe('project principles gate', () => {
+  const rule = principleRuleSchema.parse({ id: 'no-dependency-changes', kind: 'forbidden-paths', paths: ['**/package.json'] })
+  const changes = changeListSchema.parse({
+    capturedAt: '2026-12-01T00:00:00.000Z',
+    sets: [{
+      sourcePath: '/repo',
+      path: '/repo',
+      isolated: false,
+      base: 'main',
+      files: [{ path: 'package.json', changeType: 'modified' }],
+    }],
+  })
+
+  it('records a violation as a finding on the review', async () => {
+    const run = runWithBaseline()
+    run.principles = [rule]
+    run.changes = changes
+    const output = aggregated({ outcome: 'approved' })
+    await enforcePrinciples(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(output.output.findings.some(finding => finding.message.includes('no-dependency-changes'))).toBe(true)
+  })
+
+  it('fails the review when the policy blocks', async () => {
+    const run = runWithBaseline()
+    run.principles = [rule]
+    run.changes = changes
+    await expect(enforcePrinciples(
+      agent,
+      run,
+      'review',
+      profile('helios-review'),
+      aggregated({ outcome: 'approved' }),
+      context(baseConfig({}, { enabled: true, onViolation: 'block', rules: [rule] })),
+    )).rejects.toThrow(/no-dependency-changes/)
+  })
+
+  it('finds the interface document through the requirement package', async () => {
+    const run = runWithBaseline()
+    run.principles = [principleRuleSchema.parse({ id: 'interfaces-must-be-published', kind: 'publish-required' })]
+    run.changes = changes
+    run.spec = {
+      sources: [{ kind: 'interface-doc', ref: 'https://example.feishu.cn/docx/abc', title: '', status: 'ok', reason: '', revision: '' }],
+      metadata: {},
+      sections: [],
+      blankSections: [],
+      decisionTables: 0,
+      findings: [],
+      checkedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const output = aggregated({ outcome: 'approved' })
+    await enforcePrinciples(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(output.output.findings.some(finding => finding.message.includes('interfaces-must-be-published'))).toBe(true)
+  })
+
+  it('does not judge anything without a real diff', async () => {
+    const run = runWithBaseline()
+    run.principles = [rule]
+    const output = aggregated({ outcome: 'approved' })
+    await enforcePrinciples(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(output.output.findings).toEqual([])
+  })
+
+  it('ignores stages that are not the review', async () => {
+    const run = runWithBaseline()
+    run.principles = [rule]
+    run.changes = changes
+    const output = aggregated({ outcome: 'completed' })
+    await enforcePrinciples(agent, run, 'development', profile('helios-development'), output, context(baseConfig()))
+    expect(output.output.findings).toEqual([])
+  })
+
+  it('does nothing when no principle is frozen into the run', async () => {
+    const run = runWithBaseline()
+    run.changes = changes
+    const output = aggregated({ outcome: 'approved' })
+    await enforcePrinciples(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(output.output.findings).toEqual([])
   })
 })
 

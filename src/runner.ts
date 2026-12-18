@@ -38,7 +38,7 @@ import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { approvalGateApplies } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
-import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforceRequirementsChecklist, enforceReviewCrossCheck, enforceReviewGaps, type StageGateContext } from './stage-gates.js'
+import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforcePrinciples, enforceRequirementsChecklist, enforceReviewCrossCheck, enforceReviewGaps, type StageGateContext } from './stage-gates.js'
 import { approveApproval, changedCheckpoint, rejectApproval, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
@@ -378,6 +378,7 @@ export class HeliosService extends TypertRemoteService {
         qualityChecklist: [],
         tasks: [],
         gaps: [],
+        principles: config.principles.enabled ? structuredClone(config.principles.rules) : [],
         workflow: structuredClone(workflow),
         agents,
         stages: Object.fromEntries(Object.keys(workflow.stages).map((id) => [id, { visits: 0, status: 'pending', history: [] }])),
@@ -1258,6 +1259,7 @@ export class HeliosService extends TypertRemoteService {
       await this.enforceRequirementsChecklist(agent, run, stageId, profile, aggregated)
       await this.enforceDesignConsistency(agent, run, stageId, profile, aggregated)
       this.enforceReviewGaps(agent, run, stageId, profile, aggregated)
+      await this.enforcePrinciples(agent, run, stageId, profile, aggregated)
       // Decisions the human already made belong in the specification the later
       // stages read, not only in the run snapshot they never see.
       if (isRequirementsStage(stageId, profile.preset)) {
@@ -1350,6 +1352,10 @@ export class HeliosService extends TypertRemoteService {
 
   private enforceReviewGaps(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
     return enforceReviewGaps(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
+  }
+
+  private async enforcePrinciples(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
+    return enforcePrinciples(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
   }
 
   private async executeRepository(

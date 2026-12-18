@@ -11,6 +11,7 @@ import {
   checksConfigSchema,
   contextConfigSchema,
   lanesConfigSchema,
+  principlesConfigSchema,
   publishConfigSchema,
   specConfigSchema,
   userConfigSchema,
@@ -191,6 +192,13 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
       checklist: { ...base.checks.checklist, ...(override.checks?.checklist ?? {}) },
     }),
     lanes: lanesConfigSchema.parse({ owners: { ...base.lanes.owners, ...(override.lanes?.owners ?? {}) } }),
+    principles: principlesConfigSchema.parse({
+      ...base.principles,
+      ...(override.principles ?? {}),
+      // The rule list is replaced rather than merged: a half-applied principle
+      // set would be harder to audit than either the old list or the new one.
+      rules: override.principles?.rules ?? base.principles.rules,
+    }),
     publish: publishConfigSchema.parse({ ...base.publish, ...(override.publish ?? {}) }),
     spec: specConfigSchema.parse({ ...base.spec, ...(override.spec ?? {}) }),
     context: contextConfigSchema.parse({ ...base.context, ...(override.context ?? {}) }),
@@ -215,7 +223,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [] }
+  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()

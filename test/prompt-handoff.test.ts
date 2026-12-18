@@ -201,6 +201,24 @@ describe('stage handoff prompt', () => {
     expect(requirements).not.toContain('以下澄清决定已由人确认')
   })
 
+  it('tells every stage which principles the run will be judged against', () => {
+    const run = makeRun()
+    run.principles = [{
+      id: 'no-dependency-changes',
+      kind: 'forbidden-paths',
+      paths: ['**/package.json'],
+      description: '不新增依赖',
+    }]
+    const design = buildStagePrompt(run, 'design', run.agents.design!, target, 'zh')
+    expect(design).toContain('不可协商的原则')
+    expect(design).toContain('no-dependency-changes')
+    expect(design).toContain('不新增依赖')
+
+    run.principles = []
+    const withoutPrinciples = buildStagePrompt(run, 'design', run.agents.design!, target, 'zh')
+    expect(withoutPrinciples).not.toContain('不可协商的原则')
+  })
+
   it('hands the gap ledger to development as a rework checklist', () => {
     const run = makeRun()
     run.stages.requirements?.history.push(makeExecution(1, {

@@ -198,6 +198,45 @@ export const contextOverrideSchema = z.object({
   onError: z.enum(['warn', 'block']).optional(),
 })
 
+/**
+ * A project principle the host can evaluate without asking a model.
+ *
+ * Principles are non-negotiables every stage is checked against, so they have to
+ * be decidable: a rule the host cannot evaluate would only be another prompt
+ * instruction. Three kinds cover what real arguments are about — what may not
+ * change, how large a change may get, and whether the promised documentation
+ * write-back actually happened.
+ */
+const principleId = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Principle ids use lowercase letters, digits and hyphens, starting with a letter')
+
+export const principleRuleSchema = z.discriminatedUnion('kind', [
+  z.object({
+    id: principleId,
+    kind: z.literal('forbidden-paths'),
+    description: z.string().max(500).default(''),
+    /** Glob patterns no changed file may match. */
+    paths: z.array(z.string().min(1).max(300)).min(1).max(50),
+  }),
+  z.object({
+    id: principleId,
+    kind: z.literal('max-changed-files'),
+    description: z.string().max(500).default(''),
+    limit: z.number().int().min(1).max(5000),
+  }),
+  z.object({
+    id: principleId,
+    kind: z.literal('publish-required'),
+    description: z.string().max(500).default(''),
+  }),
+])
+
+export const principlesConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** `warn` records violations; `block` fails the review when one is high. */
+  onViolation: z.enum(['warn', 'block']).default('warn'),
+  rules: z.array(principleRuleSchema).max(20).default([]),
+})
+
 export const userConfigSchema = z.object({
   identity: identityOverrideSchema.optional(),
   checks: z.object({
@@ -216,6 +255,11 @@ export const userConfigSchema = z.object({
   }).optional(),
   lanes: z.object({
     owners: z.record(z.string().max(500), z.string().max(200)).optional(),
+  }).optional(),
+  principles: z.object({
+    enabled: z.boolean().optional(),
+    onViolation: z.enum(['warn', 'block']).optional(),
+    rules: z.array(principleRuleSchema).max(20).optional(),
   }).optional(),
   publish: z.object({
     mode: z.enum(['off', 'preview', 'append', 'update']).optional(),
@@ -863,6 +907,8 @@ export const runSnapshotSchema = z.object({
   tasks: z.array(planTaskSchema).max(100).default([]),
   /** Latest itemised rework ledger, replaced by each review that reports gaps. */
   gaps: z.array(gapSchema).max(50).default([]),
+  /** Principles frozen for this run, checked by the host at review time. */
+  principles: z.array(principleRuleSchema).max(20).default([]),
   workflow: workflowDefinitionSchema,
   agents: z.record(idSchema, agentDefinitionSchema),
   stages: z.record(idSchema, runStageStateSchema),
@@ -921,6 +967,8 @@ export type Lane = z.infer<typeof laneSchema>
 export type LanePlan = z.infer<typeof lanePlanSchema>
 export type LanesConfig = z.infer<typeof lanesConfigSchema>
 export type ChecksConfig = z.infer<typeof checksConfigSchema>
+export type PrincipleRule = z.infer<typeof principleRuleSchema>
+export type PrinciplesConfig = z.infer<typeof principlesConfigSchema>
 export type CoverageCell = z.infer<typeof coverageCellSchema>
 export type ContractDimension = z.infer<typeof contractDimensionSchema>
 export type ContractRow = z.infer<typeof contractRowSchema>
@@ -943,6 +991,7 @@ export interface ResolvedConfig {
   publish: PublishConfig
   lanes: LanesConfig
   checks: ChecksConfig
+  principles: PrinciplesConfig
   repositoryRoots: string[]
   agents: Record<string, AgentDefinition>
   workflows: Record<string, WorkflowDefinition>

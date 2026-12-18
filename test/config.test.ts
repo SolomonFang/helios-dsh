@@ -132,6 +132,27 @@ describe('loadResolvedConfig', () => {
     expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 5 })
   })
 
+  it('ships no project principles by default', () => {
+    const config = loadResolvedConfig(project)
+    expect(config.principles).toEqual({ enabled: true, onViolation: 'warn', rules: [] })
+  })
+
+  it('loads declared principles and replaces the rule list wholesale', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'principles:',
+      '  onViolation: block',
+      '  rules:',
+      '    - id: no-dependency-changes',
+      '      kind: forbidden-paths',
+      '      paths: ["**/package.json"]',
+      '      description: 不新增依赖',
+    ].join('\n'))
+    const config = loadResolvedConfig(project)
+    expect(config.principles.onViolation).toBe('block')
+    expect(config.principles.rules).toHaveLength(1)
+    expect(config.principles.rules[0]).toMatchObject({ id: 'no-dependency-changes', kind: 'forbidden-paths' })
+  })
+
   it('keeps a project-declared command inert until it is approved', () => {
     writeFileSync(join(project, '.helios.yml'), 'context:\n  enabled: true\n  command:\n    - python3\n    - lookup.py\n')
     const blocked = loadResolvedConfig(project)
