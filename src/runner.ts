@@ -28,7 +28,7 @@ import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from './child-events.js'
-import { applyClarificationAnswers, formatClarificationFeedback } from './clarify.js'
+import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
 import { discoverRepositories } from './repository.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
@@ -1256,6 +1256,16 @@ export class HeliosService extends TypertRemoteService {
       this.enforceContractGate(run, stageId, profile, aggregated)
       await this.enforceRequirementsChecklist(agent, run, stageId, profile, aggregated)
       await this.enforceDesignConsistency(agent, run, stageId, profile, aggregated)
+      // Decisions the human already made belong in the specification the later
+      // stages read, not only in the run snapshot they never see.
+      if (isRequirementsStage(stageId, profile.preset)) {
+        const recorded = withClarificationRecord(
+          aggregated.output.artifact,
+          { items: run.clarifications, feedback: run.feedback },
+          this.language(),
+        )
+        if (recorded.length <= 200000) aggregated.output.artifact = recorded
+      }
       validateEvidence(run, stageId, profile.preset, aggregated.output, this.language())
       if (await returnToDevelopment()) return false
       if (isDevelopmentStage(stageId, profile.preset) && aggregated.output.outcome === 'completed') {

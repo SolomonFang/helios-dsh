@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { planTaskSchema, stageOutputSchema, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
+import { clarificationSchema, planTaskSchema, stageOutputSchema, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
 import { stageArtifactPath } from '../src/artifacts.js'
 import { buildStagePrompt } from '../src/prompt.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -171,5 +171,33 @@ describe('stage handoff prompt', () => {
     // The design owns the breakdown, so it never receives it as upstream data.
     const design = buildStagePrompt(run, 'design', run.agents.design!, target, 'zh')
     expect(design).not.toContain('已批准的任务清单')
+  })
+
+  it('restates confirmed clarifications so a clipped artifact cannot drop them', () => {
+    const run = makeRun()
+    run.stages.requirements?.history.push(makeExecution(1, {
+      output: output({
+        acceptanceCriteria: criteria,
+        repositoryPaths: ['/repo'],
+        repositoryRoles: [{ path: '/repo', role: 'change' }],
+      }),
+    }))
+    run.clarifications = [clarificationSchema.parse({
+      id: 'CL-1',
+      question: '已支付时如何展示？',
+      options: ['展示入口', '隐藏入口'],
+      default: '展示入口',
+      status: 'answered',
+      answer: '隐藏入口',
+    })]
+
+    const development = buildStagePrompt(run, 'development', run.agents.development!, target, 'zh')
+    expect(development).toContain('以下澄清决定已由人确认')
+    expect(development).toContain('CL-1')
+    expect(development).toContain('隐藏入口')
+
+    // The requirements stage receives the answers as feedback instead.
+    const requirements = buildStagePrompt(run, 'requirements', run.agents.requirements!, target, 'zh')
+    expect(requirements).not.toContain('以下澄清决定已由人确认')
   })
 })

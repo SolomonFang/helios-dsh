@@ -1,4 +1,5 @@
 import type { Contract, ContractRow, Clarification } from './domain.js'
+import { clipText } from './aggregate.js'
 import type { ContractEvaluation } from './contract.js'
 import { pick, type HeliosLanguage } from './language.js'
 
@@ -93,4 +94,67 @@ export function applyClarificationAnswers(items: Clarification[], input: string)
 
 export function formatClarificationFeedback(items: Clarification[], language: HeliosLanguage): string {
   return pick(language, '澄清选择：', 'Clarification decisions:') + '\n' + items.map(item => `${item.id}: ${clarificationValue(item)}`).join('\n')
+}
+
+export interface ClarificationRecordInput {
+  /** Questions the requirements stage left open, with their proposed defaults. */
+  items: ReadonlyArray<Clarification>
+  /** Human input that resumed this stage, when the run had one. */
+  feedback?: string | undefined
+}
+
+const RECORD_FEEDBACK_CHARS = 2000
+
+/**
+ * Render the clarification history as a section of the specification artifact.
+ *
+ * The history already lives in the run snapshot, but every later stage reads
+ * the artifact, not the snapshot: a decision that never reaches the artifact is
+ * invisible to them and to whoever reviews the delivery months later.
+ *
+ * Only what the host actually knows is recorded. A structured choice is a
+ * decision; a question nobody answered is a proposed default, and saying a
+ * human decided it would be false. The free-text answer that resumed a paused
+ * stage is kept verbatim for the same reason.
+ */
+export function renderClarificationRecord(input: ClarificationRecordInput, language: HeliosLanguage): string {
+  const L = (zh: string, en: string) => pick(language, zh, en)
+  const answered = input.items.filter(item => item.status === 'answered')
+  const feedback = input.feedback?.trim()
+  if (!input.items.length && !feedback) return ''
+  const lines = [
+    L('## 澄清记录', '## Clarification record'),
+    '',
+    L(
+      '本节的问答来自需求阶段的决策表缺口分析；记为「人的决定」的条目属于本次需求，后续阶段按它执行，不再重新讨论。',
+      'These questions come from the decision-table gap analysis in the requirements stage. Entries marked as a human decision are part of this requirement, and later stages follow them instead of reopening the question.',
+    ),
+    '',
+  ]
+  for (const item of input.items) {
+    lines.push(`- **${item.id}** ${item.question}`)
+    lines.push(item.status === 'answered'
+      ? L(`  - 人的决定：${item.answer}`, `  - Human decision: ${item.answer}`)
+      : L(`  - 建议默认：${item.default}`, `  - Proposed default: ${item.default}`))
+  }
+  if (feedback && !answered.length) {
+    lines.push('', L('人的答复（原文）：', 'Human reply, verbatim:'), '', clipText(feedback, RECORD_FEEDBACK_CHARS))
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Append the clarification record to an artifact exactly once.
+ *
+ * An artifact that already carries the record, or a section the model wrote
+ * itself, is left untouched, so the artifact never ends up with two competing
+ * decision lists.
+ */
+export function withClarificationRecord(artifact: string, input: ClarificationRecordInput, language: HeliosLanguage): string {
+  const section = renderClarificationRecord(input, language)
+  if (!section) return artifact
+  const heading = pick(language, '## 澄清记录', '## Clarification record')
+  if (artifact.includes(heading)) return artifact
+  const trimmed = artifact.trimEnd()
+  return trimmed ? `${trimmed}\n\n${section}` : section
 }

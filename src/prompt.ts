@@ -286,6 +286,15 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       `The approved task breakdown follows. Implement it item by item and explain where each one lands; when reworking, touch only the affected tasks and state which tasks are unchanged:\n${lines.join('\n')}`,
     ))
   }
+  if (run.clarifications.length && !isRequirementsStage(stageId, profile.preset)) {
+    // The artifact carries these decisions, but handoffs are excerpted; state
+    // them again so a clipped artifact cannot drop a confirmed decision.
+    const lines = run.clarifications.map(item => `- ${item.id}: ${item.question} → ${clarificationValue(item)}`).join('\n')
+    sections.push(L(
+      `以下澄清决定已由人确认，属于需求的一部分，按它执行且不要重新提出：\n${lines}`,
+      `A human already confirmed these decisions; treat them as part of the requirement, follow them and do not reopen them:\n${lines}`,
+    ))
+  }
   if (run.feedback) sections.push(L(`需要处理的反馈：\n${clipText(run.feedback)}`, `Feedback to address:\n${clipText(run.feedback)}`))
   sections.push(L('完成当前阶段后，按系统提供的结构化输出要求返回。artifact 必须是完整、可交给下一阶段的 Markdown 产物，不要只写摘要。', 'When the stage is complete, return the structured output requested by the system. artifact must be a complete Markdown artifact that can be handed to the next stage; do not only write a summary.'))
   sections.push(L(

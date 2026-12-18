@@ -383,6 +383,39 @@ describe('HeliosService workflow contracts', () => {
     expect(hookCount()).toBe(0)
   })
 
+  it('writes the clarification history into the specification artifact', async () => {
+    const responses = successfulResponses()
+    responses.requirements = [
+      {
+        ...completed(),
+        outcome: 'needs_clarification',
+        summary: 'open questions',
+        artifact: '# 需求分析\n\n接口与状态机待确认',
+        contract: {
+          dimensions: [{ id: 'order-status', name: '订单状态', values: ['待支付', '已支付'] }],
+          rows: [{ when: { 'order-status': '待支付' }, then: '展示去支付' }],
+        },
+      },
+      completed(),
+    ]
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'clarify the status machine')
+    const paused = await waitFor(started.id, run => run.status === 'paused')
+    expect(paused.clarifications.length).toBeGreaterThan(0)
+
+    await service!.resume(agent, '已支付后也展示去支付入口', started.id)
+    const rerun = await waitFor(started.id, run =>
+      (run.stages.requirements?.history.length ?? 0) > 1
+      && run.stages.requirements!.history.at(-1)!.status === 'completed')
+    const artifact = rerun.stages.requirements!.history.at(-1)!.output!.artifact
+    expect(artifact).toContain('## 澄清记录')
+    // The unanswered question is shown as a proposed default, not as a decision.
+    expect(artifact).toContain('建议默认')
+    expect(artifact).not.toContain('- 人的决定：')
+    // The human's free-text answer is preserved verbatim.
+    expect(artifact).toContain('已支付后也展示去支付入口')
+  })
+
   it('records rejection feedback and reruns the rejected stage', async () => {
     const responses = successfulResponses()
     responses.design = [completed(), completed()]
