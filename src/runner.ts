@@ -15,7 +15,7 @@ export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type WorkflowDefinition, type WorkflowStage } from './domain.js'
+import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition, type WorkflowStage } from './domain.js'
 import type { RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from './identity.js'
@@ -39,6 +39,7 @@ import { approvalGateApplies } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
 import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforcePrinciples, enforceRequirementsChecklist, enforceReviewCrossCheck, enforceReviewGaps, type StageGateContext } from './stage-gates.js'
+import { mergeBatchOutputs, planBatches, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
 import { approveApproval, changedCheckpoint, rejectApproval, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
@@ -1220,6 +1221,7 @@ export class HeliosService extends TypertRemoteService {
       status: 'running',
       repositoryExecutions: [],
       repositoryRevisions: {},
+      batches: [],
       startedAt: new Date().toISOString(),
     }
     stage.history.push(execution)
@@ -1379,13 +1381,147 @@ export class HeliosService extends TypertRemoteService {
     }
     execution.repositoryExecutions.push(repositoryExecution)
     this.store.save(agent, run)
-    let activation: SubagentActivation | undefined
-    let capture: ChildEventCapture | undefined
     const timer = setTimeout(() => {
       entry.reason = 'timeout'
       entry.controller.abort()
     }, profile.timeoutMs)
     timer.unref()
+    try {
+      const plan = this.planStageBatches(agent, run, stageId, profile, target)
+      const output = plan.batches.length > 1
+        ? await this.runBatches(entry, run, execution, stageId, profile, target, index, repositoryExecution, plan)
+        : await this.callChild(
+          entry, run, execution, stageId, profile, target, index, repositoryExecution,
+          buildStagePrompt(run, stageId, profile, target, this.language()),
+        )
+      // Evidence is validated once, after every batch has reported, so a batch
+      // that only covers part of the baseline is not rejected for being partial.
+      validateEvidence(run, stageId, profile.preset, output, this.language())
+      repositoryExecution.output = output
+      repositoryExecution.status = 'completed'
+      const revision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
+      if (revision) repositoryExecution.revision = revision
+      repositoryExecution.endedAt = new Date().toISOString()
+      this.store.save(agent, run)
+      return repositoryExecution
+    } catch (error) {
+      repositoryExecution.status = 'failed'
+      repositoryExecution.error = error instanceof Error ? error.message : String(error)
+      repositoryExecution.endedAt = new Date().toISOString()
+      this.store.save(agent, run)
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Decide whether this stage runs as several task-sized child calls.
+   *
+   * Only the development stage is batched, and only when the frozen task list is
+   * longer than one batch. A run without a task breakdown keeps the single-call
+   * behaviour, so batching never becomes an implicit requirement.
+   */
+  private planStageBatches(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, target: RepositoryTarget): BatchPlan {
+    if (!isDevelopmentStage(stageId, profile.preset)) return { batches: [], warnings: [] }
+    const settings = this.config(agent, this.workspaceFor(agent, run)).batches
+    if (!settings.enabled) return { batches: [], warnings: [] }
+    const plan = planBatches(run.tasks, {
+      maxTasks: settings.maxTasks,
+      maxBatches: settings.maxBatches,
+      repository: target.sourcePath,
+    }, this.language())
+    if (plan.warnings.length && run.preflight) {
+      run.preflight.warnings = [...new Set([...run.preflight.warnings, ...plan.warnings])]
+    }
+    return plan
+  }
+
+  /**
+   * Run the development stage batch by batch in one worktree.
+   *
+   * Each batch is followed by a checkpoint commit, so a later failure can be
+   * attributed to a batch and a human can reset to any boundary. Verification
+   * stays at the end of the stage: intermediate work is legitimately incomplete.
+   */
+  private async runBatches(
+    entry: ActiveRun,
+    run: RunSnapshot,
+    execution: StageExecution,
+    stageId: string,
+    profile: AgentDefinition,
+    target: RepositoryTarget,
+    index: number,
+    repositoryExecution: RepositoryExecution,
+    plan: BatchPlan,
+  ): Promise<StageOutput> {
+    const agent = entry.parent
+    const total = plan.batches.length
+    const completed: BatchOutput[] = []
+    const progress: BatchProgress[] = []
+    const record = (batchIndex: number, taskIds: string[], status: 'completed' | 'failed', commit?: string): void => {
+      execution.batches = [...(execution.batches ?? []), {
+        index: batchIndex,
+        taskIds,
+        status,
+        ...(commit ? { commit } : {}),
+      }]
+      this.store.save(agent, run)
+    }
+    for (const batch of plan.batches) {
+      const taskIds = batch.tasks.map(task => task.id)
+      const prompt = buildStagePrompt(run, stageId, profile, target, this.language(), {
+        batch,
+        total,
+        completed: [...progress],
+      })
+      let output: StageOutput
+      try {
+        output = await this.callChild(entry, run, execution, stageId, profile, target, index, repositoryExecution, prompt, batch.index)
+      } catch (error) {
+        record(batch.index, taskIds, 'failed')
+        throw error
+      }
+      // Structural scope check: a batch may only claim the criteria its own
+      // tasks discharge. This is the one thing that can be judged mid-run
+      // without assuming the intermediate tree is complete.
+      const assigned = new Set(batch.tasks.flatMap(task => task.acceptance))
+      const foreign = output.acceptanceCriteria.map(criterion => criterion.id).filter(id => !assigned.has(id))
+      if (foreign.length) {
+        record(batch.index, taskIds, 'failed')
+        throw new Error(pick(this.language(),
+          `批次 ${batch.index}/${total} 返回了不属于本批任务的验收标准：${foreign.slice(0, 5).join('、')}。每批只能声明本批任务承接的标准。`,
+          `Batch ${batch.index}/${total} returned acceptance criteria outside its tasks: ${foreign.slice(0, 5).join(', ')}. A batch may claim only the criteria its tasks discharge.`,
+        ))
+      }
+      const commit = target.isolated && target.checkpointed
+        ? await checkpointDelivery(target, `${deliveryCommitMessage(run, target.sourcePath)} (batch ${batch.index}/${total})`, () => this.store.save(agent, run))
+        : undefined
+      completed.push({ batch, output, ...(commit ? { commit } : {}) })
+      progress.push({ index: batch.index, taskIds, ...(commit ? { commit } : {}) })
+      record(batch.index, taskIds, 'completed', commit)
+    }
+    return mergeBatchOutputs(completed, this.language())
+  }
+
+  /** One child activation for this stage, shared by the single and batched paths. */
+  private async callChild(
+    entry: ActiveRun,
+    run: RunSnapshot,
+    execution: StageExecution,
+    stageId: string,
+    profile: AgentDefinition,
+    target: RepositoryTarget,
+    index: number,
+    repositoryExecution: RepositoryExecution,
+    promptText: string,
+    batchIndex?: number,
+  ): Promise<StageOutput> {
+    const agent = entry.parent
+    const definition = run.workflow.stages[stageId]
+    if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
+    let activation: SubagentActivation | undefined
+    let capture: ChildEventCapture | undefined
     try {
       const agentOptions: AgentOptions = {
         ...(profile.provider && profile.model ? { provider: profile.provider, model: profile.model } : {}),
@@ -1402,8 +1538,8 @@ export class HeliosService extends TypertRemoteService {
         parent: agent,
         cwd: target.path,
         label: `${definition.agent}: ${run.task.slice(0, 80)}`,
-        name: `a-${run.id.slice(0, 6)}-${stageId.slice(0, 16)}-${execution.attempt}-${index}`,
-        prompt: [{ type: 'text', text: buildStagePrompt(run, stageId, profile, target, this.language()) }],
+        name: `a-${run.id.slice(0, 6)}-${stageId.slice(0, 16)}-${execution.attempt}-${index}${batchIndex ? `-b${batchIndex}` : ''}`,
+        prompt: [{ type: 'text', text: promptText }],
         // The fork provider inherits the parent composition and rejects
         // agentPreset (capabilities.agentPreset === false).
         ...(profile.backend === 'fork' ? {} : { agentPreset: profile.preset }),
@@ -1420,7 +1556,7 @@ export class HeliosService extends TypertRemoteService {
       // is still alive; every registry read after the result is undefined.
       capture = captureChildEvents(this.ctx, activation.childId)
       const childCapture = capture
-      repositoryExecution.childSessionId = String(activation.childId)
+      if (!repositoryExecution.childSessionId) repositoryExecution.childSessionId = String(activation.childId)
       this.store.save(agent, run)
       const result = await activation.result.catch(error => {
         throw new Error(`Stage agent ${definition.agent} did not return a result (child ${activation!.childId}): ${childCapture.failureDetail() ?? errorMessage(error)}`)
@@ -1441,22 +1577,8 @@ export class HeliosService extends TypertRemoteService {
       if (isTestingStage(stageId, profile.preset) && output.outcome === 'passed') {
         bindPassedChecksToHost(output, childCapture.events())
       }
-      validateEvidence(run, stageId, profile.preset, output, this.language())
-      repositoryExecution.output = output
-      repositoryExecution.status = 'completed'
-      const revision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
-      if (revision) repositoryExecution.revision = revision
-      repositoryExecution.endedAt = new Date().toISOString()
-      this.store.save(agent, run)
-      return repositoryExecution
-    } catch (error) {
-      repositoryExecution.status = 'failed'
-      repositoryExecution.error = error instanceof Error ? error.message : String(error)
-      repositoryExecution.endedAt = new Date().toISOString()
-      this.store.save(agent, run)
-      throw error
+      return output
     } finally {
-      clearTimeout(timer)
       capture?.dispose()
       if (activation) {
         try {

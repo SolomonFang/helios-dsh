@@ -10,6 +10,7 @@ import {
   identityConfigSchema,
   checksConfigSchema,
   contextConfigSchema,
+  batchesConfigSchema,
   lanesConfigSchema,
   principlesConfigSchema,
   publishConfigSchema,
@@ -192,6 +193,7 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
       checklist: { ...base.checks.checklist, ...(override.checks?.checklist ?? {}) },
     }),
     lanes: lanesConfigSchema.parse({ owners: { ...base.lanes.owners, ...(override.lanes?.owners ?? {}) } }),
+    batches: batchesConfigSchema.parse({ ...base.batches, ...(override.batches ?? {}) }),
     principles: principlesConfigSchema.parse({
       ...base.principles,
       ...(override.principles ?? {}),
@@ -223,7 +225,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [] }
+  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()

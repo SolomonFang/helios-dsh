@@ -77,6 +77,15 @@ publish:
 lanes:
   owners: {}
 
+# Batched development: when the design produced more tasks than maxTasks, the
+# development stage runs one child call per batch instead of one giant call.
+# Each batch is followed by a checkpoint commit so a failure can be attributed;
+# verification still happens once at the end of the stage.
+batches:
+  enabled: true
+  maxTasks: 5
+  maxBatches: 12
+
 # Project principles: non-negotiables the host evaluates by itself at review time.
 # A principle must be decidable from data the plugin already holds, so only these
 # three kinds exist; a rule the host cannot evaluate would just be prompt text.

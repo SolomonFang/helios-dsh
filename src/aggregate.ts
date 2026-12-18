@@ -19,7 +19,8 @@ const criterionStatusRank: Record<StageOutput['acceptanceCriteria'][number]['sta
   unmet: 4,
 }
 
-function mergeCriterionStatus(
+/** Strictest-wins merge for one criterion reported more than once. */
+export function mergeCriterionStatus(
   left: StageOutput['acceptanceCriteria'][number]['status'],
   right: StageOutput['acceptanceCriteria'][number]['status'],
 ): StageOutput['acceptanceCriteria'][number]['status'] {

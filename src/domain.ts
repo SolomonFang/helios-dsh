@@ -230,6 +230,15 @@ export const principleRuleSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+/** Splitting a development stage into task-sized child calls. */
+export const batchesConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Tasks per child call; the stage is split only when the list exceeds this. */
+  maxTasks: z.number().int().min(1).max(50).default(5),
+  /** Safety cap; remaining tasks are folded into the last batch with a warning. */
+  maxBatches: z.number().int().min(1).max(50).default(12),
+})
+
 export const principlesConfigSchema = z.object({
   enabled: z.boolean().default(true),
   /** `warn` records violations; `block` fails the review when one is high. */
@@ -260,6 +269,11 @@ export const userConfigSchema = z.object({
     enabled: z.boolean().optional(),
     onViolation: z.enum(['warn', 'block']).optional(),
     rules: z.array(principleRuleSchema).max(20).optional(),
+  }).optional(),
+  batches: z.object({
+    enabled: z.boolean().optional(),
+    maxTasks: z.number().int().min(1).max(50).optional(),
+    maxBatches: z.number().int().min(1).max(50).optional(),
   }).optional(),
   publish: z.object({
     mode: z.enum(['off', 'preview', 'append', 'update']).optional(),
@@ -552,6 +566,14 @@ export const repositoryExecutionSchema = z.object({
   endedAt: z.string().datetime().optional(),
 })
 
+/** One task-sized unit of a batched stage execution. */
+export const stageBatchSchema = z.object({
+  index: z.number().int().positive(),
+  taskIds: z.array(z.string().regex(/^T\d{3}$/)).max(50).default([]),
+  status: z.enum(['completed', 'failed', 'reused']).default('completed'),
+  commit: z.string().max(100).optional(),
+})
+
 export const stageExecutionSchema = z.object({
   attempt: z.number().int().positive(),
   status: z.enum(['running', 'completed', 'failed']),
@@ -560,6 +582,8 @@ export const stageExecutionSchema = z.object({
   repositoryExecutions: z.array(repositoryExecutionSchema).default([]),
   revision: z.string().optional(),
   repositoryRevisions: z.record(z.string(), z.string()).default({}),
+  /** Batches actually executed for this attempt, in order; absent when unbateched. */
+  batches: z.array(stageBatchSchema).max(50).optional(),
   error: z.string().optional(),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().optional(),
@@ -969,6 +993,8 @@ export type LanesConfig = z.infer<typeof lanesConfigSchema>
 export type ChecksConfig = z.infer<typeof checksConfigSchema>
 export type PrincipleRule = z.infer<typeof principleRuleSchema>
 export type PrinciplesConfig = z.infer<typeof principlesConfigSchema>
+export type BatchesConfig = z.infer<typeof batchesConfigSchema>
+export type StageBatch = z.infer<typeof stageBatchSchema>
 export type CoverageCell = z.infer<typeof coverageCellSchema>
 export type ContractDimension = z.infer<typeof contractDimensionSchema>
 export type ContractRow = z.infer<typeof contractRowSchema>
@@ -992,6 +1018,7 @@ export interface ResolvedConfig {
   lanes: LanesConfig
   checks: ChecksConfig
   principles: PrinciplesConfig
+  batches: BatchesConfig
   repositoryRoots: string[]
   agents: Record<string, AgentDefinition>
   workflows: Record<string, WorkflowDefinition>

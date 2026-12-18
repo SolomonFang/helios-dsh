@@ -623,6 +623,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
               {t('card.output.agent', { agent: selectedDefinition.agent })}
               {executionSeconds !== undefined ? ` · ${t('card.output.duration', { duration: formatDuration(t, executionSeconds) })}` : ''}
               {(selectedStage?.visits ?? 0) > 1 ? ` · ${t('card.output.rework', { count: (selectedStage?.visits ?? 1) - 1 })}` : ''}
+              {selectedExecution?.batches?.length ? ` · ${t('card.output.batches', { count: selectedExecution.batches.length })} ${selectedExecution.batches.map(batch => `#${batch.index} ${batch.taskIds.join(',') || '—'}`).join(' · ')}` : ''}
             </div> : null}
           </div>
         </div>

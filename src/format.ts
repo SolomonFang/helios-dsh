@@ -161,6 +161,15 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
       return summary ? [`- ${summary}`] : []
     })(),
     ...(() => {
+      const batches = Object.values(run.stages).flatMap(state => state.history).flatMap(history => history.batches ?? [])
+      if (!batches.length) return []
+      const failed = batches.filter(batch => batch.status === 'failed').length
+      return [L(
+        `- 开发批次：${batches.length} 个${failed ? `，其中 ${failed} 个失败` : ''}`,
+        `- Development batches: ${batches.length}${failed ? `, ${failed} failed` : ''}`,
+      )]
+    })(),
+    ...(() => {
       const contract = Object.values(run.stages)
         .flatMap(state => state.history)
         .map(item => item.output?.contract)

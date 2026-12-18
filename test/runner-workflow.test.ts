@@ -383,6 +383,97 @@ describe('HeliosService workflow contracts', () => {
     expect(hookCount()).toBe(0)
   })
 
+  it('runs development in task batches and merges their results', async () => {
+    const responses = successfulResponses()
+    const twoCriteria = (status: 'pending' | 'met') => [
+      { id: 'AC-001', text: 'first behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/a.ts' }] : [] },
+      { id: 'AC-002', text: 'second behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/b.ts' }] : [] },
+    ]
+    responses.requirements = [completed(twoCriteria('pending'))]
+    responses.design = [{
+      ...completed(twoCriteria('pending')),
+      tasks: [
+        { id: 'T001', title: '实现第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '实现第二段', acceptance: ['AC-002'] },
+      ],
+    }]
+    responses.development = [
+      completed([twoCriteria('met')[0]!]),
+      completed([twoCriteria('met')[1]!]),
+    ]
+    responses.review = [{
+      outcome: 'approved', summary: 'approved', artifact: '# approved',
+      acceptanceCriteria: twoCriteria('met').map(criterion => ({ ...criterion, evidence: [...criterion.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
+    }]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'batched development')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const developed = await waitFor(started.id, run => Boolean(run.stages.development?.history.at(-1)?.output))
+
+    expect(calls.filter(id => id === 'development')).toHaveLength(2)
+    const attempt = developed.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.taskIds)).toEqual([['T001'], ['T002']])
+    expect(attempt.batches?.every(batch => batch.status === 'completed')).toBe(true)
+    expect(attempt.output?.artifact).toContain('## 批次 1/2：T001')
+    expect(attempt.output?.artifact).toContain('## 批次 2/2：T002')
+    expect(attempt.output?.acceptanceCriteria.map(criterion => criterion.id)).toEqual(['AC-001', 'AC-002'])
+
+    // The second call knows what the first one already did.
+    const developmentPrompts = activationOptions
+      .filter(options => String(options.label).startsWith('development:'))
+      .map(options => (options.prompt as Array<{ text?: string }> | undefined)?.[0]?.text ?? '')
+    expect(developmentPrompts[1]).toContain('批次 2/2')
+    expect(developmentPrompts[1]).toContain('已完成批次')
+    expect(developmentPrompts[1]).toContain('T001')
+  })
+
+  it('rejects a batch that claims another batch\'s acceptance criteria', async () => {
+    const responses = successfulResponses()
+    responses.design = [{
+      ...completed(),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-001'] },
+      ],
+    }]
+    // Both batches claim AC-001, which is legitimate; give the second batch an
+    // out-of-scope id instead.
+    responses.development = [
+      completed([criterion('met', ['code'])]),
+      completed([criterion('met', ['code']), { id: 'AC-999', text: 'stray', status: 'met', evidence: [] }]),
+    ]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'out of scope batch')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const paused = await waitFor(started.id, run => run.status === 'paused')
+    expect(paused.error).toContain('批次 2/2')
+    expect(paused.error).toContain('AC-999')
+    const attempt = paused.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'failed'])
+  })
+
+  it('keeps the single call when the task list fits one batch', async () => {
+    const responses = successfulResponses()
+    responses.design = [{
+      ...completed(),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-001'] },
+      ],
+    }]
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'unbatched development')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const developed = await waitFor(started.id, run => (run.stages.development?.history.length ?? 0) > 0 && run.currentStage !== 'development')
+    expect(calls.filter(id => id === 'development')).toHaveLength(1)
+    expect(developed.stages.development!.history.at(-1)!.batches ?? []).toEqual([])
+  })
+
   it('itemsises review rework and clears the ledger once the review approves', async () => {
     const responses = successfulResponses()
     responses.review = [

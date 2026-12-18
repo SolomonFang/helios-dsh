@@ -10,6 +10,7 @@ import { formatFinding, formatValidationCheck } from './format.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { clarificationValue } from './clarify.js'
 import { describePrinciples } from './principles.js'
+import { batchPromptSection, type BatchProgress, type TaskBatch } from './batches.js'
 import { isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 import { roleGuidance, type RoleStage } from './roles.js'
 
@@ -57,7 +58,20 @@ function handoffArtifact(run: RunSnapshot, stageId: string, profile: AgentDefini
   return latestArtifact(upstream)
 }
 
-export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: AgentDefinition, target: RepositoryTarget, language: HeliosLanguage): string {
+export interface StageBatchPrompt {
+  batch: TaskBatch
+  total: number
+  completed: ReadonlyArray<BatchProgress>
+}
+
+export function buildStagePrompt(
+  run: RunSnapshot,
+  stageId: string,
+  profile: AgentDefinition,
+  target: RepositoryTarget,
+  language: HeliosLanguage,
+  batch?: StageBatchPrompt,
+): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const roleStage: RoleStage = isRequirementsStage(stageId, profile.preset) ? 'requirements'
     : isDesignStage(stageId, profile.preset) ? 'design'
@@ -333,5 +347,6 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       '- Choose a completion outcome only when the information is sufficient. When material ambiguity, missing information or unverified behavior remains, use the clarification or non-completion outcome allowed by this stage and list the concrete questions.',
     ].join('\n'),
   ))
+  if (batch) sections.push(batchPromptSection(batch.batch, batch.total, batch.completed, language))
   return sections.filter(Boolean).join('\n\n---\n\n')
 }

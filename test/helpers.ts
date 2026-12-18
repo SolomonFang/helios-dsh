@@ -100,6 +100,7 @@ export function makeExecution(attempt: number, overrides: Partial<StageExecution
     status: 'completed',
     repositoryExecutions: [],
     repositoryRevisions: {},
+    batches: [],
     startedAt: '2026-12-01T00:01:00.000Z',
     endedAt: '2026-12-01T00:02:00.000Z',
     ...overrides,
