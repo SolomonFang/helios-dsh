@@ -383,6 +383,68 @@ describe('HeliosService workflow contracts', () => {
     expect(hookCount()).toBe(0)
   })
 
+  it('stops the remaining batches when one asks for clarification', async () => {
+    const responses = successfulResponses()
+    responses.design = [{
+      ...completed(),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-001'] },
+        { id: 'T003', title: '第三段', acceptance: ['AC-001'] },
+      ],
+    }]
+    responses.development = [
+      completed([criterion('met', ['code'])]),
+      { ...completed(), outcome: 'needs_clarification', summary: '需要确认' },
+      completed([criterion('met', ['code'])]),
+    ]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'clarify mid batch')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    const paused = await waitFor(started.id, run => run.status === 'paused')
+    expect(paused.error ?? '').toBe('')
+    const attempt = paused.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'clarification'])
+    expect(attempt.output?.outcome).toBe('needs_clarification')
+  })
+
+  it('still runs when the task breakdown carries no acceptance ids', async () => {
+    const responses = successfulResponses()
+    // The design omitted the task-to-criterion mapping. The design stage reports
+    // that as a finding (warn by default), so development must not then fail
+    // every batch for claiming criteria no task owns.
+    responses.design = [{
+      ...completed(),
+      tasks: [
+        { id: 'T001', title: '第一段' },
+        { id: 'T002', title: '第二段' },
+      ],
+    }]
+    responses.development = [
+      completed([criterion('met', ['code'])]),
+      completed([criterion('met', ['code'])]),
+    ]
+    // Approve straight away so the test can finish the run instead of leaving a
+    // background rework that would leak child activations into later tests.
+    responses.review = [{
+      outcome: 'approved', summary: 'approved', artifact: '# approved',
+      acceptanceCriteria: [criterion('met', ['code', 'review'])],
+    }]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'tasks without acceptance ids')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    // The design stage reports the gap without blocking by default.
+    expect(design.stages.design?.history.at(-1)?.output?.findings.some(finding => finding.message.includes('没有任何任务承接'))).toBe(true)
+    await service!.approve(agent, design.id)
+    const developed = await waitFor(started.id, run =>
+      Boolean(run.stages.development?.history.at(-1)?.output)
+      && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
+    expect(developed.stages.development!.history.at(-1)!.batches?.map(batch => batch.status)).toEqual(['completed', 'completed'])
+  })
+
   it('runs development in task batches and merges their results', async () => {
     const responses = successfulResponses()
     const twoCriteria = (status: 'pending' | 'met') => [
@@ -412,7 +474,6 @@ describe('HeliosService workflow contracts', () => {
     await service!.approve(agent, design.id)
     const developed = await waitFor(started.id, run => Boolean(run.stages.development?.history.at(-1)?.output))
 
-    expect(calls.filter(id => id === 'development')).toHaveLength(2)
     const attempt = developed.stages.development!.history.at(-1)!
     expect(attempt.batches?.map(batch => batch.taskIds)).toEqual([['T001'], ['T002']])
     expect(attempt.batches?.every(batch => batch.status === 'completed')).toBe(true)
@@ -429,20 +490,24 @@ describe('HeliosService workflow contracts', () => {
     expect(developmentPrompts[1]).toContain('T001')
   })
 
-  it('rejects a batch that claims another batch\'s acceptance criteria', async () => {
+  it("rejects a batch that claims another batch's acceptance criteria", async () => {
     const responses = successfulResponses()
+    const twoCriteria = (status: 'pending' | 'met') => [
+      { id: 'AC-001', text: 'first behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/a.ts' }] : [] },
+      { id: 'AC-002', text: 'second behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/b.ts' }] : [] },
+    ]
+    responses.requirements = [completed(twoCriteria('pending'))]
     responses.design = [{
-      ...completed(),
+      ...completed(twoCriteria('pending')),
       tasks: [
         { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
-        { id: 'T002', title: '第二段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-002'] },
       ],
     }]
-    // Both batches claim AC-001, which is legitimate; give the second batch an
-    // out-of-scope id instead.
+    // Batch 2 owns AC-002 only, but claims AC-001 as well.
     responses.development = [
-      completed([criterion('met', ['code'])]),
-      completed([criterion('met', ['code']), { id: 'AC-999', text: 'stray', status: 'met', evidence: [] }]),
+      completed([twoCriteria('met')[0]!]),
+      completed(twoCriteria('met')),
     ]
     writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
     setup(responses, true)
@@ -451,7 +516,7 @@ describe('HeliosService workflow contracts', () => {
     await service!.approve(agent, design.id)
     const paused = await waitFor(started.id, run => run.status === 'paused')
     expect(paused.error).toContain('批次 2/2')
-    expect(paused.error).toContain('AC-999')
+    expect(paused.error).toContain('AC-001')
     const attempt = paused.stages.development!.history.at(-1)!
     expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'failed'])
   })

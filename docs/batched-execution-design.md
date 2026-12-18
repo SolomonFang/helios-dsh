@@ -176,9 +176,10 @@ executeRepository(target)
      for batch of batches:
        ├─ prompt = buildStagePrompt(...) + 批次章节（本批任务 / 已完成批次摘要）
        ├─ output = child activation
-       ├─ 结构校验：outcome 合法、AC 属于本批任务、无跨批任务声明
+       ├─ 结构校验：AC 只能落在“属于其他批次”的标准上（无主的标准不在批次内判）
        ├─ 记录 batch 结果
-       └─ checkpointDelivery(target, `${deliveryCommitMessage} (batch i/N)`)
+       ├─ checkpointDelivery(target, `${deliveryCommitMessage} (batch i/N)`)，仅隔离交付
+       └─ outcome 非 completed 时停止后续批次（记 status=clarification）
      合并：mergeBatchOutputs(batchOutputs) → 单个仓库输出
      最终校验：现有完整校验链（证据 / 改动面 / 原则 / 台账）
 ```
@@ -197,14 +198,14 @@ executeRepository(target)
 只动阶段执行记录，不动运行快照的既有字段：
 
 ```ts
-// stageExecutionSchema 新增（可选，默认空）
+// stageExecutionSchema 新增（可选；缺失表示本次执行没有分批）
 batches: z.array(z.object({
   index: z.number().int().positive(),
   taskIds: z.array(z.string().regex(/^T\d{3}$/)),
-  status: z.enum(['completed', 'failed', 'reused']),
-  commit: z.string().optional(),
-  attempt: z.number().int().positive(),
-})).max(50).default([])
+  // clarification: 该批请求澄清，后续批次不再执行
+  status: z.enum(['completed', 'failed', 'reused', 'clarification']),
+  commit: z.string().optional(), // 仅隔离交付时存在
+})).max(50).optional()
 ```
 
 `run.tasks` 已经是冻结的任务清单，不需要改。批次产物另外落盘到 `helios-artifacts/<runId>/development-<attempt>-batch-<i>.md`。
@@ -258,6 +259,8 @@ batches:
 | 模型超出本批任务范围，顺手改别的文件 | 归因变模糊 | 不做硬拦截（文件与任务无法可靠映射），但每批结束后记录改动文件集合，卡片可见；最终由评审兜底 |
 | 单条任务本身过大 | 分批后仍然上下文爆炸 | 说明这是任务划分质量问题，应在设计阶段拆细；`checkPlanTasks` 已要求 task 有 `detail` |
 | 批次提交让交付历史变长 | 评审/合并时看到多个提交 | 提交 message 带 `(batch i/N)`；`merge`/`apply` 语义本身就是快进到 head，不需要改 |
+| 非隔离运行没有提交 | 那些运行里批次只有调用边界，没有 Git 边界 | 卡片仍显示批次与任务；归因退化为按调用而非按提交 |
+| 失败后重试重跑全部批次 | 已完成的批会被重做 | 阶段级重试的既有语义；选择性重跑属于阶段 2 |
 | 用户在批次之间手动改动工作区 | 下一批基于被改过的状态 | 与现状一致（重试也是接续现有工作区）；卡片显示每批提交，人能看出偏差 |
 | `maxBatches` 截断后余下任务挤在最后一批 | 最后一批变重 | 截断时给出告警，提示拆需求或调大上限 |
 

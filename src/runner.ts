@@ -1459,7 +1459,11 @@ export class HeliosService extends TypertRemoteService {
     const total = plan.batches.length
     const completed: BatchOutput[] = []
     const progress: BatchProgress[] = []
-    const record = (batchIndex: number, taskIds: string[], status: 'completed' | 'failed', commit?: string): void => {
+    // An acceptance criterion owned by another batch is out of scope for this
+    // call; one that no task owns is not judged here, because the design's task
+    // mapping — not this batch — is what failed to account for it.
+    const ownedBySomeBatch = new Set(plan.batches.flatMap(batch => batch.tasks.flatMap(task => task.acceptance)))
+    const record = (batchIndex: number, taskIds: string[], status: 'completed' | 'failed' | 'clarification', commit?: string): void => {
       execution.batches = [...(execution.batches ?? []), {
         index: batchIndex,
         taskIds,
@@ -1486,7 +1490,9 @@ export class HeliosService extends TypertRemoteService {
       // tasks discharge. This is the one thing that can be judged mid-run
       // without assuming the intermediate tree is complete.
       const assigned = new Set(batch.tasks.flatMap(task => task.acceptance))
-      const foreign = output.acceptanceCriteria.map(criterion => criterion.id).filter(id => !assigned.has(id))
+      const foreign = output.acceptanceCriteria
+        .map(criterion => criterion.id)
+        .filter(id => ownedBySomeBatch.has(id) && !assigned.has(id))
       if (foreign.length) {
         record(batch.index, taskIds, 'failed')
         throw new Error(pick(this.language(),
@@ -1498,6 +1504,12 @@ export class HeliosService extends TypertRemoteService {
         ? await checkpointDelivery(target, `${deliveryCommitMessage(run, target.sourcePath)} (batch ${batch.index}/${total})`, () => this.store.save(agent, run))
         : undefined
       completed.push({ batch, output, ...(commit ? { commit } : {}) })
+      // A batch that stops for clarification ends the stage: running the later
+      // batches on top of an unresolved decision would build on a guess.
+      if (output.outcome !== 'completed') {
+        record(batch.index, taskIds, 'clarification', commit)
+        return mergeBatchOutputs(completed, this.language())
+      }
       progress.push({ index: batch.index, taskIds, ...(commit ? { commit } : {}) })
       record(batch.index, taskIds, 'completed', commit)
     }

@@ -257,6 +257,21 @@ export function enforceReviewGaps(
     if (aggregated.output.findings.length >= 50) break
     aggregated.output.findings.push(finding)
   }
+  if (aggregated.output.outcome === 'approved') {
+    // An approving review that still lists gaps is contradictory. Keep the
+    // content as findings, but do not leave a rework ledger that the summary
+    // would report as outstanding work on a delivery nobody is reworking.
+    for (const gap of ledger.gaps) {
+      if (aggregated.output.findings.length >= 50) break
+      aggregated.output.findings.push({ severity: gap.severity, message: `[${gap.id}] (${gap.source}) ${gap.detail}`.slice(0, 2000) })
+    }
+    aggregated.warnings.push(pick(context.language,
+      `评审通过，但仍报告了 ${ledger.gaps.length} 条缺口；已写入 findings 而不占用返工台账，请确认是否应当要求返工。`,
+      `The review approved while still reporting ${ledger.gaps.length} gap(s). They are kept as findings rather than as a rework ledger; confirm whether changes should be requested instead.`,
+    ))
+    run.gaps = []
+    return
+  }
   run.gaps = ledger.gaps
 }
 

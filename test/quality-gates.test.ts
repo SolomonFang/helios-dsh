@@ -205,6 +205,17 @@ describe('review gap ledger', () => {
     expect(output.output.findings.some(finding => finding.message.includes('缺口条目'))).toBe(true)
   })
 
+  it('does not leave a rework ledger when the review approved anyway', () => {
+    const run = runWithBaseline()
+    run.stages.review!.visits = 2
+    const output = reviewOutput({ outcome: 'approved', gaps: [{ kind: 'missing', source: 'AC-002', detail: '仍缺一条' }] })
+    enforceReviewGaps(agent, run, 'review', profile('helios-review'), output, context(baseConfig()))
+    expect(run.gaps).toEqual([])
+    // The gap is not lost: it stays visible as a finding and a warning.
+    expect(output.output.findings.some(finding => finding.message.includes('AC-002'))).toBe(true)
+    expect(output.warnings.some(warning => warning.includes('1 条缺口'))).toBe(true)
+  })
+
   it('clears the previous ledger once a review approves', () => {
     const run = runWithBaseline()
     run.gaps = [{ id: 'GAP-001', kind: 'missing', severity: 'medium', source: 'AC-001', detail: '旧缺口', round: 1 }]

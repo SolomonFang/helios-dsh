@@ -570,7 +570,7 @@ export const repositoryExecutionSchema = z.object({
 export const stageBatchSchema = z.object({
   index: z.number().int().positive(),
   taskIds: z.array(z.string().regex(/^T\d{3}$/)).max(50).default([]),
-  status: z.enum(['completed', 'failed', 'reused']).default('completed'),
+  status: z.enum(['completed', 'failed', 'reused', 'clarification']).default('completed'),
   commit: z.string().max(100).optional(),
 })
 

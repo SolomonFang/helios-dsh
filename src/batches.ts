@@ -160,7 +160,7 @@ export function mergeBatchOutputs(items: ReadonlyArray<BatchOutput>, language: H
     }))).slice(0, 50),
     checks: items.flatMap(item => item.output.checks.map(check => ({
       ...check,
-      name: clip(`${check.name}（${L('批次', 'batch')} ${item.batch.index}）`, 200),
+      name: clip(language === 'zh' ? `${check.name}（批次 ${item.batch.index}）` : `${check.name} (batch ${item.batch.index})`, 200),
     }))).slice(0, 50),
     repositoryPaths: [...new Set(items.flatMap(item => item.output.repositoryPaths))],
     acceptanceCriteria: [...criteria.values()],
@@ -202,7 +202,9 @@ export function batchPromptSection(
   ]
   for (const task of batch.tasks) {
     const criteria = task.acceptance.length ? ` [${task.acceptance.join(', ')}]` : ''
-    const ends = task.ends.length ? `（${L('涉及端', 'ends')}：${task.ends.join(', ')}）` : ''
+    const ends = task.ends.length
+      ? (language === 'zh' ? `（涉及端：${task.ends.join('、')}）` : ` (ends: ${task.ends.join(', ')})`)
+      : ''
     lines.push(`- ${task.id}${criteria} ${task.title}${ends}`)
     if (task.detail) lines.push(`  - ${clip(task.detail, 400)}`)
   }
