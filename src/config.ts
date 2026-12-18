@@ -444,6 +444,23 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           },
           required: ['name', 'method', 'path'],
         },
+      }, tasks: {
+        type: 'array',
+        description: 'Design-owned task breakdown for the development stage. Each task charges at least one acceptance criterion and names the ends it touches; every acceptance criterion and every change end needs at least one task.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: { type: 'string', description: 'Sequential task id in the T001 form.' },
+            title: { type: 'string', description: 'One imperative sentence describing the change.' },
+            detail: { type: 'string', description: 'Files, symbols and the verification for this task.' },
+            acceptance: { type: 'array', items: { type: 'string' }, description: 'Acceptance criterion ids this task discharges, copied verbatim from the baseline.' },
+            ends: { type: 'array', items: { type: 'string' }, description: 'Ends from coverage.cells this task touches; required for every cell marked change.' },
+            repository: { type: 'string', description: 'Change repository this task belongs to, when the run has more than one.' },
+            dependsOn: { type: 'array', items: { type: 'string' }, description: 'Task ids that must finish first; must reference earlier ids and form no cycle.' },
+          },
+          required: ['id', 'title'],
+        },
       } }),
       acceptanceCriteria: {
         type: 'array',

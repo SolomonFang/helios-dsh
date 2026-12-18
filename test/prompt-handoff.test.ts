@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { stageOutputSchema, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
+import { planTaskSchema, stageOutputSchema, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
 import { stageArtifactPath } from '../src/artifacts.js'
 import { buildStagePrompt } from '../src/prompt.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -147,5 +147,29 @@ describe('stage handoff prompt', () => {
     expect(prompt).toContain('REVIEW_SUMMARY')
     expect(prompt).toContain('review-1.md')
     expect(prompt).not.toContain('REVIEW_BODY')
+  })
+
+  it('hands the approved task breakdown to later stages as data', () => {
+    const run = makeRun()
+    run.stages.requirements?.history.push(makeExecution(1, {
+      output: output({
+        acceptanceCriteria: criteria,
+        repositoryPaths: ['/repo'],
+        repositoryRoles: [{ path: '/repo', role: 'change' }],
+      }),
+    }))
+    run.tasks = [
+      planTaskSchema.parse({ id: 'T001', title: '实现登录接口', acceptance: ['AC-001'], ends: ['service'] }),
+      planTaskSchema.parse({ id: 'T002', title: '补齐错误提示', dependsOn: ['T001'] }),
+    ]
+
+    const development = buildStagePrompt(run, 'development', run.agents.development!, target, 'zh')
+    expect(development).toContain('已批准的任务清单')
+    expect(development).toContain('T001 [AC-001]: 实现登录接口')
+    expect(development).toContain('T002: 补齐错误提示 (after T001)')
+
+    // The design owns the breakdown, so it never receives it as upstream data.
+    const design = buildStagePrompt(run, 'design', run.agents.design!, target, 'zh')
+    expect(design).not.toContain('已批准的任务清单')
   })
 })

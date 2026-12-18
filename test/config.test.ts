@@ -114,7 +114,7 @@ describe('loadResolvedConfig', () => {
     expect(config.agents.requirements?.instructions).toContain('repositoryRoles')
     expect(config.agents.requirements?.instructions).toContain('repositoryComparisons')
     expect(config.checks.onMismatch).toBe('warn')
-    expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'warn' })
+    expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'warn', requireTasks: false })
     expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 20 })
   })
 
@@ -127,7 +127,7 @@ describe('loadResolvedConfig', () => {
     writeFileSync(join(project, '.helios.yml'), 'checks:\n  consistency:\n    onFinding: block\n  checklist:\n    maxItems: 5\n')
     const config = loadResolvedConfig(project)
     // Only the named field changes; the sibling default survives the merge.
-    expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'block' })
+    expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'block', requireTasks: false })
     expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 5 })
   })
 

@@ -271,6 +271,21 @@ export function buildStagePrompt(run: RunSnapshot, stageId: string, profile: Age
       `The complete acceptance baseline follows. Return every ID and text verbatim; do not rewrite, omit or add any:\n${criteria}`,
     ))
   }
+  if (run.tasks.length && !isDesignStage(stageId, profile.preset)) {
+    // Later stages run against the approved breakdown, so they receive it as
+    // data rather than re-deriving it from the artifact prose.
+    const lines: string[] = []
+    for (const task of run.tasks) {
+      const criteria = task.acceptance.length ? ` [${task.acceptance.join(', ')}]` : ''
+      const dependencies = task.dependsOn.length ? ` (after ${task.dependsOn.join(', ')})` : ''
+      lines.push(`- ${task.id}${criteria}: ${task.title}${dependencies}`)
+      if (lines.join('\n').length > 8000) break
+    }
+    sections.push(L(
+      `以下是设计阶段已批准的任务清单，按它逐项实现并逐项说明落实位置；返工时只处理受影响的任务并说明哪些任务保持不变：\n${lines.join('\n')}`,
+      `The approved task breakdown follows. Implement it item by item and explain where each one lands; when reworking, touch only the affected tasks and state which tasks are unchanged:\n${lines.join('\n')}`,
+    ))
+  }
   if (run.feedback) sections.push(L(`需要处理的反馈：\n${clipText(run.feedback)}`, `Feedback to address:\n${clipText(run.feedback)}`))
   sections.push(L('完成当前阶段后，按系统提供的结构化输出要求返回。artifact 必须是完整、可交给下一阶段的 Markdown 产物，不要只写摘要。', 'When the stage is complete, return the structured output requested by the system. artifact must be a complete Markdown artifact that can be handed to the next stage; do not only write a summary.'))
   sections.push(L(

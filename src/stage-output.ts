@@ -63,9 +63,9 @@ export function parseOutput(value: unknown, outcomes: string[], scope: OutputSch
     throw new Error('Agent returned invalid output:\n- contract: only the requirements stage may return contract; later stages must use the upstream dimensions and values in the artifact instead.')
   }
   if (scope.design === false) {
-    const designFields = ['coverage', 'interfaces'].filter(field => fields[field] !== undefined)
+    const designFields = ['coverage', 'interfaces', 'tasks'].filter(field => fields[field] !== undefined)
     if (designFields.length) {
-      throw new Error(`Agent returned invalid output:\n- ${designFields.join(', ')}: only the design stage may return coverage or interfaces.`)
+      throw new Error(`Agent returned invalid output:\n- ${designFields.join(', ')}: only the design stage may return coverage, interfaces or tasks.`)
     }
   }
   const parsed = stageOutputSchema.safeParse(value)

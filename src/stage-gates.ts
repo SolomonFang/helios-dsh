@@ -7,10 +7,11 @@ import { checkDesignConsistency } from './consistency.js'
 import { evaluateContract } from './contract.js'
 import { evaluateCoverage } from './coverage.js'
 import type { AgentDefinition, ResolvedConfig, RunSnapshot } from './domain.js'
-import { acceptanceBaseline, requirementsOutput } from './evidence.js'
+import { acceptanceBaseline, changeRepositoryPaths, requirementsOutput } from './evidence.js'
 import { buildLanePlan } from './lanes.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { publishInterfaces } from './publish.js'
+import { checkPlanTasks } from './tasks.js'
 import { isDesignStage, isRequirementsStage, isReviewStage } from './stage-kind.js'
 
 export interface StageGateContext {
@@ -161,12 +162,31 @@ export function enforceDesignConsistency(
 ): void {
   if (!isDesignStage(stageId, profile.preset)) return
   const settings = context.config(agent).checks
+  // The breakdown is run data, not a check result, so record it either way.
+  if (aggregated.output.tasks?.length) run.tasks = aggregated.output.tasks
   if (!settings.consistency.enabled) return
+  const baseline = acceptanceBaseline(run, stageId)
   const findings = checkDesignConsistency({
-    acceptanceCriteria: acceptanceBaseline(run, stageId)?.acceptanceCriteria ?? [],
+    acceptanceCriteria: baseline?.acceptanceCriteria ?? [],
     contract: requirementsOutput(run)?.contract,
     artifact: aggregated.output.artifact,
   }, context.language)
+  if (aggregated.output.tasks?.length) {
+    findings.push(...checkPlanTasks({
+      tasks: aggregated.output.tasks,
+      acceptanceCriteria: baseline?.acceptanceCriteria ?? [],
+      coverage: aggregated.output.coverage ?? run.coverage,
+      repositories: changeRepositoryPaths(requirementsOutput(run) ?? baseline ?? aggregated.output),
+    }, context.language))
+  } else if (settings.consistency.requireTasks) {
+    findings.push({
+      severity: 'high',
+      message: pick(context.language,
+        '设计没有给出任务分解，而 checks.consistency.requireTasks=true 要求必须提供。',
+        'The design returned no task breakdown, but checks.consistency.requireTasks=true requires one.',
+      ),
+    })
+  }
   for (const finding of findings) {
     if (aggregated.output.findings.length >= 50) break
     aggregated.output.findings.push(finding)

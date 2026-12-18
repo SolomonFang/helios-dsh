@@ -851,6 +851,20 @@ const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, cu
           </div>
         </details>
       ) : null}
+      {run.tasks.length ? (
+        <details className="helios-details" style={{ marginTop: 6, marginLeft: 25 }}>
+          <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.tasks.title', { count: run.tasks.length })}</summary>
+          <div className="helios-details-body" style={{ marginTop: 5 }}>
+            {run.tasks.map(task => (
+              <div key={task.id} style={{ marginTop: 3 }}>
+                <code>{task.id}</code> {task.title}
+                {task.acceptance.length ? <span style={{ marginLeft: 6 }}>{task.acceptance.join(t('card.listSeparator'))}</span> : null}
+              </div>
+            ))}
+            <div style={{ marginTop: 5 }}>{t('card.tasks.hint')}</div>
+          </div>
+        </details>
+      ) : null}
       {basisVisible ? <button type="button" className="helios-link-button" style={{ marginLeft: 25 }} onClick={onGoToActions}>{t('card.approval.goToActions')}<Icon name="arrow" size={13} /></button> : null}
       {!basisVisible ? <div style={{ marginTop: 3, paddingLeft: 25 }}>{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
       {currentDefinition.finalCheck ? (

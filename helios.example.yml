@@ -86,6 +86,8 @@ checks:
   consistency:
     enabled: true
     onFinding: warn
+    # true 时，设计没有给出任务分解本身就是一条高危缺口。
+    requireTasks: false
   # 需求质量清单：由宿主根据需求包与契约的既有评估生成，逐项归属到“宿主”或“评审者”。
   # 评审者项只有人能确认，模型无法勾选；批准设计时会把当时未确认的清单项记入决定记录。
   checklist:

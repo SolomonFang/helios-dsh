@@ -370,6 +370,7 @@ export class HeliosService extends TypertRemoteService {
         approvalHistory: [],
         clarifications: [],
         qualityChecklist: [],
+        tasks: [],
         workflow: structuredClone(workflow),
         agents,
         stages: Object.fromEntries(Object.keys(workflow.stages).map((id) => [id, { visits: 0, status: 'pending', history: [] }])),

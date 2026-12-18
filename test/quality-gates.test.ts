@@ -93,7 +93,7 @@ describe('design consistency gate', () => {
       'design',
       profile('helios-design'),
       output,
-      context(baseConfig({ consistency: { enabled: true, onFinding: 'block' } })),
+      context(baseConfig({ consistency: { enabled: true, onFinding: 'block', requireTasks: false } })),
     )).toThrow(/AC-002/)
   })
 
@@ -106,7 +106,7 @@ describe('design consistency gate', () => {
       'design',
       profile('helios-design'),
       output,
-      context(baseConfig({ consistency: { enabled: false, onFinding: 'block' } })),
+      context(baseConfig({ consistency: { enabled: false, onFinding: 'block', requireTasks: false } })),
     )
     expect(output.output.findings).toEqual([])
   })
@@ -126,6 +126,42 @@ describe('design consistency gate', () => {
     const output = aggregated()
     enforceDesignConsistency(agent, run, 'design', profile('helios-design'), output, context(baseConfig()))
     expect(output.warnings.some(warning => warning.includes('CHK-002'))).toBe(true)
+  })
+
+  it('freezes the task breakdown onto the run', () => {
+    const run = runWithBaseline()
+    const output = aggregated({
+      tasks: [
+        { id: 'T001', title: '实现登录', acceptance: ['AC-001'], ends: [] },
+        { id: 'T002', title: '错误提示', acceptance: ['AC-002'], ends: [] },
+      ],
+    })
+    enforceDesignConsistency(agent, run, 'design', profile('helios-design'), output, context(baseConfig()))
+    expect(run.tasks.map(task => task.id)).toEqual(['T001', 'T002'])
+  })
+
+  it('reports a breakdown that leaves a criterion unclaimed', () => {
+    const run = runWithBaseline()
+    const output = aggregated({ tasks: [{ id: 'T001', title: '实现登录', acceptance: ['AC-001'] }] })
+    enforceDesignConsistency(agent, run, 'design', profile('helios-design'), output, context(baseConfig()))
+    expect(output.output.findings.some(finding => finding.message.includes('AC-002'))).toBe(true)
+  })
+
+  it('requires a breakdown only when configured to', () => {
+    const run = runWithBaseline()
+    const lenient = aggregated()
+    enforceDesignConsistency(agent, run, 'design', profile('helios-design'), lenient, context(baseConfig()))
+    expect(lenient.output.findings.some(finding => finding.message.includes('任务分解'))).toBe(false)
+
+    const strict = aggregated()
+    expect(() => enforceDesignConsistency(
+      agent,
+      run,
+      'design',
+      profile('helios-design'),
+      strict,
+      context(baseConfig({ consistency: { enabled: true, onFinding: 'block', requireTasks: true } })),
+    )).toThrow(/任务分解/)
   })
 })
 
