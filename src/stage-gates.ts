@@ -1,14 +1,17 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AggregatedStageOutput } from './aggregate.js'
 import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
+import { buildQualityChecklist, openChecklistItems } from './checklist.js'
 import { buildClarifications } from './clarify.js'
+import { checkDesignConsistency } from './consistency.js'
 import { evaluateContract } from './contract.js'
 import { evaluateCoverage } from './coverage.js'
 import type { AgentDefinition, ResolvedConfig, RunSnapshot } from './domain.js'
+import { acceptanceBaseline, requirementsOutput } from './evidence.js'
 import { buildLanePlan } from './lanes.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { publishInterfaces } from './publish.js'
-import { isRequirementsStage, isReviewStage } from './stage-kind.js'
+import { isDesignStage, isRequirementsStage, isReviewStage } from './stage-kind.js'
 
 export interface StageGateContext {
   language: HeliosLanguage
@@ -108,4 +111,78 @@ export function enforceContractGate(run: RunSnapshot, stageId: string, profile: 
       ))
     }
   }
+}
+
+/**
+ * Build the requirements-quality checklist once the requirements output is final.
+ *
+ * The checklist is derived from evaluations the host already ran, so it costs no
+ * extra model call. Its items are never written by the agent: `host` items are
+ * decided here, and `reviewer` items stay open until a human settles them.
+ */
+export function enforceRequirementsChecklist(
+  agent: Agent,
+  run: RunSnapshot,
+  stageId: string,
+  profile: AgentDefinition,
+  aggregated: AggregatedStageOutput,
+  context: StageGateContext,
+): void {
+  if (!isRequirementsStage(stageId, profile.preset)) return
+  const settings = context.config(agent).checks
+  if (!settings.checklist.enabled) return
+  const contract = aggregated.output.contract
+  const evaluation = contract ? evaluateContract(contract) : undefined
+  const spec = run.spec ? { blankSections: run.spec.blankSections, findings: run.spec.findings } : undefined
+  run.qualityChecklist = buildQualityChecklist({
+    acceptanceCriteria: aggregated.output.acceptanceCriteria,
+    ...(contract ? { contract } : {}),
+    ...(evaluation ? { undefinedCombos: evaluation.undefinedCombos } : {}),
+    ...(spec ? { spec } : {}),
+    limit: settings.checklist.maxItems,
+  }, context.language)
+}
+
+/**
+ * Check the design against the requirements baseline before development starts.
+ *
+ * A design that silently drops an acceptance criterion is far cheaper to catch
+ * here than at review, where the cost is a whole development pass. Findings are
+ * always recorded; only `checks.consistency.onFinding=block` fails the stage,
+ * because the product rule is "surface it, do not block by default".
+ */
+export function enforceDesignConsistency(
+  agent: Agent,
+  run: RunSnapshot,
+  stageId: string,
+  profile: AgentDefinition,
+  aggregated: AggregatedStageOutput,
+  context: StageGateContext,
+): void {
+  if (!isDesignStage(stageId, profile.preset)) return
+  const settings = context.config(agent).checks
+  if (!settings.consistency.enabled) return
+  const findings = checkDesignConsistency({
+    acceptanceCriteria: acceptanceBaseline(run, stageId)?.acceptanceCriteria ?? [],
+    contract: requirementsOutput(run)?.contract,
+    artifact: aggregated.output.artifact,
+  }, context.language)
+  for (const finding of findings) {
+    if (aggregated.output.findings.length >= 50) break
+    aggregated.output.findings.push(finding)
+  }
+  const open = openChecklistItems(run.qualityChecklist)
+  if (open.length) {
+    aggregated.warnings.push(pick(context.language,
+      `需求质量清单还有 ${open.length} 项待人工确认（${open.slice(0, 3).map(item => item.id).join('、')}${open.length > 3 ? ' 等' : ''}）；批准设计即视为接受这些未确认项。`,
+      `${open.length} requirements-quality checklist item(s) are still open (${open.slice(0, 3).map(item => item.id).join(', ')}${open.length > 3 ? ' and more' : ''}); approving the design accepts them as unresolved.`,
+    ))
+  }
+  if (settings.consistency.onFinding !== 'block') return
+  const blocking = findings.filter(finding => finding.severity === 'high')
+  if (!blocking.length) return
+  throw new Error(pick(context.language,
+    `设计与需求基线不一致，已按 checks.consistency.onFinding=block 阻止进入开发：${blocking.slice(0, 3).map(finding => finding.message).join('；')}`,
+    `The design contradicts the requirements baseline; checks.consistency.onFinding=block rejected the stage: ${blocking.slice(0, 3).map(finding => finding.message).join('; ')}`,
+  ))
 }

@@ -114,11 +114,21 @@ describe('loadResolvedConfig', () => {
     expect(config.agents.requirements?.instructions).toContain('repositoryRoles')
     expect(config.agents.requirements?.instructions).toContain('repositoryComparisons')
     expect(config.checks.onMismatch).toBe('warn')
+    expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'warn' })
+    expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 20 })
   })
 
   it('allows strict impact-map mismatches to block review', () => {
     writeFileSync(join(project, '.helios.yml'), 'checks:\n  onMismatch: block\n')
     expect(loadResolvedConfig(project).checks.onMismatch).toBe('block')
+  })
+
+  it('merges the nested consistency and checklist settings field by field', () => {
+    writeFileSync(join(project, '.helios.yml'), 'checks:\n  consistency:\n    onFinding: block\n  checklist:\n    maxItems: 5\n')
+    const config = loadResolvedConfig(project)
+    // Only the named field changes; the sibling default survives the merge.
+    expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'block' })
+    expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 5 })
   })
 
   it('ships a configurable conflict-fix agent outside the workflow stages', () => {

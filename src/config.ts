@@ -186,6 +186,8 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
       ...base.checks,
       ...(override.checks ?? {}),
       endPatterns: { ...base.checks.endPatterns, ...(override.checks?.endPatterns ?? {}) },
+      consistency: { ...base.checks.consistency, ...(override.checks?.consistency ?? {}) },
+      checklist: { ...base.checks.checklist, ...(override.checks?.checklist ?? {}) },
     }),
     lanes: lanesConfigSchema.parse({ owners: { ...base.lanes.owners, ...(override.lanes?.owners ?? {}) } }),
     publish: publishConfigSchema.parse({ ...base.publish, ...(override.publish ?? {}) }),

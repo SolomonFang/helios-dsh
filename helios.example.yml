@@ -80,6 +80,17 @@ checks:
   # warn: record medium findings; block: reject the review on any mismatch.
   onMismatch: warn
   endPatterns: {}
+  # 开发前一致性检查：设计产物是否逐条落地需求基线里的验收标准、是否覆盖契约维度。
+  # warn: 只把缺口写进设计阶段的 findings（默认，符合“不阻断、但显性化”）；
+  # block: 存在高危缺口时直接判定设计阶段失败，回到设计返工。
+  consistency:
+    enabled: true
+    onFinding: warn
+  # 需求质量清单：由宿主根据需求包与契约的既有评估生成，逐项归属到“宿主”或“评审者”。
+  # 评审者项只有人能确认，模型无法勾选；批准设计时会把当时未确认的清单项记入决定记录。
+  checklist:
+    enabled: true
+    maxItems: 20
 
 agents:
   # 以下覆盖展示如何把阶段要求写成“工作步骤 → 产物结构 → 结构化约束”。

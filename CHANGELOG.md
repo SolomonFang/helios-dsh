@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- **开发前一致性检查**：在技术设计完成、进入开发前，宿主按需求阶段提交的验收标准基线逐条核对设计产物，检查内容包括每条 AC 是否在产物中出现、上游契约的每个维度是否被设计提到、契约是否仍有未定义组合，以及产物本身是否为空或过短。检查完全基于宿主已持有的产物，不追加模型调用；发现项写入设计阶段的 `findings`，默认只告警，`checks.consistency.onFinding=block` 时高危缺口会让设计阶段失败并回到设计返工。新增 `src/consistency.ts`，接入 `stage-gates.ts`；`checks.consistency.enabled` 可整体关闭。
+
+- **需求质量清单**：需求阶段结束后，宿主基于需求包检查结果、决策表未定义组合与验收标准措辞生成清单（`CHK-001` 起编号），每条标注 `owner`：`host` 项由插件判定，`reviewer` 项只能由人确认。清单写入运行快照 `run.qualityChecklist`，在设计审批卡片上列出未确认项；模型没有任何修改清单或勾选的工具。批准时把当时仍未确认的项写入 `approvalHistory[].checklistUnchecked`，因此「实现者批准自己的需求」在证据链上可查。新增 `src/checklist.ts`，`checks.checklist.enabled` 与 `maxItems` 可调整。
+
+- **设计与提示词同步**：中英文设计提示词要求产品第 8 节逐条以 AC ID 开头列出全部验收标准，并在交付前自检中核对这一点，使宿主的逐条核对有明确契约可依。
+
 ### Changed
 
 - **会话级交付模式**：选择“Helios 开发链”后，仅在新建任务行右侧显示无边框的文字式交付模式选择，可按当前会话选择快速、标准或严格，或清除选择以跟随全局默认；已开始的会话不再显示该选择器，首次发送前的选择继续作用于后续运行。全局设置改为只作为默认值。`helios_start` 和 `/helios run` 未显式指定模式时，会依次使用当前会话的选择和全局默认；显式参数仍然优先，已启动运行的 `run.mode` 保持冻结。全局设置说明、预设提示词与文档同步更新，明确主 Agent 不应自行评级或覆盖当前会话的选择。
@@ -53,7 +61,7 @@
 
 - **从所选分支切出隔离 Worktree**：新建的隔离目标严格以用户确认的本地分支提交为起点执行 `git worktree add`，即使源仓库当前检出的是另一分支或分离头，也不切换用户的检出分支。需求与设计提示词会说明代码以所选基线分支为准；所选分支不存在、关闭隔离或工作区脏且当前不在该分支时会拒绝准备目标。应用交付时，若源仓库正检出该基线分支则快进分支和工作区，否则用原子引用更新只推进该分支，当前工作区保持不变；基线分支移动、源工作区变化或目标分支已被其他 Worktree 检出会阻止应用，失败回滚与中断恢复按同样规则还原引用。
 
-- **全局中文表述校准**：Helios 插件通过 `ctx.systemPrompt.section` 注册全局系统提示词段 `helios:chinese-writing-guidance`，要求主 Agent、阶段子 Agent 以及测试与冲突修复子 Agent 在生成技术文档、代码注释、评审发现和相互传递信息时使用自然且成分完整的中文句法，并在写入文件或发送消息前回读检查。该段落是通用表达质量的补充，不替代项目约定；各预设仍通过 `@deepseek-ai/dsh-agent-instructions` 自动读取项目里的 `AGENTS.md` 等指令文件，两者同时生效。该段落也不依赖阶段 `instructions`，项目或用户的 `.helios.yml` 覆盖阶段提示词时不会丢失。
+- **全局中文表述校准**：Helios 插件通过 `ctx.systemPrompt.section` 注册全局系统提示词段 `helios:chinese-writing-guidance`。连续中文（技术说明、评审发现、写给人看的摘要）要写成有谓语的句子；标识符、枚举值、标题、表格单元格和短语式注释保持短语。该段落是通用表达质量的补充，不替代项目约定；各预设仍通过 `@deepseek-ai/dsh-agent-instructions` 自动读取项目里的 `AGENTS.md` 等指令文件，两者同时生效。该段落也不依赖阶段 `instructions`，项目或用户的 `.helios.yml` 覆盖阶段提示词时不会丢失。
 
 - **Rebase approved deliveries onto a selected source branch**: completed isolated deliveries now expose local source branches on the card. Choosing another branch switches the clean source checkout to it and replays the approved delivery commit there; an unchanged patch carries development, review and approval revision records to the new commit. A conflict fix that changes delivered content leaves approvals pinned and requires an explicit “Confirm rebase result” (`/helios revalidate`) before apply. `/helios branches` refreshes the selector, and `/helios rebase [branch...]` remains available from the command line. Legacy uncheckpointed rebases keep their existing behavior.
 

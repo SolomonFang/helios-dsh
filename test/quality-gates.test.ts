@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { AggregatedStageOutput } from '../src/aggregate.js'
+import {
+  checksConfigSchema,
+  contextConfigSchema,
+  identityConfigSchema,
+  lanesConfigSchema,
+  publishConfigSchema,
+  specConfigSchema,
+  stageOutputSchema,
+  type AgentDefinition,
+  type ResolvedConfig,
+  type RunSnapshot,
+} from '../src/domain.js'
+import { enforceDesignConsistency, enforceRequirementsChecklist } from '../src/stage-gates.js'
+import { makeExecution, makeRun } from './helpers.js'
+
+const agent = {} as Agent
+
+const profile = (preset: string): AgentDefinition => ({
+  description: preset,
+  instructions: '',
+  preset,
+  backend: 'spawn',
+  timeoutMs: 600000,
+})
+
+function baseConfig(checks: Partial<ResolvedConfig['checks']> = {}): ResolvedConfig {
+  return {
+    identity: identityConfigSchema.parse({}),
+    spec: specConfigSchema.parse({}),
+    context: contextConfigSchema.parse({}),
+    publish: publishConfigSchema.parse({}),
+    lanes: lanesConfigSchema.parse({}),
+    checks: checksConfigSchema.parse({ ...checks }),
+    repositoryRoots: [],
+    agents: {},
+    workflows: {},
+    sources: ['built-in'],
+  } as ResolvedConfig
+}
+
+const context = (config: ResolvedConfig) => ({
+  language: 'zh' as const,
+  config: () => config,
+  refreshChanges: async () => {},
+})
+
+function aggregated(overrides: Record<string, unknown> = {}): AggregatedStageOutput {
+  return {
+    output: stageOutputSchema.parse({
+      outcome: 'completed',
+      summary: 'design',
+      artifact: '# 技术设计\n## 8. 验收标准逐条落地\n- AC-001: src/login.ts\n'.padEnd(400, '。'),
+      ...overrides,
+    }),
+    warnings: [],
+  }
+}
+
+function runWithBaseline(): RunSnapshot {
+  const run = makeRun()
+  run.stages.requirements?.history.push(makeExecution(1, {
+    output: stageOutputSchema.parse({
+      outcome: 'completed',
+      summary: 'requirements',
+      artifact: '# 需求',
+      acceptanceCriteria: [
+        { id: 'AC-001', text: '登录成功跳转首页', status: 'pending' },
+        { id: 'AC-002', text: '密码错误提示', status: 'pending' },
+      ],
+    }),
+  }))
+  return run
+}
+
+describe('design consistency gate', () => {
+  it('records findings without failing the stage by default', () => {
+    const run = runWithBaseline()
+    const output = aggregated()
+    enforceDesignConsistency(agent, run, 'design', profile('helios-design'), output, context(baseConfig()))
+    expect(output.output.findings.some(finding => finding.message.includes('AC-002'))).toBe(true)
+    expect(output.output.outcome).toBe('completed')
+  })
+
+  it('fails the stage when the policy blocks', () => {
+    const run = runWithBaseline()
+    const output = aggregated()
+    expect(() => enforceDesignConsistency(
+      agent,
+      run,
+      'design',
+      profile('helios-design'),
+      output,
+      context(baseConfig({ consistency: { enabled: true, onFinding: 'block' } })),
+    )).toThrow(/AC-002/)
+  })
+
+  it('does nothing when the check is disabled', () => {
+    const run = runWithBaseline()
+    const output = aggregated()
+    enforceDesignConsistency(
+      agent,
+      run,
+      'design',
+      profile('helios-design'),
+      output,
+      context(baseConfig({ consistency: { enabled: false, onFinding: 'block' } })),
+    )
+    expect(output.output.findings).toEqual([])
+  })
+
+  it('ignores stages that are not the design', () => {
+    const run = runWithBaseline()
+    const output = aggregated()
+    enforceDesignConsistency(agent, run, 'development', profile('helios-development'), output, context(baseConfig()))
+    expect(output.output.findings).toEqual([])
+  })
+
+  it('warns that reviewer checklist items are still open', () => {
+    const run = runWithBaseline()
+    run.qualityChecklist = [
+      { id: 'CHK-002', kind: 'completeness', question: '接口设计未填写？', source: 'blank-section:接口设计', owner: 'reviewer', status: 'open' },
+    ]
+    const output = aggregated()
+    enforceDesignConsistency(agent, run, 'design', profile('helios-design'), output, context(baseConfig()))
+    expect(output.warnings.some(warning => warning.includes('CHK-002'))).toBe(true)
+  })
+})
+
+describe('requirements checklist gate', () => {
+  it('writes a host + reviewer checklist onto the run', () => {
+    const run = withSpec(runWithBaseline())
+    const output: AggregatedStageOutput = {
+      output: stageOutputSchema.parse({
+        outcome: 'completed',
+        summary: 'requirements',
+        artifact: '# 需求',
+        acceptanceCriteria: [
+          { id: 'AC-001', text: '登录成功跳转首页', status: 'pending' },
+          { id: 'AC-002', text: '密码错误提示', status: 'pending' },
+        ],
+      }),
+      warnings: [],
+    }
+    enforceRequirementsChecklist(agent, run, 'requirements', profile('helios-requirements'), output, context(baseConfig()))
+    expect(run.qualityChecklist.some(item => item.owner === 'host')).toBe(true)
+    expect(run.qualityChecklist.some(item => item.source === 'blank-section:接口设计')).toBe(true)
+    expect(run.qualityChecklist.every(item => /^CHK-\d{3}$/.test(item.id))).toBe(true)
+  })
+
+  it('leaves the checklist empty when disabled', () => {
+    const run = withSpec(runWithBaseline())
+    const output = aggregated({ acceptanceCriteria: [] })
+    enforceRequirementsChecklist(
+      agent,
+      run,
+      'requirements',
+      profile('helios-requirements'),
+      output,
+      context(baseConfig({ checklist: { enabled: false, maxItems: 20 } })),
+    )
+    expect(run.qualityChecklist).toEqual([])
+  })
+})
+
+function withSpec(run: RunSnapshot): RunSnapshot {
+  run.spec = {
+    sources: [],
+    metadata: {},
+    sections: [],
+    blankSections: ['接口设计'],
+    decisionTables: 0,
+    findings: [],
+    checkedAt: '2026-12-01T00:00:00.000Z',
+  }
+  return run
+}

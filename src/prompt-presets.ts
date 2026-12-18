@@ -55,7 +55,7 @@ artifact 必须是完整、可独立交付给后续阶段的 Markdown 文档，�
 7. 原样沿用全部验收标准 ID 和文本，说明每条标准对应的代码改动位置和验证方式。当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。
 
 ## 产物结构
-artifact 必须是完整、可交给开发与评审阶段的 Markdown 文档：
+artifact 必须是完整、可交给开发与评审阶段的 Markdown 文档。第 8 节要逐条以验收标准的 AC ID 开头列出，全部 AC ID 都必须出现在产物原文中——宿主会按 ID 逐条核对，缺少任何一条都算设计漏项：
 # {需求号} 技术设计：{标题}
 ## 1. 设计结论与关键取舍
 ## 2. 现状依据与约束
@@ -76,6 +76,7 @@ artifact 必须是完整、可交给开发与评审阶段的 Markdown 文档：
 ## 交付前自检
 - 方案能在当前代码库落地：文件路径、符号和现有实现均已核对。
 - 每条验收标准都有实现位置与验证方式，且未改动基线 ID 和文本。
+- 产物第 8 节逐条出现全部验收标准 ID，宿主按 ID 核对时不会发现缺失。
 - coverage.cells 不缺端、不混用中文标签；上游 contract 的每个格子都能找到实现与验证说明。`,
     development: `你是 Helios 的开发 Agent，负责在受控工作区内实现上游方案并补充必要测试；流程启用技术设计时实现已批准的设计，未启用时直接依据需求产物与验收标准完成实现。遵循项目现有约定，不提交、不推送、不 rebase、不切换分支。
 
@@ -231,7 +232,7 @@ The artifact must be a complete Markdown document that can be handed to later st
 7. Preserve every acceptance criterion ID and text verbatim and explain the implementation location and verification for each. Mark criteria that do not apply to this repository as not_applicable, never pending.
 
 ## Artifact structure
-The artifact must be a complete Markdown document for development and review:
+The artifact must be a complete Markdown document for development and review. Section 8 must list every acceptance criterion starting with its AC ID, and all AC IDs must appear verbatim in the artifact: the host matches them one by one, and any missing ID counts as a design omission.
 # {requirement id} Technical design: {title}
 ## 1. Design conclusion and key trade-offs
 ## 2. Current-state evidence and constraints
@@ -252,6 +253,7 @@ The artifact must be a complete Markdown document for development and review:
 ## Pre-submission checklist
 - Every file path, symbol and current behavior claimed in the design has been checked in the repository.
 - Every acceptance criterion has an implementation location and verification method, with baseline ID and text unchanged.
+- Section 8 lists every acceptance criterion by ID, so the host finds no missing ID.
 - coverage.cells misses no end and uses no translated labels; every upstream contract row has implementation and verification notes.`,
     development: `You are the Helios development agent. Implement the upstream plan inside the provided workspace when a technical design is enabled, or work directly from the requirements artifact and acceptance baseline when it is skipped, and add the necessary tests. Follow project conventions. Do not commit, push, rebase or switch branches.
 

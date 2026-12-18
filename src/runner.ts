@@ -38,7 +38,7 @@ import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { approvalGateApplies } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
-import { enforceContractGate, enforceDesignGates, enforceReviewCrossCheck, type StageGateContext } from './stage-gates.js'
+import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforceRequirementsChecklist, enforceReviewCrossCheck, type StageGateContext } from './stage-gates.js'
 import { approveApproval, changedCheckpoint, rejectApproval, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
@@ -369,6 +369,7 @@ export class HeliosService extends TypertRemoteService {
         },
         approvalHistory: [],
         clarifications: [],
+        qualityChecklist: [],
         workflow: structuredClone(workflow),
         agents,
         stages: Object.fromEntries(Object.keys(workflow.stages).map((id) => [id, { visits: 0, status: 'pending', history: [] }])),
@@ -1246,6 +1247,8 @@ export class HeliosService extends TypertRemoteService {
       await this.enforceDesignGates(agent, run, designLike, aggregated)
       await this.enforceReviewCrossCheck(agent, run, stageId, profile, aggregated)
       this.enforceContractGate(run, stageId, profile, aggregated)
+      await this.enforceRequirementsChecklist(agent, run, stageId, profile, aggregated)
+      await this.enforceDesignConsistency(agent, run, stageId, profile, aggregated)
       validateEvidence(run, stageId, profile.preset, aggregated.output, this.language())
       if (await returnToDevelopment()) return false
       if (isDevelopmentStage(stageId, profile.preset) && aggregated.output.outcome === 'completed') {
@@ -1316,6 +1319,14 @@ export class HeliosService extends TypertRemoteService {
 
   private enforceContractGate(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
     return enforceContractGate(run, stageId, profile, aggregated, this.language())
+  }
+
+  private async enforceRequirementsChecklist(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
+    return enforceRequirementsChecklist(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
+  }
+
+  private async enforceDesignConsistency(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
+    return enforceDesignConsistency(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
   }
 
   private async executeRepository(

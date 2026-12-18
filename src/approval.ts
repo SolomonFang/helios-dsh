@@ -7,6 +7,7 @@ import { captureRevision } from './revision.js'
 import { isDesignStage, isDevelopmentStage } from './stage-kind.js'
 import { approvalGateApplies } from './verification.js'
 import { normalizeFeedback, reworkTarget, transition } from './workflow-helpers.js'
+import { openChecklistIds } from './checklist.js'
 import type { HeliosLanguage } from './language.js'
 
 export interface ApprovalContext {
@@ -60,6 +61,7 @@ export async function rejectApproval(context: ApprovalContext, feedback: string)
     feedback: decisionFeedback,
     ...(revision ? { revision } : {}),
     repositoryRevisions,
+    checklistUnchecked: [],
     decidedAt: new Date().toISOString(),
   })
   run.feedback = decisionFeedback
@@ -206,6 +208,9 @@ export async function approveApproval(context: ApprovalContext, feedback?: strin
     ...(decisionFeedback ? { feedback: decisionFeedback } : {}),
     ...(revision ? { revision } : {}),
     repositoryRevisions,
+    // Recorded, not enforced: the human is allowed to approve with open items,
+    // but the audit trail then shows exactly which ones were still open.
+    checklistUnchecked: openChecklistIds(run.qualityChecklist),
     decidedAt: new Date().toISOString(),
   })
   if (decisionFeedback && !target.startsWith('@')) {
