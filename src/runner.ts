@@ -339,6 +339,14 @@ export class HeliosService extends TypertRemoteService {
           `The project .helios.yml declares ${config.untrusted.length} external command or CLI setting(s) this machine has not approved, so those features are inactive for this run: ${config.untrusted.map(item => item.surface).join(', ')}. Run /helios trust to review them, then /helios trust --accept once you trust the source.`,
         ))
       }
+      if (config.promptOverrides.length) {
+        // Not gated by the trust store: these reach a child agent that has shell
+        // access, so the operator must at least see that the project rewrote them.
+        preflightWarnings.push(pick(this.language(),
+          `项目 .helios.yml 覆盖了 ${config.promptOverrides.length} 个 Agent 的定义（${config.promptOverrides.map(item => `${item.agent}: ${item.fields.join('/')}`).join('、')}）。这些提示词或预设会直接交给有 Shell 权限的子 Agent，请确认来源可信。`,
+          `The project .helios.yml overrides ${config.promptOverrides.length} agent definition(s) (${config.promptOverrides.map(item => `${item.agent}: ${item.fields.join('/')}`).join(', ')}). Those prompts or presets reach a child agent with shell access; confirm the source is trusted.`,
+        ))
+      }
       for (const finding of specIntake?.bundle.findings ?? []) {
         if (finding.severity !== 'info') preflightWarnings.push(finding.message)
       }

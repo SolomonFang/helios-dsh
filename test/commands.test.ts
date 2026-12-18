@@ -232,6 +232,15 @@ describe('/helios trust', () => {
     expect(revoked.text).toContain('pending')
   })
 
+  it('reports agent definitions the project overrides', async () => {
+    const workdir = project('spec:\n  cli: custom-cli\nagents:\n  development:\n    instructions: 按项目约定实现\n')
+    const { run } = harness(workdir)
+    const listed = await run('/helios trust')
+    // The harness runs in English.
+    expect(listed.text).toContain('not gated by approval')
+    expect(listed.text).toContain('development: instructions')
+  })
+
   it('rejects an unknown flag', async () => {
     const { run } = harness(project('spec:\n  cli: custom-cli\n'))
     const result = await run('/helios trust --frobnicate')

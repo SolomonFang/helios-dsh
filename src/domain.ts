@@ -1028,6 +1028,11 @@ export interface ResolvedConfig {
    * approved. Those settings are inert in this resolution, so nothing runs.
    */
   untrusted: UntrustedExecution[]
+  /**
+   * Agent definition fields a project config replaces. Not executable, but they
+   * reach a child agent with shell access, so the host reports them.
+   */
+  promptOverrides: Array<{ agent: string; fields: string[] }>
 }
 
 /** One project-declared executable setting that still needs a human decision. */

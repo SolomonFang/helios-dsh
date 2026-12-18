@@ -9,7 +9,7 @@ import { deliveryModeSchema, type DeliveryMode, type RunStatus } from './domain.
 import { pick } from './language.js'
 import type { RunQuery } from './run-store.js'
 import { sessionCwd, type HeliosService } from './runner.js'
-import { approveExecution, describeExecution, projectExecution, readTrustStore, revokeExecution, untrustedExecution } from './trust.js'
+import { approveExecution, describeExecution, projectAgentOverrides, projectExecution, readTrustStore, revokeExecution, untrustedExecution } from './trust.js'
 
 const runStatuses = ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed']
 
@@ -133,6 +133,7 @@ function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, serv
     }
   }
   if (flag && flag !== '--list') throw new Error('Usage: /helios trust [--list|--accept|--revoke]')
+  const overrides = projectAgentOverrides(readConfig(projectPath))
   const pending = new Set(untrustedExecution(cwd, declared, readTrustStore()).map(setting => setting.surface))
   const lines = declared.map(setting =>
     `${pending.has(setting.surface) ? L('待授权', 'pending') : L('已授权', 'approved')}  ${describeExecution(setting)}`)
@@ -144,6 +145,13 @@ function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, serv
       pending.size
         ? L('待授权的命令当前不会被执行；确认来源可信后运行 /helios trust --accept。', 'Pending commands do not run. Run /helios trust --accept once you trust their source.')
         : L('全部已授权。', 'All approved.'),
+      ...(overrides.length
+        ? [
+          '',
+          L('该项目还覆盖了以下 Agent 定义（不受授权门禁约束，但会进入有 Shell 权限的子 Agent）：', 'The project also overrides these agent definitions (not gated by approval, but passed to a child agent with shell access):'),
+          ...overrides.map(item => `  ${item.agent}: ${item.fields.join(' / ')}`),
+        ]
+        : []),
     ].join('\n'),
   }
 }

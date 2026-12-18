@@ -161,12 +161,16 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
       return summary ? [`- ${summary}`] : []
     })(),
     ...(() => {
-      const batches = Object.values(run.stages).flatMap(state => state.history).flatMap(history => history.batches ?? [])
+      // Only the latest attempt of the development stage: summing every attempt
+      // would count a retried batch twice and make the number hard to read.
+      const batches = Object.entries(run.stages)
+        .filter(([id]) => id === 'development' || run.agents[run.workflow.stages[id]?.agent ?? '']?.preset === 'helios-development')
+        .flatMap(([, state]) => state.history.at(-1)?.batches ?? [])
       if (!batches.length) return []
       const failed = batches.filter(batch => batch.status === 'failed').length
       return [L(
-        `- 开发批次：${batches.length} 个${failed ? `，其中 ${failed} 个失败` : ''}`,
-        `- Development batches: ${batches.length}${failed ? `, ${failed} failed` : ''}`,
+        `- 最近一轮开发批次：${batches.length} 个${failed ? `，其中 ${failed} 个失败` : ''}`,
+        `- Latest development round: ${batches.length} batch(es)${failed ? `, ${failed} failed` : ''}`,
       )]
     })(),
     ...(() => {

@@ -153,6 +153,21 @@ describe('loadResolvedConfig', () => {
     expect(config.principles.rules[0]).toMatchObject({ id: 'no-dependency-changes', kind: 'forbidden-paths' })
   })
 
+  it('reports project-defined agent prompts without gating them', () => {
+    writeFileSync(join(project, '.helios.yml'), 'agents:\n  development:\n    instructions: 按项目约定实现\n')
+    const config = loadResolvedConfig(project)
+    expect(config.promptOverrides).toEqual([{ agent: 'development', fields: ['instructions'] }])
+    // The prompt still takes effect: this is a visibility measure, not a gate.
+    expect(config.agents.development?.instructions).toBe('按项目约定实现')
+  })
+
+  it('does not report agent prompts that only the user-level config sets', () => {
+    writeFileSync(join(home, 'helios.yml'), 'agents:\n  development:\n    instructions: 全局约定\n')
+    const config = loadResolvedConfig(project)
+    expect(config.promptOverrides).toEqual([])
+    expect(config.agents.development?.instructions).toBe('全局约定')
+  })
+
   it('keeps a project-declared command inert until it is approved', () => {
     writeFileSync(join(project, '.helios.yml'), 'context:\n  enabled: true\n  command:\n    - python3\n    - lookup.py\n')
     const blocked = loadResolvedConfig(project)

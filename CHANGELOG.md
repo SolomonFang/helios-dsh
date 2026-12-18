@@ -4,6 +4,8 @@
 
 ### Security
 
+- **项目覆盖 Agent 提示词会被显式提示**：项目 `.helios.yml` 覆盖 `agents.<id>.instructions` 或 `agents.<id>.preset` 时，启动检查与 `/helios trust` 会列出涉及的 Agent 与字段。这类覆盖不进入授权门禁、仍然生效（它们不是可执行命令），但会直接交给有 Shell 权限的子 Agent，属于提示词注入面，因此必须让人看见。新增 `projectAgentOverrides`（`src/trust.ts`）与 `ResolvedConfig.promptOverrides`。
+
 - **项目配置不能自行授权执行外部命令**：`context.command`、`identity.cardCheck.command`、`spec.cli`、`publish.cli` 现在只有在用户级信任记录（`$DSH_HOME/helios-trust.json`）里登记过才会执行。授权按项目根目录与设置值的 SHA-256 锁定，命令改动后自动失效；未授权的设置不会执行，对应功能（外部事实注入、需求卡校验、需求包读取、接口文档回写）在本次运行中关闭，并在启动检查里列出被忽略的项。新增 `/helios trust` 查看声明、`/helios trust --accept` 授权、`/helios trust --revoke` 撤销，这三个动作只能由人在会话里触发。放在 `$DSH_HOME/helios.yml` 的全局设置与显式指定的配置文件视为用户已授权，不受影响。新增 `src/trust.ts`，配置加载时按层应用策略，并把信任记录纳入配置缓存键，因此授权后立即生效。
 
 ### Added

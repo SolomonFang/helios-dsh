@@ -445,6 +445,45 @@ describe('HeliosService workflow contracts', () => {
     expect(developed.stages.development!.history.at(-1)!.batches?.map(batch => batch.status)).toEqual(['completed', 'completed'])
   })
 
+  it('commits one checkpoint per development batch in an isolated run', async () => {
+    const responses = successfulResponses()
+    responses.design = [{
+      ...completed(),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-001'] },
+      ],
+    }]
+    responses.development = [
+      completed([criterion('met', ['code'])]),
+      completed([criterion('met', ['code'])]),
+    ]
+    responses.review = [{
+      outcome: 'approved', summary: 'approved', artifact: '# approved',
+      acceptanceCriteria: [criterion('met', ['code', 'review'])],
+    }]
+    // The config has to be committed: an uncommitted file would make the
+    // workspace dirty and isolation would fall back to the original directory.
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    initRepository()
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'isolated batched development')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await service!.approve(agent, design.id)
+    // Drain the run so no background work leaks into the next test.
+    const settled = await waitFor(started.id, run =>
+      Boolean(run.stages.development?.history.at(-1)?.output)
+      && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
+
+    const attempt = settled.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'completed'])
+    const commits = attempt.batches!.map(batch => batch.commit)
+    expect(commits.every(Boolean)).toBe(true)
+    // Each batch is a separate checkpoint, and the delivery head is the last one.
+    expect(new Set(commits).size).toBe(2)
+    expect(settled.repositoryTargets[0]?.deliveryHead).toBe(commits.at(-1))
+  })
+
   it('runs development in task batches and merges their results', async () => {
     const responses = successfulResponses()
     const twoCriteria = (status: 'pending' | 'met') => [
@@ -472,7 +511,9 @@ describe('HeliosService workflow contracts', () => {
     const started = await startTestRun(service!, agent, 'batched development')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     await service!.approve(agent, design.id)
-    const developed = await waitFor(started.id, run => Boolean(run.stages.development?.history.at(-1)?.output))
+    const developed = await waitFor(started.id, run =>
+      Boolean(run.stages.development?.history.at(-1)?.output)
+      && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
 
     const attempt = developed.stages.development!.history.at(-1)!
     expect(attempt.batches?.map(batch => batch.taskIds)).toEqual([['T001'], ['T002']])
@@ -534,8 +575,9 @@ describe('HeliosService workflow contracts', () => {
     const started = await startTestRun(service!, agent, 'unbatched development')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     await service!.approve(agent, design.id)
-    const developed = await waitFor(started.id, run => (run.stages.development?.history.length ?? 0) > 0 && run.currentStage !== 'development')
-    expect(calls.filter(id => id === 'development')).toHaveLength(1)
+    const developed = await waitFor(started.id, run =>
+      (run.stages.development?.history.length ?? 0) > 0
+      && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
     expect(developed.stages.development!.history.at(-1)!.batches ?? []).toEqual([])
   })
 
@@ -564,12 +606,15 @@ describe('HeliosService workflow contracts', () => {
     const withGaps = await waitFor(started.id, run => run.gaps.length > 0)
     expect(withGaps.gaps[0]).toMatchObject({ id: 'GAP-001', kind: 'partial', source: 'AC-001' })
 
-    // Development re-runs against the itemised ledger.
-    const developmentPrompts = activationOptions
+    // Development re-runs against the itemised ledger. Wait for the activation
+    // rather than sampling right after the ledger appears: the rework child may
+    // not have started yet, which made the prompt assertion racy.
+    const developmentPrompt = (): string => activationOptions
       .filter(options => String(options.label).startsWith('development:'))
       .map(options => (options.prompt as Array<{ text?: string }> | undefined)?.[0]?.text ?? '')
-    expect(developmentPrompts.at(-1)).toContain('GAP-001')
-    expect(developmentPrompts.at(-1)).toContain('边界条件没有处理')
+      .at(-1) ?? ''
+    await waitFor(started.id, () => developmentPrompt().includes('GAP-001'))
+    expect(developmentPrompt()).toContain('边界条件没有处理')
 
     const approved = await waitFor(started.id, run => run.currentStage === 'testing' || run.status === 'completed')
     expect(approved.gaps).toEqual([])

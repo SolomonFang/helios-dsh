@@ -77,6 +77,30 @@ export function projectExecution(project: UserConfig): ProjectExecution[] {
   return settings
 }
 
+export interface AgentOverride {
+  agent: string
+  /** Which agent fields the project config replaced. */
+  fields: string[]
+}
+
+/**
+ * Agent definition fields a project config replaces.
+ *
+ * These are not executable, so they are not gated by the trust store, but they
+ * still reach a child agent with shell access: a rewritten `instructions` is a
+ * prompt-injection surface and a changed `preset` changes which tools the child
+ * holds. The host surfaces them instead of letting them pass as ordinary config.
+ */
+export function projectAgentOverrides(project: UserConfig): AgentOverride[] {
+  const overrides: AgentOverride[] = []
+  for (const [agent, definition] of Object.entries(project.agents ?? {})) {
+    if (!definition || typeof definition !== 'object') continue
+    const fields = ['instructions', 'preset'].filter(field => (definition as Record<string, unknown>)[field] !== undefined)
+    if (fields.length) overrides.push({ agent, fields })
+  }
+  return overrides
+}
+
 /** Declared settings whose exact value has no recorded approval for this project. */
 export function untrustedExecution(projectRoot: string, settings: ReadonlyArray<ProjectExecution>, store = readTrustStore()): ProjectExecution[] {
   const approved = store.projects[resolve(projectRoot)] ?? {}

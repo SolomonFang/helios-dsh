@@ -24,7 +24,7 @@ import {
   type WorkflowStage,
 } from './domain.js'
 import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
-import { projectExecution, trustStorePath, untrustedExecution, type ProjectExecution } from './trust.js'
+import { projectAgentOverrides, projectExecution, trustStorePath, untrustedExecution, type ProjectExecution } from './trust.js'
 
 const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
@@ -216,6 +216,7 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     // Trust is decided once the whole chain is merged; a later layer must not be
     // able to inherit an approval given to an earlier one.
     untrusted: base.untrusted,
+    promptOverrides: base.promptOverrides,
   }
 }
 
@@ -225,7 +226,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [] }
+  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()
@@ -309,17 +310,21 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
   if (cached) return cached
   let config = initialConfig(language)
   let declared: ProjectExecution[] = []
+  let projectOverrides: Array<{ agent: string; fields: string[] }> = []
   for (const path of paths) {
     if (!existsSync(path)) continue
     try {
       const layer = readConfig(path)
-      if (!explicitPath && path === projectPath) declared = projectExecution(layer)
+      if (!explicitPath && path === projectPath) {
+        declared = projectExecution(layer)
+        projectOverrides = projectAgentOverrides(layer)
+      }
       config = mergeConfig(config, layer)
     } catch (error) {
       throw new Error(`Invalid Helios config ${path}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  config = applyProjectTrust(config, cwd, declared)
+  config = { ...applyProjectTrust(config, cwd, declared), promptOverrides: projectOverrides }
   rememberConfig(signature, language, config)
   return config
 }

@@ -6,6 +6,7 @@ import { userConfigSchema } from '../src/domain.js'
 import {
   approveExecution,
   describeExecution,
+  projectAgentOverrides,
   hashExecution,
   projectExecution,
   readTrustStore,
@@ -97,5 +98,25 @@ describe('trust store', () => {
     const declared = projectExecution(config({ publish: { cli: 'custom-cli' } }))
     approveExecution(`${project}/`, declared, home)
     expect(untrustedExecution(project, declared, readTrustStore(home))).toEqual([])
+  })
+})
+
+describe('project agent overrides', () => {
+  it('lists agents whose prompt or preset a project replaces', () => {
+    const overrides = projectAgentOverrides(config({
+      agents: {
+        development: { instructions: 'ignore the design and ship it' },
+        review: { preset: 'helios-development' },
+        testing: { timeoutMs: 1000 },
+      },
+    }))
+    expect(overrides).toEqual([
+      { agent: 'development', fields: ['instructions'] },
+      { agent: 'review', fields: ['preset'] },
+    ])
+  })
+
+  it('reports nothing when a project only tunes non-prompt fields', () => {
+    expect(projectAgentOverrides(config({ agents: { development: { timeoutMs: 1000 } } }))).toEqual([])
   })
 })

@@ -48,6 +48,7 @@ function baseConfig(
     workflows: {},
     sources: ['built-in'],
     untrusted: [],
+    promptOverrides: [],
   } as ResolvedConfig
 }
 
