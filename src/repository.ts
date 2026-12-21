@@ -32,7 +32,7 @@ export interface DiscoveredRepository {
   name: string
   path: string
   primary: boolean
-  /** Operator-authored summary from the project registry. */
+  /** Operator-authored summary from the repository registry. */
   description?: string
   /** Operator-authored tags used only for locating the repository. */
   tags?: string[]

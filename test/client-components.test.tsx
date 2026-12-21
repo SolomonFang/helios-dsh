@@ -194,7 +194,7 @@ function settingsHarness() {
 }
 
 describe('settings DOM interactions', () => {
-  it('saves auto dispatch and validates repository roots before saving', async () => {
+  it('saves auto dispatch and a flat repository profile', async () => {
     const { form, set } = settingsHarness()
     await render(createElement(HeliosSettings, { form, t }))
     const dispatch = container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.autoDispatch.label')}"]`)!
@@ -202,15 +202,21 @@ describe('settings DOM interactions', () => {
     expect(set).toHaveBeenCalledWith('autoDispatch', true)
 
     await click(button(t('settings.tabs.repositories')))
-    const roots = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${t('settings.repositories.scanLabel')}"]`)!
-    await change(roots, 'relative/path')
-    expect(container.textContent).toContain('relative/path')
-    expect(button(t('settings.repositories.save')).disabled).toBe(true)
-    expect(set).not.toHaveBeenCalledWith('repositoryRoots', 'relative/path')
-
-    await change(roots, '/srv/repos')
+    await click(button(t('settings.repositories.addRepository')))
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.repositories.name')}"]`)!, 'order-api')
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.repositories.path')}"]`)!, '/work/order-api')
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.repositories.copyIgnored')}"]`)!, '.env.local, config/*.yml')
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.repositories.init')}"]`)!, 'npm ci')
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.repositories.preview')}"]`)!, 'npm run dev')
+    await click(button(t('settings.repositories.apply')))
+    expect(container.textContent).toContain('order-api')
     await click(button(t('settings.repositories.save')))
-    expect(set).toHaveBeenCalledWith('repositoryRoots', '/srv/repos')
+
+    const saved = (set as unknown as { mock: { calls: Array<[string, string]> } }).mock.calls.find(([field]) => field === 'projectRegistry')
+    expect(saved?.[1]).toContain('"version": 2')
+    expect(saved?.[1]).toContain('"path": "/work/order-api"')
+    expect(saved?.[1]).toContain('"pattern": ".env.local"')
+    expect(saved?.[1]).toContain('"command": [')
   })
 
   it('saves only the changed agent prompt', async () => {
@@ -224,32 +230,30 @@ describe('settings DOM interactions', () => {
     expect(mutate).toHaveBeenCalledWith([{ op: 'set', path: ['requirementsPrompt'], value: 'Preserve every acceptance criterion' }])
   })
 
-  it('registers a project and repository through the structured editor', async () => {
+  it('discovers a recent Git repository and uses it in the editor', async () => {
     const { form, set } = settingsHarness()
-    const pickDirectory = vi.fn(async () => '/work/order-api')
-    await render(createElement(HeliosSettings, { form, t, pickDirectory }))
+    const pickDirectory = vi.fn(async () => '/work')
+    const discoverRepositories = vi.fn(async () => ({
+      repositories: [{ name: 'order-api', path: '/work/order-api', primary: false, updatedAt: '2026-12-21T00:00:00.000Z' }],
+      warnings: [],
+    }))
+    await render(createElement(HeliosSettings, { form, t, pickDirectory, discoverRepositories }))
     await click(button(t('settings.tabs.repositories')))
-
-    await click(button(t('settings.projects.addProject')))
-    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.name')}"]`)!, 'Order centre')
-    await click(button(t('settings.projects.apply')))
-    expect(container.textContent).toContain('Order centre')
-
-    await click(button(t('settings.projects.addRepository')))
-    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.repoName')}"]`)!, 'order-api')
-    await click(button(t('settings.projects.choose')))
+    await click(button(t('settings.repositories.addRepository')))
+    await click(button(t('settings.repositories.choose')))
     await act(async () => { await Promise.resolve() })
-    expect(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.path')}"]`)?.value).toBe('/work/order-api')
     expect(pickDirectory).toHaveBeenCalled()
-    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.tags')}"]`)!, 'backend, order')
-    await change(container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${t('settings.projects.repoDescription')}"]`)!, 'Order write service')
-    await click(button(t('settings.projects.apply')))
-    await click(button(t('settings.projects.save')))
+    await click(button(t('settings.repositories.scan')))
+    await act(async () => { await Promise.resolve() })
+    expect(discoverRepositories).toHaveBeenCalledWith('/work')
+    await click(button(t('settings.repositories.use')))
+    expect(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.repositories.path')}"]`)?.value).toBe('/work/order-api')
+    await click(button(t('settings.repositories.apply')))
+    await click(button(t('settings.repositories.save')))
 
     const saved = (set as unknown as { mock: { calls: Array<[string, string]> } }).mock.calls.find(([field]) => field === 'projectRegistry')
-    expect(saved?.[1]).toContain('"name": "Order centre"')
     expect(saved?.[1]).toContain('"name": "order-api"')
-    expect(saved?.[1]).toContain('"tags": [')
+    expect(saved?.[1]).toContain('"path": "/work/order-api"')
   })
 })
 

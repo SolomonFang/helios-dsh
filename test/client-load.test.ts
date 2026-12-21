@@ -40,6 +40,7 @@ function makeContext() {
       ok: true,
       value: { selected: mode, defaultMode: 'standard' },
     }),
+    discoverRepositories: async () => ({ ok: true, value: { repositories: [], warnings: [] } }),
   }
   const remote = {
     $mount(contribution: unknown) {

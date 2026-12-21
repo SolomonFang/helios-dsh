@@ -29,9 +29,9 @@ import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from './child-events.js'
 import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
-import { discoverRepositories } from './repository.js'
-import { enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
-import { parseProjectRegistry, type ProjectRegistry } from './project-schema.js'
+import { discoverRepositories as discoverRepositoriesFromRoots } from './repository.js'
+import { discoverRecentRepositories, enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
+import { parseProjectRegistry, type ProjectRegistry, type RecentRepository } from './project-schema.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
 import { PreviewManager, type PreviewSnapshot } from './preview.js'
@@ -186,7 +186,7 @@ export class HeliosService extends TypertRemoteService {
     return run?.preflight?.workspace ?? sessionCwd(this.ctx, agent)
   }
 
-  /** Parse the user-owned project registry; invalid JSON never blocks discovery. */
+  /** Parse the user-owned repository registry; invalid JSON never blocks discovery. */
   projectRegistry(): { registry: ProjectRegistry; error?: string } {
     return parseProjectRegistry(this.options.projectRegistry?.() ?? '')
   }
@@ -523,7 +523,7 @@ export class HeliosService extends TypertRemoteService {
         : await captureWorkspaceBaseline(workspace)
       const language = this.language()
       const registry = this.projectRegistry()
-      const discovered = await discoverRepositories(workspace, config.repositoryRoots, language)
+      const discovered = await discoverRepositoriesFromRoots(workspace, config.repositoryRoots, language)
       const discovery = await enrichRepositoryDiscovery(discovered, registry.registry, language)
       const warnings = [...discovery.warnings]
       if (registry.error) warnings.push(registry.error)
@@ -676,6 +676,11 @@ export class HeliosService extends TypertRemoteService {
   previewList(agent: Agent, repositoryId?: string): PreviewSnapshot[] {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
     return this.previews.list(repositoryId)
+  }
+
+  /** Discover recently changed Git repositories under a directory chosen in Settings. */
+  async discoverRepositories(query: { root: string }): Promise<{ repositories: RecentRepository[]; warnings: string[] }> {
+    return discoverRecentRepositories(query.root, process.cwd(), this.language())
   }
 
   private approvalContext(agent: Agent, run: RunSnapshot): ApprovalContext {

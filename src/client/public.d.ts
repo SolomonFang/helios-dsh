@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { RecentRepository } from '../project-schema.js'
 
 /** Translate function injected by the DSH locale-aware slot renderer. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string
@@ -78,6 +79,7 @@ export declare function HeliosSettings(props: {
   form: ConfigForm<HeliosSettingsValue>
   t: Translate
   pickDirectory?: (() => Promise<string | null>) | undefined
+  discoverRepositories?: ((root: string) => Promise<{ repositories: RecentRepository[]; warnings: string[] }>) | undefined
 }): ReactElement | null
 
 /** Session-scoped delivery mode persisted by the Host; null selects the global default. */

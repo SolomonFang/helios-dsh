@@ -15,6 +15,7 @@ describe('typert host artifact', () => {
     const invocations = TYPERT_REMOTE.descriptors as unknown as Array<{ namespace: string; method: string; service: string }>
     expect(invocations.map(invocation => `${invocation.namespace}/${invocation.method}`).sort()).toEqual([
       'helios/attentionCount',
+      'helios/discoverRepositories',
       'helios/fileDiff',
       'helios/inspectRun',
       'helios/listAllRunItems',

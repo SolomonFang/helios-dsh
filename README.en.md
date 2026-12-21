@@ -127,16 +127,16 @@ checks:
 | `checks` | Impact-map cross-check, warn/block policy and per-end file patterns |
 | `agents` / `workflows` | Custom prompts, models and workflows |
 
-## Projects, repositories and runtime profiles
+## Repository registry and runtime profiles
 
-The **Projects & repos** settings page maintains a user-level project registry. It fills the gap left by automatic discovery: what a repository owns, which ignored files a worktree needs, how to bootstrap it, and how to start a local preview.
+The **Repository registry** settings page maintains a user-level list of repositories. A repository is the unit of registration; there is no project wrapper. It fills the gap left by automatic discovery: what a repository owns, which ignored files a worktree needs, how to bootstrap it, and how to start a local preview.
 
-- **Project**: name, description and optional default base branch. A project groups multiple repositories.
-- **Repository**: path, remote, Git/ordinary folder, description, tags and owning project.
-- **Ignored-file copy**: one relative path or simple glob per line (`*`, `**`, `?`), such as `.env.local` or `config/*.local.yml`. Copying runs after the worktree is created and before initialization. Existing destinations are skipped by default; tracked files are never overwritten.
-- **Initialization command**: one argument per line, for example `npm` then `ci`. It runs only inside an isolated worktree. If it modifies tracked files, the run blocks instead of mixing dependency churn into the delivery.
-- **Preview command**: also stored as one argument per line, with an optional ready URL (`{port}` expands to the Host-allocated port). The Host allocates `PORT` and sets `HOST=127.0.0.1`; stopping the preview terminates the process group.
-- **Descriptions and tags**: injected only into the requirements-stage candidate list as location hints, never as task instructions. Registered paths join discovery even when they sit outside the scan roots.
+- **Add a repository**: scan a chosen directory for Git repositories, sorted by latest commit, and select one; or enter an absolute path manually. Discovery only fills the form, and you can still review the path and description before saving.
+- **Repository details**: path, remote, Git/ordinary folder, description and tags. Descriptions and tags are injected only into the requirements-stage candidate list as location hints, never as task instructions.
+- **Ignored-file copy**: comma- or newline-separated, such as `.env.local, config/*.yml`. Simple globs support `*`, `**` and `?`. Copying runs after the worktree is created and before initialization. Existing destinations are skipped by default; tracked files are never overwritten.
+- **Initialization command**: one command line, such as `npm ci`. It runs only inside an isolated worktree. If it modifies tracked files, moves HEAD or switches branches, the run blocks.
+- **Run/preview command**: one command line, such as `npm run dev`, with an optional ready URL (`{port}` expands to the Host-allocated port). The Host injects `PORT` and `HOST=127.0.0.1`; stopping the preview terminates the process group.
+- **No authorized-directory input**: the current workspace still participates in automatic discovery, and registered repositories join the candidates even when they sit outside it. Settings no longer maintains a separate scan-root text box.
 
 The registry lives in the current Profile's Helios configuration, not in a repository's `.helios.yml`. Project YAML still owns shared workflow, agent and external-command declarations; absolute paths and machine-local commands stay out of the repository.
 

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 import { runSnapshotSchema } from './domain.js'
+import { recentRepositorySchema } from './project-schema.js'
 
 const runStatuses = ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as const
 const deliveryStates = ['pending', 'applied', 'discarded'] as const
@@ -47,6 +48,11 @@ const runItems = () => z.array(runCenterItem())
 const run = () => runSnapshotSchema
 const count = () => z.number()
 const fileDiffQuery = () => z.object({ runId: z.string().uuid(), sourcePath: z.string().max(4096), path: z.string().max(1000) })
+const repositoryDiscoveryQuery = () => z.object({ root: z.string().min(1).max(4096) })
+const recentRepositoryDiscovery = () => z.object({
+  repositories: z.array(recentRepositorySchema),
+  warnings: z.array(z.string()),
+})
 
 export const TYPERT_REMOTE = createTypertRemoteInfo({
   package: 'helios-dsh',
@@ -167,6 +173,19 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionDeliveryMode', create: sessionDeliveryMode },
+    },
+    'helios/discoverRepositories': {
+      service: 'helios',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'query',
+          source: 'json',
+          codec: { mode: 'strict', typeSymbol: 'helios-dsh#RepositoryDiscoveryQuery', create: repositoryDiscoveryQuery },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RepositoryDiscoveryQuery', create: repositoryDiscoveryQuery },
+        },
+      ],
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#RecentRepositoryDiscovery', create: recentRepositoryDiscovery },
     },
   },
 }, z)

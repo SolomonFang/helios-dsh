@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import type {
-  ProjectRecord,
-  ProjectRegistry,
+  RecentRepository,
+  RepositoryCommand,
   RepositoryCopyRule,
   RepositoryPreview,
   RepositoryRecord,
+  RepositoryRegistry,
 } from '../project-schema.js'
 import {
   parseProjectRegistry,
-  removeProject,
   removeRepository,
-  repositoriesOfProject,
   serializeProjectRegistry,
-  unassignedRepositories,
-  upsertProject,
   upsertRepository,
 } from '../project-schema.js'
 import type { HeliosTranslate } from './copy.js'
@@ -25,6 +22,7 @@ export interface ProjectRegistryEditorProps {
   writable: boolean
   onSave: (value: string) => Promise<boolean>
   pickDirectory?: (() => Promise<string | null>) | undefined
+  discoverRepositories?: ((root: string) => Promise<{ repositories: RecentRepository[]; warnings: string[] }>) | undefined
   t: HeliosTranslate
 }
 
@@ -36,16 +34,16 @@ const panelStyle = {
   color: theme.primary,
 } as const
 
-const DRAFT_KEY = 'helios-project-registry-draft-v1'
+const DRAFT_KEY = 'helios-repository-registry-draft-v2'
 
 function now(): string {
   return new Date().toISOString()
 }
 
-function newId(prefix: string): string {
+function newId(): string {
   const crypto = globalThis.crypto
-  if (crypto && typeof crypto.randomUUID === 'function') return `${prefix}-${crypto.randomUUID()}`
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  if (crypto && typeof crypto.randomUUID === 'function') return `repo-${crypto.randomUUID()}`
+  return `repo-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 function baseName(path: string): string {
@@ -57,42 +55,56 @@ function validRepositoryPath(path: string): boolean {
   return value.startsWith('/') || value.startsWith('~/') || value.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(value)
 }
 
-function argumentsOf(text: string): string[] {
-  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+function splitCommand(input: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let quoted = false
+  let escaped = false
+  let present = false
+  for (const character of input) {
+    if (escaped) {
+      current += character
+      escaped = false
+      continue
+    }
+    if (character === '\\') {
+      escaped = true
+      present = true
+      continue
+    }
+    if (character === '"') {
+      quoted = !quoted
+      present = true
+      continue
+    }
+    if (!quoted && /\s/.test(character)) {
+      if (present) tokens.push(current)
+      current = ''
+      present = false
+      continue
+    }
+    current += character
+    present = true
+  }
+  if (escaped) current += '\\'
+  if (present) tokens.push(current)
+  return tokens
 }
 
-function textOf(command: { command: string[] } | undefined): string {
-  return command?.command.join('\n') ?? ''
+function copyPatterns(text: string): string[] {
+  return [...new Set(text.split(/[,\n，、]/).map(pattern => pattern.trim()).filter(Boolean))].slice(0, 100)
 }
 
-function tagsOf(text: string): string[] {
-  return [...new Set(text.split(/[,\n，、]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 20)
+function copyRules(text: string, existing: RepositoryCopyRule[]): RepositoryCopyRule[] {
+  return copyPatterns(text).map(pattern => existing.find(rule => rule.pattern === pattern) ?? { pattern, required: false, mode: 'missing' })
 }
 
-function tagsText(tags: string[]): string {
-  return tags.join(', ')
-}
-
-function copyRulesOf(text: string, existing: RepositoryCopyRule[]): RepositoryCopyRule[] {
-  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 100).map(pattern => {
-    const previous = existing.find(rule => rule.pattern === pattern)
-    return previous ?? { pattern, required: false, mode: 'missing' }
-  })
-}
-
-function copyRulesText(rules: RepositoryCopyRule[]): string {
-  return rules.map(rule => rule.pattern).join('\n')
-}
-
-function commandOf(
-  text: string,
-  existing: RepositoryRecord['profile']['init'] | RepositoryRecord['profile']['preview'] | undefined,
-): RepositoryRecord['profile']['init'] {
-  const command = argumentsOf(text)
+function commandOf(text: string, existing: RepositoryCommand | RepositoryPreview | undefined, cwd: 'worktree' | 'repository'): RepositoryCommand | undefined {
+  const command = splitCommand(text)
   if (!command.length) return undefined
   return {
     command,
-    cwd: existing?.cwd ?? 'worktree',
+    cwd,
     timeoutMs: existing?.timeoutMs ?? 600_000,
     ...(existing?.env ? { env: existing.env } : {}),
     shell: existing?.shell ?? false,
@@ -100,14 +112,17 @@ function commandOf(
 }
 
 function previewOf(text: string, readyUrl: string, existing: RepositoryPreview | undefined): RepositoryPreview | undefined {
-  const command = commandOf(text, existing)
+  const command = commandOf(text, existing, 'repository')
   if (!command) return undefined
   return {
     ...command,
-    cwd: 'repository',
     ...(readyUrl.trim() ? { readyUrl: readyUrl.trim() } : {}),
     readyTimeoutMs: existing?.readyTimeoutMs ?? 120_000,
   }
+}
+
+function tagsOf(text: string): string[] {
+  return [...new Set(text.split(/[,\n，、]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 20)
 }
 
 function fieldStyle(): CSSProperties {
@@ -156,9 +171,30 @@ function primaryButton(disabled = false): CSSProperties {
   }
 }
 
-export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, t }: ProjectRegistryEditorProps) {
+function formatDate(value: string | undefined): string {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString()
+}
+
+function emptyRepository(): RepositoryRecord {
+  const timestamp = now()
+  return {
+    id: newId(),
+    name: '',
+    path: '',
+    kind: 'git',
+    description: '',
+    tags: [],
+    profile: { copyIgnored: [] },
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }
+}
+
+export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, discoverRepositories, t }: ProjectRegistryEditorProps) {
   const initial = useMemo(() => parseProjectRegistry(value), [value])
-  const [restored] = useState<ProjectRegistry | undefined>(() => {
+  const [restored] = useState<RepositoryRegistry | undefined>(() => {
     if (typeof window === 'undefined') return undefined
     try {
       const draft = window.sessionStorage.getItem(DRAFT_KEY)
@@ -174,25 +210,32 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
       return undefined
     }
   })
-  const [registry, setRegistry] = useState<ProjectRegistry>(restored ?? initial.registry)
+  const [registry, setRegistry] = useState<RepositoryRegistry>(restored ?? initial.registry)
   const [dirty, setDirty] = useState(Boolean(restored))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(initial.error ?? '')
   const [notice, setNotice] = useState<{ text: string; error: boolean } | undefined>(restored
-    ? { text: t('settings.projects.draftRestored'), error: false }
+    ? { text: t('settings.repositories.draftRestored'), error: false }
     : undefined)
-  const [projectDraft, setProjectDraft] = useState<ProjectRecord | undefined>()
-  const [repoDraft, setRepoDraft] = useState<RepositoryRecord | undefined>()
-  const [repoInitText, setRepoInitText] = useState('')
-  const [repoPreviewText, setRepoPreviewText] = useState('')
-  const [repoReadyUrl, setRepoReadyUrl] = useState('')
-  const [repoCopyText, setRepoCopyText] = useState('')
-  const [repoTagsText, setRepoTagsText] = useState('')
+  const [draft, setDraft] = useState<RepositoryRecord | undefined>()
+  const [name, setName] = useState('')
+  const [path, setPath] = useState('')
+  const [description, setDescription] = useState('')
+  const [tags, setTags] = useState('')
+  const [kind, setKind] = useState<'git' | 'folder'>('git')
+  const [copyText, setCopyText] = useState('')
+  const [initText, setInitText] = useState('')
+  const [previewText, setPreviewText] = useState('')
+  const [readyUrl, setReadyUrl] = useState('')
+  const [mode, setMode] = useState<'discover' | 'manual'>('discover')
+  const [discoveryRoot, setDiscoveryRoot] = useState('')
+  const [discovered, setDiscovered] = useState<RecentRepository[]>([])
+  const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([])
+  const [discovering, setDiscovering] = useState(false)
   const lastValue = useRef(value)
 
   useEffect(() => {
-    if (dirty) return
-    if (value === lastValue.current) return
+    if (dirty || value === lastValue.current) return
     lastValue.current = value
     const next = parseProjectRegistry(value)
     setRegistry(next.registry)
@@ -200,7 +243,6 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
   }, [value, dirty])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
     try {
       if (dirty) window.sessionStorage.setItem(DRAFT_KEY, serializeProjectRegistry(registry))
       else window.sessionStorage.removeItem(DRAFT_KEY)
@@ -209,92 +251,64 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
     }
   }, [dirty, registry])
 
-  const update = (next: ProjectRegistry): void => {
+  const update = (next: RepositoryRegistry): void => {
     setRegistry(next)
     setDirty(true)
     setNotice(undefined)
   }
 
-  const beginProject = (project?: ProjectRecord): void => {
-    setProjectDraft(project ?? {
-      id: newId('project'),
-      name: '',
-      description: '',
-      createdAt: now(),
-      updatedAt: now(),
-    })
-    setRepoDraft(undefined)
+  const loadDraft = (repository: RepositoryRecord, nextMode: 'discover' | 'manual' = 'manual'): void => {
+    setDraft(repository)
+    setName(repository.name)
+    setPath(repository.path)
+    setDescription(repository.description)
+    setTags(repository.tags.join(', '))
+    setKind(repository.kind)
+    setCopyText(repository.profile.copyIgnored.map(rule => rule.pattern).join(', '))
+    setInitText(repository.profile.init?.command.join(' ') ?? '')
+    setPreviewText(repository.profile.preview?.command.join(' ') ?? '')
+    setReadyUrl(repository.profile.preview?.readyUrl ?? '')
+    setMode(discoverRepositories ? nextMode : 'manual')
+    setDiscovered([])
+    setDiscoveryWarnings([])
     setNotice(undefined)
   }
 
-  const beginRepository = (projectId?: string, repository?: RepositoryRecord): void => {
-    const next = repository ?? {
-      id: newId('repo'),
-      ...(projectId ? { projectId } : {}),
-      name: '',
-      path: '',
-      kind: 'git' as const,
-      description: '',
-      tags: [],
-      profile: { copyIgnored: [] },
-      createdAt: now(),
-      updatedAt: now(),
-    }
-    setRepoDraft(next)
-    setRepoInitText(textOf(next.profile.init))
-    setRepoPreviewText(textOf(next.profile.preview))
-    setRepoReadyUrl(next.profile.preview?.readyUrl ?? '')
-    setRepoCopyText(copyRulesText(next.profile.copyIgnored))
-    setRepoTagsText(tagsText(next.tags))
-    setProjectDraft(undefined)
-    setNotice(undefined)
-  }
+  const startNew = (): void => loadDraft(emptyRepository(), discoverRepositories ? 'discover' : 'manual')
 
-  const saveProjectDraft = (): void => {
-    if (!projectDraft) return
-    if (!projectDraft.name.trim()) {
-      setNotice({ text: t('settings.projects.nameRequired'), error: true })
-      return
-    }
-    const { baseBranch: _baseBranch, ...projectRest } = projectDraft
-    const baseBranch = projectDraft.baseBranch?.trim()
-    update(upsertProject(registry, {
-      ...projectRest,
-      name: projectDraft.name.trim(),
-      description: projectDraft.description.trim(),
-      ...(baseBranch ? { baseBranch } : {}),
-      updatedAt: now(),
-    }))
-    setProjectDraft(undefined)
-  }
+  const startEdit = (repository: RepositoryRecord): void => loadDraft(repository)
 
-  const saveRepositoryDraft = (): void => {
-    if (!repoDraft) return
-    if (!repoDraft.path.trim() || !repoDraft.name.trim()) {
-      setNotice({ text: t('settings.projects.repoRequired'), error: true })
+  const saveDraft = (): void => {
+    if (!draft) return
+    if (!name.trim()) {
+      setNotice({ text: t('settings.repositories.nameRequired'), error: true })
       return
     }
-    if (!validRepositoryPath(repoDraft.path)) {
-      setNotice({ text: t('settings.projects.pathInvalid'), error: true })
+    if (!path.trim()) {
+      setNotice({ text: t('settings.repositories.pathRequired'), error: true })
       return
     }
-    const init = commandOf(repoInitText, repoDraft.profile.init)
-    const preview = previewOf(repoPreviewText, repoReadyUrl, repoDraft.profile.preview)
+    if (!validRepositoryPath(path)) {
+      setNotice({ text: t('settings.repositories.pathInvalid'), error: true })
+      return
+    }
+    const init = commandOf(initText, draft.profile.init, 'worktree')
+    const preview = previewOf(previewText, readyUrl, draft.profile.preview)
     update(upsertRepository(registry, {
-      ...repoDraft,
-      name: repoDraft.name.trim(),
-      path: repoDraft.path.trim(),
-      description: repoDraft.description.trim(),
-      tags: tagsOf(repoTagsText),
-      ...(repoDraft.projectId ? { projectId: repoDraft.projectId } : {}),
+      ...draft,
+      name: name.trim(),
+      path: path.trim(),
+      kind,
+      description: description.trim(),
+      tags: tagsOf(tags),
       profile: {
-        copyIgnored: copyRulesOf(repoCopyText, repoDraft.profile.copyIgnored),
+        copyIgnored: copyRules(copyText, draft.profile.copyIgnored),
         ...(init ? { init } : {}),
         ...(preview ? { preview } : {}),
       },
       updatedAt: now(),
     }))
-    setRepoDraft(undefined)
+    setDraft(undefined)
   }
 
   const persist = async (): Promise<void> => {
@@ -312,9 +326,9 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
       const ok = await onSave(json)
       if (ok) {
         setDirty(false)
-        setNotice({ text: t('settings.projects.saved'), error: false })
+        setNotice({ text: t('settings.repositories.saved'), error: false })
       } else {
-        setNotice({ text: t('settings.projects.rejected'), error: true })
+        setNotice({ text: t('settings.repositories.rejected'), error: true })
       }
     } catch (nextError) {
       setNotice({ text: nextError instanceof Error ? nextError.message : String(nextError), error: true })
@@ -330,161 +344,191 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
     setRegistry(next.registry)
     setError(next.error ?? '')
     setDirty(false)
-    setNotice({ text: t('settings.projects.discarded'), error: false })
-    setProjectDraft(undefined)
-    setRepoDraft(undefined)
+    setNotice({ text: t('settings.repositories.discarded'), error: false })
+    setDraft(undefined)
   }
 
   const chooseDirectory = async (): Promise<void> => {
-    if (!pickDirectory || !repoDraft) return
+    if (!pickDirectory) return
     try {
-      const path = await pickDirectory()
-      if (!path) return
-      setRepoDraft(current => current
-        ? { ...current, path, name: current.name.trim() || baseName(path) }
-        : current)
+      const selected = await pickDirectory()
+      if (!selected) return
+      setPath(selected)
+      setName(current => current.trim() || baseName(selected))
     } catch (nextError) {
       setNotice({ text: nextError instanceof Error ? nextError.message : String(nextError), error: true })
     }
   }
 
-  const renderRepository = (repository: RepositoryRecord): ReactElement => (
-    <div key={repository.id} style={{ display: 'grid', gap: 7, borderTop: `1px solid ${tone(theme.border, 60)}`, paddingTop: 10 }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 180 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 12 }}>{repository.name}</strong>
-            <span style={{ borderRadius: 999, padding: '1px 6px', background: theme.hover, color: theme.tertiary, fontSize: 10 }}>{repository.kind === 'git' ? 'Git' : t('settings.projects.folder')}</span>
-            {repository.tags.slice(0, 4).map(tag => <span key={tag} style={{ borderRadius: 999, padding: '1px 6px', background: tone(theme.business, 8), color: theme.business, fontSize: 10 }}>{tag}</span>)}
-          </div>
-          <div style={{ marginTop: 3, color: theme.tertiary, fontSize: 11, wordBreak: 'break-all' }}>{repository.path}</div>
-          {repository.description ? <div style={{ marginTop: 4, color: theme.secondary, fontSize: 11, lineHeight: 1.6 }}>{repository.description}</div> : null}
-        </div>
-        <div style={{ display: 'flex', gap: 5 }}>
-          <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => beginRepository(repository.projectId, repository)}>{t('settings.projects.edit')}</button>
-          <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => update(removeRepository(registry, repository.id))}>{t('settings.projects.remove')}</button>
-        </div>
-      </div>
-    </div>
-  )
+  const discover = async (): Promise<void> => {
+    if (!discoverRepositories) return
+    let root = discoveryRoot.trim()
+    if (!root && pickDirectory) {
+      const selected = await pickDirectory()
+      if (!selected) return
+      root = selected
+      setDiscoveryRoot(selected)
+    }
+    if (!root) {
+      setNotice({ text: t('settings.repositories.discoveryRootRequired'), error: true })
+      return
+    }
+    setDiscovering(true)
+    setNotice(undefined)
+    try {
+      const result = await discoverRepositories(root)
+      setDiscovered(result.repositories)
+      setDiscoveryWarnings(result.warnings)
+      setMode('discover')
+    } catch (nextError) {
+      setNotice({ text: nextError instanceof Error ? nextError.message : String(nextError), error: true })
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
+  const useDiscovered = (repository: RecentRepository): void => {
+    setPath(repository.path)
+    setName(repository.name)
+    setKind('git')
+    setMode('manual')
+    setNotice({ text: t('settings.repositories.discoveredSelected'), error: false })
+  }
+
+  const profileSummary = (repository: RepositoryRecord): string => {
+    const parts = [
+      repository.profile.copyIgnored.length ? t('settings.repositories.copyCount', { count: repository.profile.copyIgnored.length }) : '',
+      repository.profile.init ? t('settings.repositories.initConfigured') : '',
+      repository.profile.preview ? t('settings.repositories.previewConfigured') : '',
+    ].filter(Boolean)
+    return parts.length ? parts.join(t('card.listSeparator')) : t('settings.repositories.noProfile')
+  }
 
   return (
     <section style={{ ...panelStyle, display: 'grid', gap: 12 }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 220 }}>
-          <h4 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 650 }}>{t('settings.projects.title')}</h4>
-          <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.projects.description')}</div>
+        <div style={{ flex: 1, minWidth: 240 }}>
+          <h4 style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 650 }}>{t('settings.repositories.registryTitle')}</h4>
+          <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.repositories.registryDescription')}</div>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <button type="button" style={primaryButton(!writable)} disabled={!writable} onClick={() => beginProject()}>{t('settings.projects.addProject')}</button>
-          <button type="button" style={primaryButton(!writable || !dirty || saving)} disabled={!writable || !dirty || saving} onClick={() => void persist()}>{saving ? t('settings.projects.saving') : t('settings.projects.save')}</button>
-          <button type="button" style={actionButton(!dirty || saving)} disabled={!dirty || saving} onClick={discard}>{t('settings.projects.discard')}</button>
+          <button type="button" style={primaryButton(!writable)} disabled={!writable} onClick={startNew}>{t('settings.repositories.addRepository')}</button>
+          <button type="button" style={primaryButton(!writable || !dirty || saving)} disabled={!writable || !dirty || saving} onClick={() => void persist()}>{saving ? t('settings.repositories.saving') : t('settings.repositories.save')}</button>
+          <button type="button" style={actionButton(!dirty || saving)} disabled={!dirty || saving} onClick={discard}>{t('settings.repositories.discard')}</button>
         </div>
       </div>
 
       {error ? <div role="alert" style={{ padding: 9, borderRadius: theme.radiusSmall, background: tone(theme.error, 7), color: theme.error, fontSize: 11, lineHeight: 1.6 }}>{error}</div> : null}
       {notice?.text ? <div role={notice.error ? 'alert' : 'status'} style={{ padding: 9, borderRadius: theme.radiusSmall, background: tone(notice.error ? theme.error : theme.success, 7), color: notice.error ? theme.error : theme.success, fontSize: 11, lineHeight: 1.6 }}>{notice.text}</div> : null}
+      {discoveryWarnings.length ? <div role="status" style={{ padding: 9, borderRadius: theme.radiusSmall, background: tone(theme.warning, 6), color: theme.warning, fontSize: 11, lineHeight: 1.6 }}>{discoveryWarnings.join(' · ')}</div> : null}
 
-      {projectDraft ? (
-        <form style={{ display: 'grid', gap: 9, padding: 11, border: `1px solid ${tone(theme.business, 22)}`, borderRadius: theme.radiusMedium, background: tone(theme.business, 4) }} onSubmit={event => { event.preventDefault(); saveProjectDraft() }}>
-          <strong style={{ fontSize: 12 }}>{registry.projects.some(project => project.id === projectDraft.id) ? t('settings.projects.editProject') : t('settings.projects.newProject')}</strong>
-          <label style={labelStyle()}>{t('settings.projects.name')}<input aria-label={t('settings.projects.name')} autoFocus maxLength={120} style={fieldStyle()} value={projectDraft.name} onChange={event => setProjectDraft({ ...projectDraft, name: event.currentTarget.value })} /></label>
-          <label style={labelStyle()}>{t('settings.projects.projectDescription')}<textarea aria-label={t('settings.projects.projectDescription')} maxLength={2000} rows={2} style={fieldStyle()} value={projectDraft.description} onChange={event => setProjectDraft({ ...projectDraft, description: event.currentTarget.value })} /></label>
-          <label style={labelStyle()}>{t('settings.projects.baseBranch')}<input aria-label={t('settings.projects.baseBranch')} maxLength={200} style={fieldStyle()} placeholder="release/260100" value={projectDraft.baseBranch ?? ''} onChange={event => setProjectDraft({ ...projectDraft, baseBranch: event.currentTarget.value })} /></label>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-            <button type="button" style={actionButton()} onClick={() => setProjectDraft(undefined)}>{t('settings.projects.cancel')}</button>
-            <button type="submit" style={primaryButton()}>{t('settings.projects.apply')}</button>
-          </div>
-        </form>
-      ) : null}
-
-      {repoDraft ? (
-        <form style={{ display: 'grid', gap: 9, padding: 11, border: `1px solid ${tone(theme.business, 22)}`, borderRadius: theme.radiusMedium, background: tone(theme.business, 4) }} onSubmit={event => { event.preventDefault(); saveRepositoryDraft() }}>
-          <strong style={{ fontSize: 12 }}>{registry.repositories.some(repository => repository.id === repoDraft.id) ? t('settings.projects.editRepository') : t('settings.projects.newRepository')}</strong>
-          <label style={labelStyle()}>{t('settings.projects.repoName')}<input aria-label={t('settings.projects.repoName')} autoFocus maxLength={200} style={fieldStyle()} value={repoDraft.name} onChange={event => setRepoDraft({ ...repoDraft, name: event.currentTarget.value })} /></label>
-          <label style={labelStyle()}>
-            {t('settings.projects.path')}
-            <span style={{ display: 'flex', gap: 6 }}>
-              <input aria-label={t('settings.projects.path')} maxLength={4096} style={{ ...fieldStyle(), flex: 1 }} value={repoDraft.path} onChange={event => {
-                const path = event.currentTarget.value
-                setRepoDraft(current => current ? { ...current, path, name: current.name.trim() || baseName(path) } : current)
-              }} />
-              {pickDirectory ? <button type="button" style={actionButton()} onClick={() => void chooseDirectory()}>{t('settings.projects.choose')}</button> : null}
-            </span>
-          </label>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 9 }}>
-            <label style={labelStyle()}>{t('settings.projects.project')}
-              <select aria-label={t('settings.projects.project')} style={fieldStyle()} value={repoDraft.projectId ?? ''} onChange={event => {
-                const projectId = event.currentTarget.value
-                setRepoDraft(current => {
-                  if (!current) return current
-                  if (!projectId) {
-                    const { projectId: _removed, ...rest } = current
-                    return rest
-                  }
-                  return { ...current, projectId }
-                })
-              }}>
-                <option value="">{t('settings.projects.unassigned')}</option>
-                {registry.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-              </select>
-            </label>
-            <label style={labelStyle()}>{t('settings.projects.kind')}
-              <select aria-label={t('settings.projects.kind')} style={fieldStyle()} value={repoDraft.kind} onChange={event => setRepoDraft({ ...repoDraft, kind: event.currentTarget.value as 'git' | 'folder' })}>
-                <option value="git">{t('settings.projects.kindGit')}</option>
-                <option value="folder">{t('settings.projects.kindFolder')}</option>
-              </select>
-            </label>
-          </div>
-          <label style={labelStyle()}>{t('settings.projects.repoDescription')}<textarea aria-label={t('settings.projects.repoDescription')} maxLength={2000} rows={2} style={fieldStyle()} placeholder={t('settings.projects.repoDescriptionPlaceholder')} value={repoDraft.description} onChange={event => setRepoDraft({ ...repoDraft, description: event.currentTarget.value })} /></label>
-          <label style={labelStyle()}>{t('settings.projects.tags')}<input aria-label={t('settings.projects.tags')} maxLength={1100} style={fieldStyle()} placeholder="backend, order, java" value={repoTagsText} onChange={event => setRepoTagsText(event.currentTarget.value)} /></label>
-          <label style={labelStyle()}>{t('settings.projects.copyIgnored')}<textarea aria-label={t('settings.projects.copyIgnored')} maxLength={50000} rows={3} style={fieldStyle()} placeholder={t('settings.projects.copyIgnoredPlaceholder')} value={repoCopyText} onChange={event => setRepoCopyText(event.currentTarget.value)} /></label>
-          <label style={labelStyle()}>{t('settings.projects.init')}<textarea aria-label={t('settings.projects.init')} maxLength={25000} rows={3} style={fieldStyle()} placeholder={t('settings.projects.commandPlaceholder')} value={repoInitText} onChange={event => setRepoInitText(event.currentTarget.value)} /></label>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: 9 }}>
-            <label style={labelStyle()}>{t('settings.projects.preview')}<textarea aria-label={t('settings.projects.preview')} maxLength={25000} rows={3} style={fieldStyle()} placeholder={t('settings.projects.commandPlaceholder')} value={repoPreviewText} onChange={event => setRepoPreviewText(event.currentTarget.value)} /></label>
-            <label style={labelStyle()}>{t('settings.projects.readyUrl')}<input aria-label={t('settings.projects.readyUrl')} maxLength={1000} style={fieldStyle()} placeholder="http://127.0.0.1:{port}/" value={repoReadyUrl} onChange={event => setRepoReadyUrl(event.currentTarget.value)} /></label>
-          </div>
-          <div style={{ color: theme.tertiary, fontSize: 10, lineHeight: 1.6 }}>{t('settings.projects.commandHint')}</div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-            <button type="button" style={actionButton()} onClick={() => setRepoDraft(undefined)}>{t('settings.projects.cancel')}</button>
-            <button type="submit" style={primaryButton()}>{t('settings.projects.apply')}</button>
-          </div>
-        </form>
-      ) : null}
-
-      {!registry.projects.length && !registry.repositories.length ? (
-        <div style={{ padding: 11, borderRadius: theme.radiusSmall, background: theme.inset, color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.projects.empty')}</div>
-      ) : null}
-
-      {registry.projects.map(project => {
-        const repositories = repositoriesOfProject(registry, project.id)
-        return (
-          <div key={project.id} style={{ display: 'grid', gap: 9, padding: 11, border: `1px solid ${theme.border}`, borderRadius: theme.radiusMedium }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9, flexWrap: 'wrap' }}>
-              <div style={{ flex: 1, minWidth: 180 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                  <strong style={{ fontSize: 13 }}>{project.name}</strong>
-                  {project.baseBranch ? <span style={{ borderRadius: 999, padding: '1px 7px', background: tone(theme.business, 8), color: theme.business, fontSize: 10 }}>{project.baseBranch}</span> : null}
-                </div>
-                {project.description ? <div style={{ marginTop: 4, color: theme.secondary, fontSize: 11, lineHeight: 1.65 }}>{project.description}</div> : null}
+      {draft ? (
+        <form style={{ display: 'grid', gap: 10, padding: 12, border: `1px solid ${tone(theme.business, 22)}`, borderRadius: theme.radiusMedium, background: tone(theme.business, 4) }} onSubmit={event => { event.preventDefault(); saveDraft() }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: 12 }}>{registry.repositories.some(repository => repository.id === draft.id) ? t('settings.repositories.editRepository') : t('settings.repositories.newRepository')}</strong>
+            {discoverRepositories ? (
+              <div role="tablist" aria-label={t('settings.repositories.addMode')} style={{ display: 'inline-flex', gap: 4, padding: 3, border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall }}>
+                <button type="button" role="tab" aria-selected={mode === 'discover'} style={{ ...actionButton(), minHeight: 28, border: 0, background: mode === 'discover' ? theme.button : 'transparent', color: mode === 'discover' ? theme.primaryForeground : theme.secondary }} onClick={() => setMode('discover')}>{t('settings.repositories.discover')}</button>
+                <button type="button" role="tab" aria-selected={mode === 'manual'} style={{ ...actionButton(), minHeight: 28, border: 0, background: mode === 'manual' ? theme.button : 'transparent', color: mode === 'manual' ? theme.primaryForeground : theme.secondary }} onClick={() => setMode('manual')}>{t('settings.repositories.manual')}</button>
               </div>
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => beginRepository(project.id)}>{t('settings.projects.addRepository')}</button>
-                <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => beginProject(project)}>{t('settings.projects.edit')}</button>
-                <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => update(removeProject(registry, project.id))}>{t('settings.projects.remove')}</button>
+            ) : null}
+          </div>
+
+          {mode === 'discover' && discoverRepositories ? (
+            <div style={{ display: 'grid', gap: 8, padding: 10, border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall, background: theme.inset }}>
+              <div style={{ fontSize: 11, lineHeight: 1.6, color: theme.tertiary }}>{t('settings.repositories.discoveryDescription')}</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <input aria-label={t('settings.repositories.discoveryRoot')} style={{ ...fieldStyle(), flex: 1, minWidth: 180 }} placeholder="/Users/you/code" value={discoveryRoot} onChange={event => setDiscoveryRoot(event.currentTarget.value)} />
+                {pickDirectory ? <button type="button" style={actionButton()} onClick={() => void chooseDiscoveryRoot()}>{t('settings.repositories.choose')}</button> : null}
+                <button type="button" style={primaryButton(discovering)} disabled={discovering} onClick={() => void discover()}>{discovering ? t('settings.repositories.scanning') : t('settings.repositories.scan')}</button>
+              </div>
+              {discovered.length ? (
+                <div style={{ display: 'grid', gap: 5, maxHeight: 260, overflow: 'auto' }}>
+                  {discovered.map(repository => (
+                    <div key={repository.path} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 8px', border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall, background: theme.input }}>
+                      <div style={{ flex: 1, minWidth: 160 }}>
+                        <strong style={{ fontSize: 11 }}>{repository.name}</strong>
+                        <div style={{ color: theme.tertiary, fontSize: 10, wordBreak: 'break-all' }}>{repository.path}{repository.updatedAt ? ` · ${formatDate(repository.updatedAt)}` : ''}</div>
+                      </div>
+                      <button type="button" style={actionButton()} onClick={() => useDiscovered(repository)}>{t('settings.repositories.use')}</button>
+                    </div>
+                  ))}
+                </div>
+              ) : <div style={{ color: theme.tertiary, fontSize: 11 }}>{t('settings.repositories.noRecent')}</div>}
+            </div>
+          ) : null}
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)', gap: 9 }}>
+            <label style={labelStyle()}>{t('settings.repositories.name')}<input aria-label={t('settings.repositories.name')} autoFocus maxLength={200} style={fieldStyle()} value={name} onChange={event => setName(event.currentTarget.value)} /></label>
+            <label style={labelStyle()}>{t('settings.repositories.path')}
+              <span style={{ display: 'flex', gap: 6 }}>
+                <input aria-label={t('settings.repositories.path')} maxLength={4096} style={{ ...fieldStyle(), flex: 1 }} value={path} onChange={event => {
+                  const next = event.currentTarget.value
+                  setPath(next)
+                  setName(current => current.trim() || baseName(next))
+                }} />
+                {pickDirectory ? <button type="button" style={actionButton()} onClick={() => void chooseDirectory()}>{t('settings.repositories.choose')}</button> : null}
+              </span>
+            </label>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr)', gap: 9 }}>
+            <label style={labelStyle()}>{t('settings.repositories.kind')}
+              <select aria-label={t('settings.repositories.kind')} style={fieldStyle()} value={kind} onChange={event => setKind(event.currentTarget.value as 'git' | 'folder')}>
+                <option value="git">{t('settings.repositories.kindGit')}</option>
+                <option value="folder">{t('settings.repositories.kindFolder')}</option>
+              </select>
+            </label>
+            <label style={labelStyle()}>{t('settings.repositories.tags')}<input aria-label={t('settings.repositories.tags')} maxLength={1100} style={fieldStyle()} placeholder="backend, order, java" value={tags} onChange={event => setTags(event.currentTarget.value)} /></label>
+          </div>
+          <label style={labelStyle()}>{t('settings.repositories.description')}<textarea aria-label={t('settings.repositories.description')} maxLength={2000} rows={2} style={fieldStyle()} placeholder={t('settings.repositories.descriptionPlaceholder')} value={description} onChange={event => setDescription(event.currentTarget.value)} /></label>
+          <label style={labelStyle()}>{t('settings.repositories.copyIgnored')}<input aria-label={t('settings.repositories.copyIgnored')} maxLength={50000} style={fieldStyle()} placeholder=".env.local, config/*.local.yml" value={copyText} onChange={event => setCopyText(event.currentTarget.value)} /></label>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 9 }}>
+            <label style={labelStyle()}>{t('settings.repositories.init')}<input aria-label={t('settings.repositories.init')} maxLength={25000} style={fieldStyle()} placeholder="npm ci" value={initText} onChange={event => setInitText(event.currentTarget.value)} /></label>
+            <label style={labelStyle()}>{t('settings.repositories.preview')}<input aria-label={t('settings.repositories.preview')} maxLength={25000} style={fieldStyle()} placeholder="npm run dev" value={previewText} onChange={event => setPreviewText(event.currentTarget.value)} /></label>
+          </div>
+          <label style={labelStyle()}>{t('settings.repositories.readyUrl')}<input aria-label={t('settings.repositories.readyUrl')} maxLength={1000} style={fieldStyle()} placeholder="http://127.0.0.1:{port}/" value={readyUrl} onChange={event => setReadyUrl(event.currentTarget.value)} /></label>
+          <div style={{ color: theme.tertiary, fontSize: 10, lineHeight: 1.6 }}>{t('settings.repositories.commandHint')}</div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+            <button type="button" style={actionButton()} onClick={() => setDraft(undefined)}>{t('settings.repositories.cancel')}</button>
+            <button type="submit" style={primaryButton()}>{t('settings.repositories.apply')}</button>
+          </div>
+        </form>
+      ) : null}
+
+      {registry.repositories.length ? (
+        <div style={{ display: 'grid', gap: 8 }}>
+          {registry.repositories.map(repository => (
+            <div key={repository.id} style={{ display: 'grid', gap: 6, padding: 11, border: `1px solid ${theme.border}`, borderRadius: theme.radiusMedium }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9, flexWrap: 'wrap' }}>
+                <div style={{ flex: 1, minWidth: 200 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 13 }}>{repository.name}</strong>
+                    <span style={{ borderRadius: 999, padding: '1px 6px', background: theme.hover, color: theme.tertiary, fontSize: 10 }}>{repository.kind === 'git' ? 'Git' : t('settings.repositories.kindFolder')}</span>
+                    {repository.tags.slice(0, 4).map(tag => <span key={tag} style={{ borderRadius: 999, padding: '1px 6px', background: tone(theme.business, 8), color: theme.business, fontSize: 10 }}>{tag}</span>)}
+                  </div>
+                  <div style={{ marginTop: 3, color: theme.tertiary, fontSize: 11, wordBreak: 'break-all' }}>{repository.path}</div>
+                  {repository.description ? <div style={{ marginTop: 4, color: theme.secondary, fontSize: 11, lineHeight: 1.6 }}>{repository.description}</div> : null}
+                  <div style={{ marginTop: 4, color: theme.tertiary, fontSize: 10 }}>{profileSummary(repository)}</div>
+                </div>
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => startEdit(repository)}>{t('settings.repositories.edit')}</button>
+                  <button type="button" style={actionButton(!writable)} disabled={!writable} onClick={() => update(removeRepository(registry, repository.id))}>{t('settings.repositories.remove')}</button>
+                </div>
               </div>
             </div>
-            {repositories.length ? repositories.map(renderRepository) : <div style={{ color: theme.tertiary, fontSize: 11 }}>{t('settings.projects.noRepositories')}</div>}
-          </div>
-        )
-      })}
-
-      {unassignedRepositories(registry).length ? (
-        <div style={{ display: 'grid', gap: 9, padding: 11, border: `1px dashed ${theme.borderStrong}`, borderRadius: theme.radiusMedium }}>
-          <strong style={{ fontSize: 12 }}>{t('settings.projects.unassignedTitle')}</strong>
-          {unassignedRepositories(registry).map(renderRepository)}
+          ))}
         </div>
-      ) : null}
+      ) : !draft ? <div style={{ padding: 11, borderRadius: theme.radiusSmall, background: theme.inset, color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.repositories.empty')}</div> : null}
     </section>
   )
+
+  async function chooseDiscoveryRoot(): Promise<void> {
+    if (!pickDirectory) return
+    try {
+      const selected = await pickDirectory()
+      if (selected) setDiscoveryRoot(selected)
+    } catch (nextError) {
+      setNotice({ text: nextError instanceof Error ? nextError.message : String(nextError), error: true })
+    }
+  }
 }

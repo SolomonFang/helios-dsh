@@ -23,7 +23,7 @@
 | 评审 | src/checks.ts、src/glob.ts | 改动面与 diff 交叉核对 |
 | 回写 | src/publish.ts | 接口契约渲染、追加/原地替换、读回校验 |
 | 隔离 | src/isolation.ts、src/conflicts.ts、src/integration.ts | Worktree、交付分支、冲突指纹与解决校验、apply/rebase/冲突修复/回滚 |
-| 项目注册 | src/project-schema.ts、src/projects.ts、src/target-setup.ts、src/preview.ts | 项目/仓库 schema 与目录校验、注册仓库并入发现、忽略文件拷贝与初始化、本地预览进程生命周期 |
+| 仓库注册 | src/project-schema.ts、src/projects.ts、src/target-setup.ts、src/preview.ts | 仓库 schema 与目录校验、最近 Git 仓库发现、注册仓库并入发现、忽略文件拷贝与初始化、本地预览进程生命周期 |
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
 | 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）、会话级交付模式与会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
 | 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
@@ -185,7 +185,8 @@ workflows:{ <id>: { entry, stages } }
 - 基线前进 / 切换目标分支：可基于源仓库当前分支或所选本地分支变基已批准的交付提交；补丁内容不变时审批记录自动重新锚定到新提交，冲突解决改变内容时需人工确认变基结果后才能应用。冲突修复 Agent 同时支持旧版未 checkpoint 交付和 checkpoint 交付的变基冲突。
 - 回滚：写前记录恢复点，合并失败可回滚；丢弃 Worktree 不影响已创建的交付提交。
 - 非 Git 或脏仓库回退原工作区时仍保留风险提示；若所选基线分支与当前检出不同，关闭隔离或工作区脏会阻止准备目标，而不是在错误分支继续。
-- 项目注册表：设置页维护项目、仓库、说明/标签、忽略文件规则、初始化命令和预览命令，保存在 Profile 的 Helios 配置中。注册仓库会并入自动发现，即使路径不在 `repositoryRoots` 内；说明和标签只进入需求阶段候选列表，作为定位数据而非任务指令。
+- 仓库注册表：设置页以仓库为注册单位，不再有项目层级；维护路径、说明/标签、忽略文件规则、初始化命令和预览命令，保存在 Profile 的 Helios 配置中。添加仓库时可以从选定目录扫描最近提交的 Git 仓库，也可以手动填写路径。注册仓库会并入自动发现，即使路径不在 `repositoryRoots` 内；说明和标签只进入需求阶段候选列表，作为定位数据而非任务指令。
+- 仓库发现：`helios/discoverRepositories` 是设置页使用的全局 Remote 方法，接收一个显式目录并返回按最新提交排序的 Git 仓库；它不读取已删除的扫描目录输入框，也不把扫描结果自动写入注册表。
 - 目标准备顺序：创建 Worktree → 拷贝显式命名的忽略文件（默认不覆盖已有文件，Git 跟踪文件一律拒绝覆盖）→ 在 Worktree 内执行初始化命令。初始化命令修改跟踪文件时阻塞本次运行，避免把安装产物混入交付；非隔离目标不执行拷贝或初始化。结果写入 `repositoryTargets[].setup` 供审计。
 - 预览：`helios_preview` 工具与 `/helios preview` 命令按注册仓库的预览命令启动本地进程，Host 分配端口、注入 `PORT`/`HOST=127.0.0.1`、轮询就绪 URL 并保留有限日志；停止时终止进程组。预览针对注册仓库源路径运行，不自动使用隔离 Worktree，也不等于生产部署；Host 正常卸载会停止预览，异常退出可能留下需要手动清理的子进程。
 

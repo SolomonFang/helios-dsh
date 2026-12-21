@@ -5,7 +5,7 @@
 # do not run until a human registers them with /helios trust --accept; the approval
 # is pinned to the exact value, so editing the command requires a new approval.
 # Directories authorized for automatic Git repository discovery; the current workspace is always included.
-# Registered project/repository descriptions and runtime profiles live in the
+# Registered repository descriptions and runtime profiles live in the
 # Helios settings page, not in this file.
 repositoryRoots: []
 # Add entries such as "~/code" or "/absolute/path/to/projects".

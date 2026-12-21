@@ -5,8 +5,9 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { runGitResult } from './git.js'
 import type { HeliosLanguage } from './language.js'
 import { pick } from './language.js'
+import { discoverRepositories as discoverFromRoots } from './repository.js'
 import type { DiscoveredRepository, RepositoryDiscovery } from './repository.js'
-import type { ProjectRegistry, RepositoryRecord } from './project-schema.js'
+import type { RecentRepository, RepositoryRecord, RepositoryRegistry } from './project-schema.js'
 
 export interface RepositoryInspection {
   path: string
@@ -17,6 +18,11 @@ export interface RepositoryInspection {
   remote?: string
   branch?: string
   warning?: string
+}
+
+export interface RecentRepositoryDiscovery {
+  repositories: RecentRepository[]
+  warnings: string[]
 }
 
 function expandHome(path: string): string {
@@ -76,22 +82,6 @@ export async function inspectRepositoryLocation(input: string, cwd: string): Pro
   }
 }
 
-function projectName(registry: ProjectRegistry, projectId: string | undefined): string | undefined {
-  if (!projectId) return undefined
-  return registry.projects.find(project => project.id === projectId)?.name
-}
-
-function registryRepository(repository: RepositoryRecord, project: string | undefined): DiscoveredRepository {
-  return {
-    name: repository.name,
-    path: repository.path,
-    primary: false,
-    ...(repository.description ? { description: repository.description } : {}),
-    ...(repository.tags.length ? { tags: repository.tags } : {}),
-    ...(project ? { projectName: project } : {}),
-  }
-}
-
 /**
  * Merge registered repositories into automatic discovery.
  *
@@ -102,7 +92,7 @@ function registryRepository(repository: RepositoryRecord, project: string | unde
  */
 export async function enrichRepositoryDiscovery(
   discovery: RepositoryDiscovery,
-  registry: ProjectRegistry,
+  registry: RepositoryRegistry,
   language: HeliosLanguage = 'zh',
 ): Promise<RepositoryDiscovery> {
   const repositories = new Map(discovery.repositories.map(repository => [repository.path, repository]))
@@ -120,20 +110,18 @@ export async function enrichRepositoryDiscovery(
     const previous = seenRegistryPaths.get(inspected.path)
     if (previous) {
       warnings.push(pick(language,
-        `项目注册表里有重复路径：${inspected.path}（${previous} 与 ${repository.name}）`,
-        `The project registry contains a duplicate path: ${inspected.path} (${previous} and ${repository.name})`))
+        `仓库注册表里有重复路径：${inspected.path}（${previous} 与 ${repository.name}）`,
+        `The repository registry contains a duplicate path: ${inspected.path} (${previous} and ${repository.name})`))
       continue
     }
     seenRegistryPaths.set(inspected.path, repository.name)
 
     const existing = repositories.get(inspected.path)
     if (existing) {
-      const project = projectName(registry, repository.projectId)
       repositories.set(inspected.path, {
         ...existing,
         ...(repository.description || existing.description ? { description: repository.description || existing.description } : {}),
         ...(repository.tags.length ? { tags: repository.tags } : {}),
-        ...(project ? { projectName: project } : {}),
       })
       continue
     }
@@ -142,7 +130,13 @@ export async function enrichRepositoryDiscovery(
         `已注册仓库不再是 Git 仓库：${repository.name}（${inspected.path}）`,
         `Registered repository is no longer a Git repository: ${repository.name} (${inspected.path})`))
     }
-    repositories.set(inspected.path, registryRepository({ ...repository, path: inspected.path }, projectName(registry, repository.projectId)))
+    repositories.set(inspected.path, {
+      name: repository.name,
+      path: inspected.path,
+      primary: false,
+      ...(repository.description ? { description: repository.description } : {}),
+      ...(repository.tags.length ? { tags: repository.tags } : {}),
+    })
   }
 
   return {
@@ -153,7 +147,7 @@ export async function enrichRepositoryDiscovery(
 }
 
 /** Match a selected repository path to its registry record. */
-export function findRepositoryRecord(registry: ProjectRegistry, path: string): RepositoryRecord | undefined {
+export function findRepositoryRecord(registry: RepositoryRegistry, path: string): RepositoryRecord | undefined {
   const canonical = (value: string): string => {
     const expanded = expandHome(value)
     try { return realpathSync(expanded) } catch { return resolve(expanded) }
@@ -166,4 +160,45 @@ export function findRepositoryRecord(registry: ProjectRegistry, path: string): R
         return normalized === root || normalized.startsWith(`${root}${process.platform === 'win32' ? '\\' : '/'}`)
       })
       .sort((left, right) => right.path.length - left.path.length)[0]
+}
+
+function commitTime(seconds: string | undefined): string | undefined {
+  if (!seconds) return undefined
+  const value = Number(seconds.trim())
+  if (!Number.isFinite(value) || value <= 0) return undefined
+  return new Date(value * 1000).toISOString()
+}
+
+/**
+ * Discover Git repositories under a chosen directory and sort them by their
+ * latest commit. The picker supplies an explicit root, so this does not need
+ * the removed authorized-directory setting.
+ */
+export async function discoverRecentRepositories(root: string, cwd: string, language: HeliosLanguage = 'zh'): Promise<RecentRepositoryDiscovery> {
+  const discovery = await discoverFromRoots(absolutePath(root, cwd), [], language)
+  const warnings = [...discovery.warnings]
+  if (!discovery.complete) {
+    warnings.push(pick(language,
+      '仓库扫描结果可能不完整；请缩小发现目录后重试。',
+      'Repository discovery may be incomplete; narrow the discovery directory and retry.'))
+  }
+
+  const repositories = await Promise.all(discovery.repositories.map(async repository => {
+    const commit = await runGitResult(repository.path, ['log', '-1', '--format=%ct'])
+    const updatedAt = commitTime(commit.ok ? commit.stdout : undefined)
+      ?? await lstat(repository.path).then(info => info.mtime.toISOString()).catch(() => undefined)
+    return {
+      name: repository.name,
+      path: repository.path,
+      primary: repository.primary,
+      ...(updatedAt ? { updatedAt } : {}),
+    }
+  }))
+
+  return {
+    repositories: repositories
+      .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '') || left.path.localeCompare(right.path))
+      .slice(0, 100),
+    warnings,
+  }
 }

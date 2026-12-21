@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { runSnapshotSchema, type DeliveryMode, type RunSnapshot } from '../domain.js'
+import type { RecentRepository } from '../project-schema.js'
 import heliosRemoteContribution from '../remote.js'
 import { setActiveLocale, type HeliosTranslate } from './copy.js'
 import { dictionaries, HELIOS_LOCALE } from './locales/index.js'
@@ -32,6 +33,7 @@ interface HeliosRemote {
   attentionCount(agentId: SessionId): Promise<RemoteResult<number>>
   sessionDeliveryMode(agentId: SessionId): Promise<RemoteResult<SessionDeliveryModeState>>
   setSessionDeliveryMode(agentId: SessionId, mode: DeliveryMode | null): Promise<RemoteResult<SessionDeliveryModeState>>
+  discoverRepositories(query: { root: string }): Promise<RemoteResult<{ repositories: RecentRepository[]; warnings: string[] }>>
 }
 
 export const inject = ['slots', 'uiConversation', 'remote', 'remote.commands', 'configForms', 'locale']
@@ -148,6 +150,10 @@ export function apply(ctx: Context): void {
     }
     return null
   }
+  const discoverRepositories = async (root: string): Promise<{ repositories: RecentRepository[]; warnings: string[] }> => {
+    if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+    return unwrap(await heliosRemote.discoverRepositories({ root }))
+  }
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
     loadFileDiff,
@@ -193,5 +199,5 @@ export function apply(ctx: Context): void {
     order: 50,
     locale: HELIOS_LOCALE,
     label: () => t('nav.settings'),
-  }, props => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t, pickDirectory })))), 'helios: settings')
+  }, props => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t, pickDirectory, discoverRepositories })))), 'helios: settings')
 }

@@ -1,11 +1,12 @@
 import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { DeliveryMode } from '../domain.js'
+import type { RecentRepository } from '../project-schema.js'
 import { modeLabel, type HeliosTranslate } from './copy.js'
 import { Icon } from './icons.js'
 import { ProjectRegistryEditor } from './project-registry.js'
 import { theme, tone } from './theme.js'
-import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settingsGuideState, type SettingsDraftBaseline } from './settings-logic.js'
+import { sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settingsGuideState, type SettingsDraftBaseline } from './settings-logic.js'
 
 export interface HeliosSettingsValue {
   autoDispatch: boolean
@@ -87,7 +88,12 @@ function promptValues(value: HeliosSettingsValue): Record<string, string> {
   return Object.fromEntries(promptAgents.map(id => [id, id === 'conflict-fix' ? value.conflictFixPrompt ?? '' : value[`${id}Prompt`] ?? '']))
 }
 
-export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<HeliosSettingsValue>; t: HeliosTranslate; pickDirectory?: (() => Promise<string | null>) | undefined }) {
+export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }: {
+  form: ConfigForm<HeliosSettingsValue>
+  t: HeliosTranslate
+  pickDirectory?: (() => Promise<string | null>) | undefined
+  discoverRepositories?: ((root: string) => Promise<{ repositories: RecentRepository[]; warnings: string[] }>) | undefined
+}) {
   const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
   const [scope] = useState(() => settingsDraftScope(typeof window === 'undefined' ? { pathname: '', search: '' } : window.location))
   const [draftKey] = useState(() => settingsDraftKey(scope))
@@ -101,7 +107,6 @@ export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<He
   const [discardedPrompts, setDiscardedPrompts] = useState<{ values: Record<string, string>; baseline: Record<string, string> } | undefined>()
   const [repositoryRoots, setRepositoryRoots] = useState(initialDraft?.repositoryRoots ?? '')
   const [repositoryRootsDirty, setRepositoryRootsDirty] = useState(initialDraft?.repositoryRootsDirty ?? false)
-  const [savingRepositoryRoots, setSavingRepositoryRoots] = useState(false)
   const [savingFields, setSavingFields] = useState<Set<string>>(() => new Set())
   const [notice, setNotice] = useState<Notice>({ text: '', error: false, tab: 'hero' })
   const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : initialDraft?.repositoryRootsDirty ? 'repositories' : 'guide')
@@ -166,7 +171,6 @@ export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<He
   if (snapshot.status === 'loading') return <p role="status">{t('settings.loading')}</p>
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
   const value = snapshot.value
-  const invalidRoots = invalidRepositoryRoots(repositoryRoots)
   const guide = settingsGuideState(value)
   const guideRows = [
     { id: 'quality', icon: 'check', title: t('settings.guide.quality.title'), description: t(`settings.guide.quality.${guide.quality}`), state: guide.quality, target: 'workflow' },
@@ -222,25 +226,6 @@ export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<He
     }
   }
 
-  const saveRepositoryRoots = async () => {
-    if (savingRepositoryRoots || !repositoryRootsDirty) return
-    if (invalidRoots.length) {
-      showNotice(t('settings.repositories.invalid', { paths: invalidRoots.join(t('card.listSeparator')) }), true, 'repositories')
-      return
-    }
-    setSavingRepositoryRoots(true)
-    setNotice({ text: '', error: false, tab: 'repositories' })
-    try {
-      const ok = await form.set('repositoryRoots', repositoryRoots)
-      if (ok) setRepositoryRootsDirty(false)
-      showNotice(ok ? t('settings.notice.repositoriesSaved') : t('settings.notice.draftKept'), !ok, 'repositories')
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : String(error), true, 'repositories')
-    } finally {
-      setSavingRepositoryRoots(false)
-    }
-  }
-
   const saveProjectRegistry = async (next: string): Promise<boolean> => {
     return form.set('projectRegistry', next)
   }
@@ -281,14 +266,6 @@ export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<He
     setPromptsDirty(true)
     setDiscardedPrompts(undefined)
     showNotice(t('settings.notice.draftRestored'), false, 'agents')
-  }
-
-  const discardRepositoryRoots = () => {
-    const roots = value.repositoryRoots ?? ''
-    setRepositoryRoots(roots)
-    setBaseline(current => ({ ...current, repositoryRoots: roots }))
-    setRepositoryRootsDirty(false)
-    showNotice(t('settings.notice.draftDiscarded'), false, 'repositories')
   }
 
   const changeTab = (nextTab: SettingsTab) => {
@@ -528,53 +505,14 @@ export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<He
         </section>
       ) : tab === 'repositories' ? (
         <section className="helios-tab-panel" id={`${tabIdPrefix}-repositories-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-repositories-tab`} style={{ display: 'grid', gap: 12 }}>
-          <div style={{ padding: '0 2px' }}>
-            <h3 style={{ margin: '0 0 5px', fontSize: 15, fontWeight: 650 }}>{t('settings.repositories.title')}</h3>
-            <p style={{ margin: 0, fontSize: 12, color: theme.tertiary, lineHeight: 1.65 }}>
-              {t('settings.repositories.description')}
-            </p>
-          </div>
           <ProjectRegistryEditor
             value={value.projectRegistry ?? ''}
             writable={snapshot.writable}
             onSave={saveProjectRegistry}
             pickDirectory={pickDirectory}
+            discoverRepositories={discoverRepositories}
             t={t}
           />
-          <div style={{ ...panelStyle, display: 'grid', gap: 12 }}>
-            <textarea
-              aria-label={t('settings.repositories.scanLabel')}
-              aria-invalid={invalidRoots.length > 0}
-              aria-describedby={invalidRoots.length ? `${tabIdPrefix}-repository-error` : undefined}
-              rows={6}
-              value={repositoryRoots}
-              disabled={!snapshot.writable || savingRepositoryRoots || Boolean(staleDraft)}
-              onChange={event => {
-                setRepositoryRoots(event.currentTarget.value)
-                setRepositoryRootsDirty(true)
-                setNotice({ text: '', error: false, tab: 'repositories' })
-              }}
-              placeholder={t('settings.repositories.placeholder')}
-              style={{ width: '100%', resize: 'vertical', border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusMedium, padding: 11, font: 'inherit', fontSize: 13, lineHeight: 1.6, background: theme.input, color: theme.primary, opacity: savingRepositoryRoots ? 0.55 : 1 }}
-            />
-            {invalidRoots.length ? <div id={`${tabIdPrefix}-repository-error`} role="alert" style={{ color: theme.error, fontSize: 12, lineHeight: 1.6 }}>{t('settings.repositories.invalid', { paths: invalidRoots.join(t('card.listSeparator')) })}</div> : null}
-            <div style={{ fontSize: 11, lineHeight: 1.7, color: theme.tertiary }}>
-              {t('settings.repositories.hint')}
-            </div>
-            <div style={{ padding: 10, borderRadius: theme.radiusSmall, background: tone(theme.warning, 6), color: theme.warning, fontSize: 11, lineHeight: 1.7 }}>
-              {t('settings.repositories.warning')}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
-              {currentNotice?.text ? <span role={currentNotice.error ? 'alert' : 'status'} style={{ flex: 1, minWidth: 180, fontSize: 12, color: currentNotice.error ? theme.error : theme.success }}>{currentNotice.text}</span> : null}
-              {repositoryRootsDirty ? <button type="button" className="helios-settings-discard" disabled={savingRepositoryRoots} onClick={discardRepositoryRoots}>{t('settings.discardChanges')}</button> : null}
-              <button
-                type="button"
-                disabled={!snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0}
-                onClick={() => void saveRepositoryRoots()}
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: 0, borderRadius: theme.radiusMedium, minHeight: 38, padding: '8px 16px', background: theme.button, color: theme.primaryForeground, font: 'inherit', fontSize: 13, fontWeight: 600, cursor: !snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0 ? 'default' : 'pointer', opacity: !snapshot.writable || savingRepositoryRoots || !repositoryRootsDirty || invalidRoots.length > 0 ? 0.4 : 1 }}
-              >{savingRepositoryRoots ? <span className="helios-spinner" /> : <Icon name="check" size={14} />}{savingRepositoryRoots ? t('settings.repositories.saving') : t('settings.repositories.save')}</button>
-            </div>
-          </div>
         </section>
       ) : (
         <section className="helios-tab-panel" id={`${tabIdPrefix}-agents-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-agents-tab`} style={{ display: 'grid', gap: 12 }}>
