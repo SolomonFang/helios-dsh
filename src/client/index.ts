@@ -36,7 +36,7 @@ interface HeliosRemote {
   discoverRepositories(query: { root: string }): Promise<RemoteResult<{ repositories: RecentRepository[]; warnings: string[] }>>
 }
 
-export const inject = ['slots', 'uiConversation', 'remote', 'remote.commands', 'configForms', 'locale']
+export const inject = ['slots', 'uiConversation', 'remote', 'remote.commands', 'remote.directoryPicker', 'configForms', 'locale']
 
 function unwrap<T>(result: RemoteResult<T>): T {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
@@ -137,10 +137,14 @@ export function apply(ctx: Context): void {
     if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
     return unwrap(await heliosRemote.fileDiff(sessionId as SessionId, { runId, sourcePath, path }))
   }
+  const directoryPicker = (ctx.remote as unknown as {
+    directoryPicker?: {
+      pick?: () => Promise<unknown>
+      list?: (path: string) => Promise<unknown>
+    }
+  }).directoryPicker
   const pickDirectory = async (): Promise<string | null> => {
-    const picker = (ctx.remote as unknown as {
-      directoryPicker?: { pick?: () => Promise<unknown> }
-    }).directoryPicker
+    const picker = directoryPicker
     if (!picker?.pick) return null
     const result = await picker.pick()
     if (typeof result === 'string') return result
@@ -150,9 +154,56 @@ export function apply(ctx: Context): void {
     }
     return null
   }
+  const listDirectory = async (path: string): Promise<Array<{ name: string; path: string; hidden: boolean }>> => {
+    const result = directoryPicker?.list ? await directoryPicker.list(path) : null
+    if (result && typeof result === 'object' && 'ok' in result) {
+      const remoteResult = result as { ok: boolean; value?: { entries?: Array<{ name: string; path: string; hidden: boolean }> } }
+      return remoteResult.ok && Array.isArray(remoteResult.value?.entries) ? remoteResult.value.entries : []
+    }
+    const value = result as { entries?: Array<{ name: string; path: string; hidden: boolean }> } | null
+    return Array.isArray(value?.entries) ? value.entries : []
+  }
+  const pathBase = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  const discoverDirectories = async (root: string): Promise<RecentRepository[]> => {
+    const repositories: RecentRepository[] = []
+    const queue: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }]
+    const seen = new Set<string>()
+    const skipped = new Set(['.git', '.hg', '.svn', '.cache', '.next', '.nuxt', '.turbo', '.venv', 'node_modules', 'dist', 'build', 'out', 'target', 'coverage', 'vendor'])
+    while (queue.length && repositories.length < 200) {
+      const item = queue.shift()!
+      if (seen.has(item.path)) continue
+      seen.add(item.path)
+      let entries: Array<{ name: string; path: string; hidden: boolean }>
+      try {
+        entries = await listDirectory(item.path)
+      } catch {
+        continue
+      }
+      if (entries.some(entry => entry.name === '.git')) {
+        repositories.push({ name: pathBase(item.path), path: item.path, primary: false })
+        continue
+      }
+      if (item.depth >= 5) continue
+      for (const entry of entries) {
+        if (entry.hidden && entry.name !== '.config') continue
+        if (skipped.has(entry.name)) continue
+        queue.push({ path: entry.path, depth: item.depth + 1 })
+      }
+    }
+    return repositories.sort((left, right) => left.path.localeCompare(right.path))
+  }
   const discoverRepositories = async (root: string): Promise<{ repositories: RecentRepository[]; warnings: string[] }> => {
     if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
-    return unwrap(await heliosRemote.discoverRepositories({ root }))
+    try {
+      return unwrap(await heliosRemote.discoverRepositories({ root }))
+    } catch (error) {
+      return {
+        repositories: await discoverDirectories(root),
+        warnings: [t('settings.repositories.discoveryFallback', {
+          reason: error instanceof Error ? error.message : String(error),
+        })],
+      }
+    }
   }
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
