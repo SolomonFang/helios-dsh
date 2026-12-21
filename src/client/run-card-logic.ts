@@ -22,10 +22,22 @@ export function approvalBasisVisible(run: ArtifactRun, selectedStageId: string, 
   return selectedAttempt === null || selectedAttempt === latestAttempt
 }
 
-export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'>): { stageRuns: number; rework: number; executionSeconds: number } {
+export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'>): {
+  stageRuns: number
+  rework: number
+  executionSeconds: number
+  childCalls: number
+  promptChars: number
+  reusedBatches: number
+  reusedRepositories: number
+} {
   let stageRuns = 0
   let rework = 0
   let executionSeconds = 0
+  let childCalls = 0
+  let promptChars = 0
+  let reusedBatches = 0
+  let reusedRepositories = 0
   for (const stage of Object.values(run.stages)) {
     stageRuns += stage.visits
     rework += Math.max(0, stage.visits - 1)
@@ -33,9 +45,15 @@ export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'
       const startedAt = Date.parse(execution.startedAt)
       const endedAt = Date.parse(execution.endedAt ?? run.updatedAt)
       if (Number.isFinite(startedAt) && Number.isFinite(endedAt)) executionSeconds += Math.max(0, endedAt - startedAt) / 1000
+      for (const repository of execution.repositoryExecutions) {
+        childCalls += repository.childCalls ?? (repository.reusedFromAttempt ? 0 : 1)
+        promptChars += repository.promptChars ?? 0
+        if (repository.reusedFromAttempt) reusedRepositories += 1
+      }
+      reusedBatches += execution.batches?.filter(batch => batch.status === 'reused').length ?? 0
     }
   }
-  return { stageRuns, rework, executionSeconds }
+  return { stageRuns, rework, executionSeconds, childCalls, promptChars, reusedBatches, reusedRepositories }
 }
 
 export function acceptanceGapStage(run: RunSnapshot, gap: AcceptanceGap): string | undefined {

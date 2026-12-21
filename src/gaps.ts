@@ -16,6 +16,7 @@ export interface GapLedgerInput {
   acceptanceCriteria: ReadonlyArray<{ id: string }>
   tasks: ReadonlyArray<PlanTask>
   coverage?: Coverage | undefined
+  previousGaps?: ReadonlyArray<Gap> | undefined
 }
 
 export interface GapLedger {
@@ -34,6 +35,7 @@ export function buildGapLedger(input: GapLedgerInput, language: HeliosLanguage =
   const ends = new Set((input.coverage?.cells ?? []).map(cell => cell.end))
   const kept: GapDraft[] = []
   const seen = new Set<string>()
+  const gapKey = (draft: GapDraft) => `${draft.kind}\u0000${draft.source}\u0000${draft.detail}`
 
   for (const draft of input.drafts) {
     const source = draft.source.trim()
@@ -42,10 +44,11 @@ export function buildGapLedger(input: GapLedgerInput, language: HeliosLanguage =
       findings.push({ severity: 'medium', message: problem })
       continue
     }
-    const key = `${draft.kind}\u0000${source}\u0000${draft.detail}`
+    const normalized = { ...draft, source }
+    const key = gapKey(normalized)
     if (seen.has(key)) continue
     seen.add(key)
-    kept.push({ ...draft, source })
+    kept.push(normalized)
   }
 
   const ordered = kept
@@ -67,12 +70,20 @@ export function buildGapLedger(input: GapLedgerInput, language: HeliosLanguage =
     })
   }
 
+  const previous = new Map((input.previousGaps ?? []).map(gap => [gapKey(gap), gap.id]))
+  const used = new Set<string>()
+  let sequence = Math.max(0, ...(input.previousGaps ?? []).map(gap => Number(gap.id.slice(4)) || 0)) + 1
   return {
-    gaps: ordered.map((draft, index) => ({
-      ...draft,
-      id: `GAP-${String(index + 1).padStart(3, '0')}`,
-      round: input.round,
-    })),
+    gaps: ordered.map(draft => {
+      const existing = previous.get(gapKey(draft))
+      let id = existing
+      if (!id) {
+        while (used.has(`GAP-${String(sequence).padStart(3, '0')}`)) sequence += 1
+        id = `GAP-${String(sequence++).padStart(3, '0')}`
+      }
+      used.add(id)
+      return { ...draft, id, round: input.round }
+    }),
     findings,
   }
 }

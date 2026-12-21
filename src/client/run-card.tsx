@@ -443,6 +443,9 @@ const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, t }: {
         <span>{t('card.summary.stageRuns', { count: metrics.stageRuns })}</span>
         <span>{t('card.summary.rework', { count: metrics.rework })}</span>
         <span>{t('card.summary.executionTime', { duration: formatDuration(t, metrics.executionSeconds) })}</span>
+        <span>{t('card.summary.childCalls', { count: metrics.childCalls })}</span>
+        <span>{t('card.summary.reused', { count: metrics.reusedBatches + metrics.reusedRepositories })}</span>
+        <span>{t('card.summary.promptChars', { count: metrics.promptChars })}</span>
         <span>{t('card.summary.decisions', { count: run.approvalHistory?.length ?? 0 })}</span>
         <span>{t('card.summary.completedAt', { date: formatDateTime(t, run.updatedAt) })}</span>
       </div>
@@ -634,7 +637,12 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
               {t('card.output.agent', { agent: selectedDefinition.agent })}
               {executionSeconds !== undefined ? ` · ${t('card.output.duration', { duration: formatDuration(t, executionSeconds) })}` : ''}
               {(selectedStage?.visits ?? 0) > 1 ? ` · ${t('card.output.rework', { count: (selectedStage?.visits ?? 1) - 1 })}` : ''}
-              {selectedExecution?.batches?.length ? ` · ${t('card.output.batches', { count: selectedExecution.batches.length })} ${selectedExecution.batches.map(batch => `#${batch.index} ${batch.taskIds.join(',') || '—'}`).join(' · ')}` : ''}
+              {selectedExecution?.batches?.length ? ` · ${t('card.output.batches', { count: selectedExecution.batches.length })} ${selectedExecution.batches.map(batch => {
+                const seconds = batch.startedAt
+                  ? Math.max(0, Date.parse(batch.endedAt ?? run.updatedAt) - Date.parse(batch.startedAt)) / 1000
+                  : undefined
+                return `#${batch.index} ${batch.taskIds.join(',') || '—'} [${batch.status}]${seconds === undefined ? '' : ` ${formatDuration(t, seconds)}`}`
+              }).join(' · ')}` : ''}
             </div> : null}
           </div>
         </div>

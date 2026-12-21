@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { PlanTask, StageOutput } from './domain.js'
 import { mergeCriterionStatus } from './aggregate.js'
 import { pick, type HeliosLanguage } from './language.js'
@@ -25,6 +26,42 @@ export interface BatchOptions {
   maxBatches: number
   /** Restrict to one repository when the run changes several. */
   repository?: string | undefined
+}
+
+export function taskPlanHash(tasks: ReadonlyArray<PlanTask>): string {
+  return createHash('sha256').update(JSON.stringify(tasks)).digest('hex')
+}
+
+export function reworkTaskIds(tasks: ReadonlyArray<PlanTask>, sources: ReadonlyArray<string>): Set<string> | undefined {
+  if (!tasks.length || !sources.length) return undefined
+  const affected = new Set<string>()
+  for (const source of sources) {
+    if (source.startsWith('T')) {
+      if (tasks.some(task => task.id === source)) affected.add(source)
+      continue
+    }
+    if (source.startsWith('AC-')) {
+      for (const task of tasks) if (task.acceptance.includes(source)) affected.add(task.id)
+      continue
+    }
+    if (source.startsWith('coverage:')) {
+      const end = source.slice('coverage:'.length)
+      for (const task of tasks) if (task.ends.includes(end)) affected.add(task.id)
+      continue
+    }
+    return undefined
+  }
+  if (!affected.size) return undefined
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const task of tasks) {
+      if (affected.has(task.id) || !task.dependsOn.some(dependency => affected.has(dependency))) continue
+      affected.add(task.id)
+      grew = true
+    }
+  }
+  return affected
 }
 
 const SUMMARY_LIMIT = 4000
@@ -189,6 +226,7 @@ export function batchPromptSection(
   total: number,
   completed: ReadonlyArray<BatchProgress>,
   language: HeliosLanguage = 'zh',
+  unassignedCriteria: ReadonlyArray<string> = [],
 ): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const lines: string[] = [
@@ -220,9 +258,15 @@ export function batchPromptSection(
   ))
   // The shared stage rules tell every call to return the whole baseline. A batch
   // call must not, so the override is stated explicitly instead of left implicit.
+  if (unassignedCriteria.length) {
+    lines.push('', L(
+      `以下验收标准没有映射到任何任务：${unassignedCriteria.join(', ')}。它们不属于其他批次，本批仍必须按 ID 返回状态和已有证据；不要因任务清单漏映射而丢弃它们。`,
+      `These acceptance criteria are not mapped to any task: ${unassignedCriteria.join(', ')}. They do not belong to another batch, so this call must still return their status and available evidence by id; never drop them because the task breakdown omitted them.`,
+    ))
+  }
   lines.push(L(
-    '本节覆盖前面“返回基线中全部验收标准”的要求：本批只返回上面这些任务承接的标准，其它标准留给对应批次。',
-    'This section overrides the earlier rule to return the whole acceptance baseline: claim only the criteria the tasks above discharge and leave the rest to their own batches.',
+    '本节覆盖前面“返回基线中全部验收标准 ID”的要求：本批只返回上面这些任务承接的标准，以及显式列出的未映射标准，其它标准留给对应批次。无需回传标准文本，宿主会按 ID 补回基线文本。',
+    'This section overrides the earlier rule to return the whole acceptance baseline by id: claim only the criteria the tasks above discharge plus any explicitly listed unmapped criteria, and leave the rest to their own batches. Do not echo criterion text; the host restores the baseline text by id.',
   ))
   return lines.join('\n')
 }

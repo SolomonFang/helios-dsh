@@ -77,7 +77,7 @@ requirements → design → [approval] → development → review → testing �
 
 ## Run card
 
-- Stage progress, attempts, findings, checks, acceptance criteria and artifacts; the result summary includes execution count, rework cycles and recorded execution duration.
+- Stage progress, attempts, findings, checks, acceptance criteria and artifacts; the result summary includes execution count, rework cycles, model calls, prompt characters, reused repository/batch results and recorded execution duration. Batch status and duration are shown per batch.
 - Preflight: confirmed user role, base branch, repository scan, Git baseline, requirement identity, package status and warnings; each repository target also shows the branch its worktree came from.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
 - Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.

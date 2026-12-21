@@ -232,6 +232,7 @@ export function enforceReviewGaps(
   const drafts = aggregated.output.gaps ?? []
   if (!drafts.length) {
     if (aggregated.output.outcome === 'changes_requested') {
+      run.gaps = []
       if (aggregated.output.findings.length < 50) {
         aggregated.output.findings.push({
           severity: 'high',
@@ -254,6 +255,7 @@ export function enforceReviewGaps(
     acceptanceCriteria: acceptanceBaseline(run, stageId)?.acceptanceCriteria ?? aggregated.output.acceptanceCriteria,
     tasks: run.tasks,
     coverage: run.coverage,
+    previousGaps: run.gaps,
   }, context.language)
   for (const finding of ledger.findings) {
     if (aggregated.output.findings.length >= 50) break

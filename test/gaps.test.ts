@@ -89,6 +89,24 @@ describe('gap ledger', () => {
     expect(ledger.findings.some(finding => finding.message.includes('30'))).toBe(true)
   })
 
+  it('keeps ids stable for unresolved gaps and never recycles resolved ids', () => {
+    const previous = buildGapLedger({
+      drafts: [draft(), draft({ source: 'AC-002', detail: 'second issue' })],
+      round: 1,
+      acceptanceCriteria: criteria,
+      tasks,
+    }).gaps
+    const next = buildGapLedger({
+      drafts: [draft(), draft({ source: 'T002', detail: 'new issue' })],
+      previousGaps: previous,
+      round: 2,
+      acceptanceCriteria: criteria,
+      tasks,
+    })
+    expect(next.gaps.find(gap => gap.detail === '登录失败时没有提示')?.id).toBe(previous[0]?.id)
+    expect(next.gaps.find(gap => gap.detail === 'new issue')?.id).toBe('GAP-003')
+  })
+
   it('summarises the latest round by kind', () => {
     const ledger = buildGapLedger({
       drafts: [draft(), draft({ kind: 'partial', detail: 'x' }), draft({ kind: 'partial', detail: 'y' })],

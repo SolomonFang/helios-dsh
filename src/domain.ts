@@ -567,6 +567,9 @@ export const repositoryExecutionSchema = z.object({
   output: stageOutputSchema.optional(),
   revision: z.string().optional(),
   error: z.string().optional(),
+  childCalls: z.number().int().nonnegative().optional(),
+  promptChars: z.number().int().nonnegative().optional(),
+  reusedFromAttempt: z.number().int().positive().optional(),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().optional(),
 })
@@ -574,9 +577,15 @@ export const repositoryExecutionSchema = z.object({
 /** One task-sized unit of a batched stage execution. */
 export const stageBatchSchema = z.object({
   index: z.number().int().positive(),
+  repository: z.string().min(1).max(1000).optional(),
   taskIds: z.array(z.string().regex(/^T\d{3}$/)).max(50).default([]),
-  status: z.enum(['completed', 'failed', 'reused', 'clarification']).default('completed'),
+  status: z.enum(['running', 'completed', 'failed', 'reused', 'clarification']).default('completed'),
   commit: z.string().max(100).optional(),
+  output: stageOutputSchema.optional(),
+  promptChars: z.number().int().nonnegative().optional(),
+  reusedFromAttempt: z.number().int().positive().optional(),
+  startedAt: z.string().datetime().optional(),
+  endedAt: z.string().datetime().optional(),
 })
 
 export const stageExecutionSchema = z.object({
@@ -587,8 +596,9 @@ export const stageExecutionSchema = z.object({
   repositoryExecutions: z.array(repositoryExecutionSchema).default([]),
   revision: z.string().optional(),
   repositoryRevisions: z.record(z.string(), z.string()).default({}),
-  /** Batches actually executed for this attempt, in order; absent when unbateched. */
-  batches: z.array(stageBatchSchema).max(50).optional(),
+  /** Batches actually executed for this attempt, in order; absent when unbatched. */
+  batches: z.array(stageBatchSchema).max(2500).optional(),
+  taskPlanHash: z.string().max(64).optional(),
   error: z.string().optional(),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().optional(),

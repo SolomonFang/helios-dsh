@@ -7,15 +7,15 @@ import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import { agentStopDetail, errorMessage } from './agent-failure.js'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, type AggregatedStageOutput } from './aggregate.js'
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
-import { stageArtifactDirectory, writeStageArtifact } from './artifacts.js'
+import { stageArtifactDirectory, writeRunContextArtifact, writeStageArtifact } from './artifacts.js'
 import { buildStagePrompt } from './prompt.js'
-import { changeRepositoryPaths, staleCodeEvidence, validateEvidence } from './evidence.js'
+import { acceptanceBaseline, changeRepositoryPaths, staleCodeEvidence, validateEvidence } from './evidence.js'
 import { workflowForMode } from './workflow-mode.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
 import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageExecution, type StageOutput, type WorkflowDefinition, type WorkflowStage } from './domain.js'
+import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageBatch, type StageExecution, type StageOutput, type WorkflowDefinition, type WorkflowStage } from './domain.js'
 import type { RunCenterItem } from './format.js'
 import { captureRevision, captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from './identity.js'
@@ -42,7 +42,7 @@ import { approvalGateApplies, isTestingStageId } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
 import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforcePrinciples, enforceRequirementsChecklist, enforceReviewCrossCheck, enforceReviewGaps, type StageGateContext } from './stage-gates.js'
-import { mergeBatchOutputs, planBatches, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
+import { mergeBatchOutputs, planBatches, reworkTaskIds, taskPlanHash, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
 import { approveApproval, changedCheckpoint, rejectApproval, skipTesting, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
@@ -1292,12 +1292,17 @@ export class HeliosService extends TypertRemoteService {
         run.preflight.warnings = [...new Set([...run.preflight.warnings, `阶段 ${stageId} 历史执行超过 ${maxStageHistory} 条，已丢弃 ${removed.length} 条最旧记录。`])]
       }
     }
+    const previousExecution = stage.history.at(-1)
+    const affectedTasks = isDevelopmentStage(stageId, profile.preset)
+      ? this.developmentReworkTaskIds(run, previousExecution)
+      : undefined
     const execution: StageExecution = {
       attempt: stage.visits,
       status: 'running',
       repositoryExecutions: [],
       repositoryRevisions: {},
       batches: [],
+      taskPlanHash: taskPlanHash(run.tasks),
       startedAt: new Date().toISOString(),
     }
     stage.history.push(execution)
@@ -1317,16 +1322,11 @@ export class HeliosService extends TypertRemoteService {
     }
     try {
       await this.watchRequirementPackage(agent, run, stageId)
+      await writeRunContextArtifact(run)
       if (await returnToDevelopment()) return false
-      if (parallelReadOnly) {
-        await mapConcurrent(targets, 4, async (target, index) => {
-          await this.executeRepository(entry, run, execution, stageId, profile, target, index)
-        })
-      } else {
-        for (const [index, target] of targets.entries()) {
-          await this.executeRepository(entry, run, execution, stageId, profile, target, index)
-        }
-      }
+      await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
+        await this.executeRepository(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
+      })
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
       const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions, this.language())
@@ -1436,6 +1436,22 @@ export class HeliosService extends TypertRemoteService {
     return enforcePrinciples(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
   }
 
+  private developmentReworkTaskIds(run: RunSnapshot, previous: StageExecution | undefined): Set<string> | undefined {
+    if (!previous?.output || previous.output.outcome !== 'completed' || previous.taskPlanHash !== taskPlanHash(run.tasks)) return undefined
+    if (run.gaps.length) return reworkTaskIds(run.tasks, run.gaps.map(gap => gap.source))
+    const previousEndedAt = Date.parse(previous.endedAt ?? previous.startedAt)
+    const failedTesting = Object.entries(run.workflow.stages)
+      .filter(([id, definition]) => isTestingStage(id, run.agents[definition.agent]?.preset))
+      .flatMap(([id]) => run.stages[id]?.history ?? [])
+      .filter(item => item.output?.outcome === 'failed' && Date.parse(item.endedAt ?? item.startedAt) >= previousEndedAt)
+      .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]
+    if (!failedTesting?.output) return undefined
+    const sources = failedTesting.output.acceptanceCriteria
+      .filter(criterion => criterion.status === 'unmet')
+      .map(criterion => criterion.id)
+    return reworkTaskIds(run.tasks, sources)
+  }
+
   private async executeRepository(
     entry: ActiveRun,
     run: RunSnapshot,
@@ -1444,30 +1460,66 @@ export class HeliosService extends TypertRemoteService {
     profile: AgentDefinition,
     target: RepositoryTarget,
     index: number,
+    previousExecution: StageExecution | undefined,
+    affectedTasks: Set<string> | undefined,
   ): Promise<RepositoryExecution> {
     const agent = entry.parent
     const definition = run.workflow.stages[stageId]
     if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
+    const previousRepository = previousExecution?.repositoryExecutions.find(item => item.sourcePath === target.sourcePath)
+    const conflictingOutcomes = previousExecution?.error?.startsWith('Repositories returned conflicting outcomes:') ?? false
+    const resumeCompleted = previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
+    const skipUnaffected = isDevelopmentStage(stageId, profile.preset)
+      && previousExecution?.output?.outcome === 'completed'
+      && affectedTasks?.size === 0
+    let reusableExecution = previousExecution
+    let reusableTasks = affectedTasks
+    if (previousRepository?.output && (resumeCompleted || skipUnaffected)) {
+      const currentRevision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
+      if (previousRepository.revision && currentRevision === previousRepository.revision) {
+        const now = new Date().toISOString()
+        const reused: RepositoryExecution = {
+          ...previousRepository,
+          childCalls: 0,
+          promptChars: 0,
+          reusedFromAttempt: previousExecution!.attempt,
+          startedAt: now,
+          endedAt: now,
+        }
+        execution.repositoryExecutions.push(reused)
+        if (reused.revision) execution.repositoryRevisions[target.sourcePath] = reused.revision
+        this.store.save(agent, run)
+        return reused
+      }
+      reusableExecution = undefined
+      reusableTasks = undefined
+    }
     const repositoryExecution: RepositoryExecution = {
       sourcePath: target.sourcePath,
       path: target.path,
       isolated: target.isolated,
       status: 'running',
+      childCalls: 0,
+      promptChars: 0,
       startedAt: new Date().toISOString(),
     }
     execution.repositoryExecutions.push(repositoryExecution)
     this.store.save(agent, run)
+    const controller = new AbortController()
+    const childEntry: ActiveRun = { ...entry, controller }
+    const abort = () => controller.abort()
+    entry.controller.signal.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => {
-      entry.reason = 'timeout'
-      entry.controller.abort()
+      childEntry.reason = 'timeout'
+      controller.abort()
     }, profile.timeoutMs)
     timer.unref()
     try {
       const plan = this.planStageBatches(agent, run, stageId, profile, target)
       const output = plan.batches.length > 1
-        ? await this.runBatches(entry, run, execution, stageId, profile, target, index, repositoryExecution, plan)
+        ? await this.runBatches(childEntry, run, execution, stageId, profile, target, index, repositoryExecution, plan, reusableExecution, reusableTasks)
         : await this.callChild(
-          entry, run, execution, stageId, profile, target, index, repositoryExecution,
+          childEntry, run, execution, stageId, profile, target, index, repositoryExecution,
           buildStagePrompt(run, stageId, profile, target, this.language()),
         )
       // Evidence is validated once, after every batch has reported, so a batch
@@ -1482,18 +1534,24 @@ export class HeliosService extends TypertRemoteService {
       repositoryExecution.output = output
       repositoryExecution.status = 'completed'
       const revision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
-      if (revision) repositoryExecution.revision = revision
+      if (revision) {
+        repositoryExecution.revision = revision
+        execution.repositoryRevisions[target.sourcePath] = revision
+      }
       repositoryExecution.endedAt = new Date().toISOString()
       this.store.save(agent, run)
       return repositoryExecution
     } catch (error) {
       repositoryExecution.status = 'failed'
-      repositoryExecution.error = error instanceof Error ? error.message : String(error)
+      repositoryExecution.error = childEntry.reason === 'timeout'
+        ? `Stage ${stageId} timed out for ${target.sourcePath} after ${profile.timeoutMs}ms.`
+        : error instanceof Error ? error.message : String(error)
       repositoryExecution.endedAt = new Date().toISOString()
       this.store.save(agent, run)
-      throw error
+      throw new Error(repositoryExecution.error, { cause: error })
     } finally {
       clearTimeout(timer)
+      entry.controller.signal.removeEventListener('abort', abort)
     }
   }
 
@@ -1536,36 +1594,79 @@ export class HeliosService extends TypertRemoteService {
     index: number,
     repositoryExecution: RepositoryExecution,
     plan: BatchPlan,
+    previousExecution: StageExecution | undefined,
+    affectedTasks: Set<string> | undefined,
   ): Promise<StageOutput> {
     const agent = entry.parent
     const total = plan.batches.length
     const completed: BatchOutput[] = []
     const progress: BatchProgress[] = []
-    // An acceptance criterion owned by another batch is out of scope for this
-    // call; one that no task owns is not judged here, because the design's task
-    // mapping — not this batch — is what failed to account for it.
     const ownedBySomeBatch = new Set(plan.batches.flatMap(batch => batch.tasks.flatMap(task => task.acceptance)))
-    const record = (batchIndex: number, taskIds: string[], status: 'completed' | 'failed' | 'clarification', commit?: string): void => {
-      execution.batches = [...(execution.batches ?? []), {
+    const baseline = acceptanceBaseline(run, stageId)
+    const unassignedCriteria = baseline?.acceptanceCriteria.map(criterion => criterion.id).filter(id => !ownedBySomeBatch.has(id)) ?? []
+    const resumePrevious = previousExecution?.status === 'failed' || previousExecution?.output?.outcome === 'needs_clarification'
+    const record = (
+      batchIndex: number,
+      taskIds: string[],
+      status: StageBatch['status'],
+      extra: Partial<StageBatch> = {},
+    ): void => {
+      const batches = [...(execution.batches ?? [])]
+      const existingIndex = batches.findIndex(item => item.index === batchIndex && item.repository === target.sourcePath)
+      const existing = existingIndex >= 0 ? batches[existingIndex] : undefined
+      const value: StageBatch = {
+        ...existing,
+        ...extra,
         index: batchIndex,
+        repository: target.sourcePath,
         taskIds,
         status,
-        ...(commit ? { commit } : {}),
-      }]
+      }
+      if (existingIndex >= 0) batches[existingIndex] = value
+      else batches.push(value)
+      execution.batches = batches
       this.store.save(agent, run)
     }
     for (const batch of plan.batches) {
       const taskIds = batch.tasks.map(task => task.id)
+      const previous = previousExecution?.batches?.find(item =>
+        item.repository === target.sourcePath
+        && item.taskIds.join('\u0000') === taskIds.join('\u0000')
+        && item.status === 'completed'
+        && item.output,
+      )
+      const unaffected = affectedTasks !== undefined && !taskIds.some(id => affectedTasks.has(id))
+      if (previous?.output && (resumePrevious || unaffected)) {
+        const now = new Date().toISOString()
+        completed.push({ batch, output: previous.output, ...(previous.commit ? { commit: previous.commit } : {}) })
+        progress.push({ index: batch.index, taskIds, ...(previous.commit ? { commit: previous.commit } : {}) })
+        record(batch.index, taskIds, 'reused', {
+          output: previous.output,
+          commit: previous.commit,
+          promptChars: 0,
+          reusedFromAttempt: previousExecution!.attempt,
+          startedAt: now,
+          endedAt: now,
+        })
+        continue
+      }
       const prompt = buildStagePrompt(run, stageId, profile, target, this.language(), {
         batch,
         total,
         completed: [...progress],
+        unassignedCriteria,
+      })
+      record(batch.index, taskIds, 'running', {
+        promptChars: prompt.length,
+        startedAt: new Date().toISOString(),
+        endedAt: undefined,
+        reusedFromAttempt: undefined,
       })
       let output: StageOutput
       try {
         output = await this.callChild(entry, run, execution, stageId, profile, target, index, repositoryExecution, prompt, batch.index)
       } catch (error) {
-        record(batch.index, taskIds, 'failed')
+        record(batch.index, taskIds, 'failed', { endedAt: new Date().toISOString() })
         throw error
       }
       // Structural scope check: a batch may only claim the criteria its own
@@ -1576,24 +1677,29 @@ export class HeliosService extends TypertRemoteService {
         .map(criterion => criterion.id)
         .filter(id => ownedBySomeBatch.has(id) && !assigned.has(id))
       if (foreign.length) {
-        record(batch.index, taskIds, 'failed')
+        record(batch.index, taskIds, 'failed', { output, endedAt: new Date().toISOString() })
         throw new Error(pick(this.language(),
           `批次 ${batch.index}/${total} 返回了不属于本批任务的验收标准：${foreign.slice(0, 5).join('、')}。每批只能声明本批任务承接的标准。`,
           `Batch ${batch.index}/${total} returned acceptance criteria outside its tasks: ${foreign.slice(0, 5).join(', ')}. A batch may claim only the criteria its tasks discharge.`,
         ))
       }
-      const commit = target.isolated && target.checkpointed
-        ? await checkpointDelivery(target, `${deliveryCommitMessage(run, target.sourcePath)} (batch ${batch.index}/${total})`, () => this.store.save(agent, run))
-        : undefined
-      completed.push({ batch, output, ...(commit ? { commit } : {}) })
-      // A batch that stops for clarification ends the stage: running the later
-      // batches on top of an unresolved decision would build on a guess.
-      if (output.outcome !== 'completed') {
-        record(batch.index, taskIds, 'clarification', commit)
-        return mergeBatchOutputs(completed, this.language())
+      try {
+        const commit = target.isolated && target.checkpointed
+          ? await checkpointDelivery(target, `${deliveryCommitMessage(run, target.sourcePath)} (batch ${batch.index}/${total})`, () => this.store.save(agent, run))
+          : undefined
+        completed.push({ batch, output, ...(commit ? { commit } : {}) })
+        // A batch that stops for clarification ends the stage: running the later
+        // batches on top of an unresolved decision would build on a guess.
+        if (output.outcome !== 'completed') {
+          record(batch.index, taskIds, 'clarification', { output, commit, endedAt: new Date().toISOString() })
+          return mergeBatchOutputs(completed, this.language())
+        }
+        progress.push({ index: batch.index, taskIds, ...(commit ? { commit } : {}) })
+        record(batch.index, taskIds, 'completed', { output, commit, endedAt: new Date().toISOString() })
+      } catch (error) {
+        record(batch.index, taskIds, 'failed', { output, endedAt: new Date().toISOString() })
+        throw error
       }
-      progress.push({ index: batch.index, taskIds, ...(commit ? { commit } : {}) })
-      record(batch.index, taskIds, 'completed', commit)
     }
     return mergeBatchOutputs(completed, this.language())
   }
@@ -1616,6 +1722,7 @@ export class HeliosService extends TypertRemoteService {
     if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
     let activation: SubagentActivation | undefined
     let capture: ChildEventCapture | undefined
+    repositoryExecution.promptChars = (repositoryExecution.promptChars ?? 0) + promptText.length
     try {
       const agentOptions: AgentOptions = {
         ...(profile.provider && profile.model ? { provider: profile.provider, model: profile.model } : {}),
@@ -1645,6 +1752,7 @@ export class HeliosService extends TypertRemoteService {
       }).catch(error => {
         throw new Error(`Could not start stage agent ${definition.agent} for ${target.sourcePath}: ${errorMessage(error)}. Check the provider/model configuration and child-agent capacity, then resume the stage.`)
       })
+      repositoryExecution.childCalls = (repositoryExecution.childCalls ?? 0) + 1
       // DSH disposes a local child (removing it from ctx.agents) before it
       // settles activation.result, so the child's log must be observed while it
       // is still alive; every registry read after the result is undefined.

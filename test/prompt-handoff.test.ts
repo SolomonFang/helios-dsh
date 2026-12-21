@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clarificationSchema, planTaskSchema, stageOutputSchema, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
-import { stageArtifactPath } from '../src/artifacts.js'
+import { stageArtifactPath, stageContextArtifactPath, writeRunContextArtifact } from '../src/artifacts.js'
 import { buildStagePrompt } from '../src/prompt.js'
 import { makeExecution, makeRun } from './helpers.js'
 
@@ -219,6 +219,27 @@ describe('stage handoff prompt', () => {
     expect(withoutPrinciples).not.toContain('不可协商的原则')
   })
 
+  it('externalizes large requirement context for later stages and batches', async () => {
+    const run = makeRun({
+      currentStage: 'development',
+      repositoryTargets: [target],
+      spec: {
+        sources: [], content: `PRD_HEAD ${'P'.repeat(20_000)} PRD_TAIL`, metadata: {}, sections: [], blankSections: [], decisionTables: 0, findings: [], checkedAt: '2026-12-01T00:00:00.000Z',
+      },
+      externalContext: { command: '', status: 'ok', reason: '', text: `FACT_HEAD ${'F'.repeat(20_000)} FACT_TAIL`, fetchedAt: '2026-12-01T00:00:00.000Z' },
+    })
+    await writeRunContextArtifact(run)
+    const requirements = buildStagePrompt(run, 'requirements', run.agents.requirements!, target, 'zh')
+    expect(requirements).toContain('PRD_TAIL')
+    expect(requirements).toContain('FACT_TAIL')
+
+    const development = buildStagePrompt(run, 'development', run.agents.development!, target, 'zh')
+    expect(development.length).toBeLessThan(requirements.length / 2)
+    expect(development).toContain('PRD_HEAD')
+    expect(development).not.toContain('PRD_TAIL')
+    expect(development).toContain(stageContextArtifactPath(run.id))
+  })
+
   it('hands the gap ledger to development as a rework checklist', () => {
     const run = makeRun()
     run.stages.requirements?.history.push(makeExecution(1, {
@@ -242,8 +263,9 @@ describe('stage handoff prompt', () => {
     expect(development).toContain('GAP-001 [partial] (AC-001)')
     expect(development).toContain('第 2 轮')
 
-    // The review produces the ledger; it does not receive one.
     const review = buildStagePrompt(run, 'review', run.agents.review!, target, 'zh')
-    expect(review).not.toContain('上一轮评审记录到以下缺口')
+    expect(review).toContain('上一轮评审记录到以下缺口')
+    expect(review).toContain('本轮必须逐条复核')
+    expect(review).toContain('保持 ID')
   })
 })

@@ -71,7 +71,10 @@ describe('run card artifact following', () => {
       status: 'running',
       history: [{ ...execution('2026-12-01T00:01:30.000Z'), endedAt: undefined }],
     }
-    expect(runDeliveryMetrics(value)).toEqual({ stageRuns: 3, rework: 1, executionSeconds: 120 })
+    expect(runDeliveryMetrics(value)).toEqual({
+      stageRuns: 3, rework: 1, executionSeconds: 120,
+      childCalls: 0, promptChars: 0, reusedBatches: 0, reusedRepositories: 0,
+    })
   })
 
   it('locates testing, final approval and delivery evidence without guessing custom targets', () => {

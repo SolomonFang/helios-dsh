@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { batchPromptSection, mergeBatchOutputs, planBatches } from '../src/batches.js'
+import { batchPromptSection, mergeBatchOutputs, planBatches, reworkTaskIds } from '../src/batches.js'
 import { planTaskSchema, stageOutputSchema } from '../src/domain.js'
 
 const task = (id: string, overrides: Record<string, unknown> = {}) => planTaskSchema.parse({
@@ -70,6 +70,22 @@ describe('batch planning', () => {
   })
 })
 
+describe('selective rework', () => {
+  it('maps gap sources to tasks and includes dependent successors', () => {
+    const tasks = [
+      task('T001', { acceptance: ['AC-001'] }),
+      task('T002', { dependsOn: ['T001'] }),
+      task('T003', { acceptance: ['AC-002'] }),
+    ]
+    expect([...(reworkTaskIds(tasks, ['AC-001']) ?? [])]).toEqual(['T001', 'T002'])
+  })
+
+  it('falls back to a full rework when a source cannot be mapped safely', () => {
+    expect(reworkTaskIds([task('T001')], ['plan:uncertain'])).toBeUndefined()
+    expect(reworkTaskIds([task('T001')], ['AC-404'])).toBeUndefined()
+  })
+})
+
 describe('batch output merge', () => {
   const output = (overrides: Record<string, unknown> = {}) => stageOutputSchema.parse({
     outcome: 'completed',
@@ -130,6 +146,19 @@ describe('batch prompt section', () => {
     expect(section).toContain('T003 [AC-003] 接入前端')
     expect(section).toContain('改 src/page.tsx')
     expect(section).toContain('批次 1/3：T001, T002 (abcdef12)')
-    expect(section).toContain('覆盖前面“返回基线中全部验收标准”的要求')
+    expect(section).toContain('覆盖前面“返回基线中全部验收标准 ID”的要求')
+  })
+
+  it('keeps baseline criteria that no task owns in every batch scope', () => {
+    const section = batchPromptSection(
+      { index: 1, tasks: [task('T001', { acceptance: ['AC-001'] })] },
+      2,
+      [],
+      'zh',
+      ['AC-002'],
+    )
+    expect(section).toContain('AC-002')
+    expect(section).toContain('没有映射到任何任务')
+    expect(section).toContain('本批仍必须按 ID 返回')
   })
 })

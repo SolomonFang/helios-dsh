@@ -170,9 +170,11 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
         .flatMap(([, state]) => state.history.at(-1)?.batches ?? [])
       if (!batches.length) return []
       const failed = batches.filter(batch => batch.status === 'failed').length
+      const reused = batches.filter(batch => batch.status === 'reused').length
+      const promptChars = batches.reduce((total, batch) => total + (batch.promptChars ?? 0), 0)
       return [L(
-        `- 最近一轮开发批次：${batches.length} 个${failed ? `，其中 ${failed} 个失败` : ''}`,
-        `- Latest development round: ${batches.length} batch(es)${failed ? `, ${failed} failed` : ''}`,
+        `- 最近一轮开发批次：${batches.length} 个${failed ? `，其中 ${failed} 个失败` : ''}${reused ? `，复用 ${reused} 个` : ''}；本轮批次提示词 ${promptChars} 字符`,
+        `- Latest development round: ${batches.length} batch(es)${failed ? `, ${failed} failed` : ''}${reused ? `, ${reused} reused` : ''}; batch prompt chars: ${promptChars}`,
       )]
     })(),
     ...(() => {

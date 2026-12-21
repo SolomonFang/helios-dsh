@@ -443,6 +443,10 @@ describe('HeliosService workflow contracts', () => {
       Boolean(run.stages.development?.history.at(-1)?.output)
       && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
     expect(developed.stages.development!.history.at(-1)!.batches?.map(batch => batch.status)).toEqual(['completed', 'completed'])
+    const prompts = activationOptions
+      .filter(options => String(options.label).startsWith('development:'))
+      .map(options => (options.prompt as Array<{ text?: string }>)[0]?.text ?? '')
+    expect(prompts.every(prompt => prompt.includes('AC-001') && prompt.includes('没有映射到任何任务'))).toBe(true)
   })
 
   it('commits one checkpoint per development batch in an isolated run', async () => {
@@ -482,6 +486,86 @@ describe('HeliosService workflow contracts', () => {
     // Each batch is a separate checkpoint, and the delivery head is the last one.
     expect(new Set(commits).size).toBe(2)
     expect(settled.repositoryTargets[0]?.deliveryHead).toBe(commits.at(-1))
+  })
+
+  it('resumes a failed batch without calling completed batches again', async () => {
+    const responses = successfulResponses()
+    const criteria = (status: 'pending' | 'met') => [
+      { id: 'AC-001', text: 'first behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/a.ts' }] : [] },
+      { id: 'AC-002', text: 'second behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/b.ts' }] : [] },
+    ]
+    responses.requirements = [completed(criteria('pending'))]
+    responses.design = [{
+      ...completed(criteria('pending')),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-002'] },
+      ],
+    }]
+    responses.development = [completed([criteria('met')[0]!])]
+    responses.review = [{
+      outcome: 'approved', summary: 'approved', artifact: '# approved',
+      acceptanceCriteria: criteria('met').map(item => ({ ...item, evidence: [...item.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
+    }]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses)
+    const started = await startTestRun(service!, agent, 'resume a failed batch')
+    await waitFor(started.id, run => run.status === 'waiting_approval')
+    await service!.approve(agent, started.id)
+    const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
+    expect(paused.stages.development!.history.at(-1)!.batches?.map(batch => batch.status)).toEqual(['completed', 'failed'])
+    responses.development!.push(completed([criteria('met')[1]!]), completed([criteria('met')[1]!]))
+
+    await service!.resume(agent, undefined, started.id)
+    const developed = await waitFor(started.id, run => run.status === 'completed' || run.status === 'paused')
+    expect(developed.error).toBeUndefined()
+    const attempt = developed.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.status)).toEqual(['reused', 'completed'])
+    expect(attempt.batches?.[0]?.reusedFromAttempt).toBe(1)
+    expect(attempt.batches?.every(batch => batch.output)).toBe(true)
+    expect(calls.filter(id => id === 'development')).toHaveLength(3)
+  })
+
+  it('reworks only affected batches and reuses unaffected outputs', async () => {
+    const responses = successfulResponses()
+    const criteria = (status: 'pending' | 'met' | 'unmet') => [
+      { id: 'AC-001', text: 'first behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/a.ts' }] : [] },
+      { id: 'AC-002', text: 'second behavior', status: status === 'unmet' ? 'pending' : status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/b.ts' }] : [] },
+    ]
+    responses.requirements = [completed(criteria('pending'))]
+    responses.design = [{
+      ...completed(criteria('pending')),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-002'] },
+      ],
+    }]
+    responses.development = [
+      completed([criteria('met')[0]!]),
+      completed([criteria('met')[1]!]),
+      completed([criteria('met')[0]!]),
+    ]
+    responses.review = [
+      {
+        outcome: 'changes_requested', summary: 'fix first', artifact: '# rework', acceptanceCriteria: criteria('unmet'),
+        gaps: [{ kind: 'partial', source: 'AC-001', detail: '第一段需要返工' }],
+      },
+      {
+        outcome: 'approved', summary: 'approved', artifact: '# approved',
+        acceptanceCriteria: criteria('met').map(item => ({ ...item, evidence: [...item.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
+      },
+    ]
+    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    setup(responses)
+    const started = await startTestRun(service!, agent, 'selective batch rework')
+    await waitFor(started.id, run => run.status === 'waiting_approval')
+    await service!.approve(agent, started.id)
+    const finished = await waitFor(started.id, run => run.status === 'completed')
+    const attempt = finished.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'reused'])
+    expect(attempt.batches?.[1]?.output?.acceptanceCriteria[0]?.id).toBe('AC-002')
+    expect(calls.filter(id => id === 'development')).toHaveLength(3)
+    expect(finished.stages.review?.visits).toBe(2)
   })
 
   it('drops the previous task breakdown when a redesign returns none', async () => {
@@ -1077,6 +1161,7 @@ describe('HeliosService workflow contracts', () => {
     const rejected = await service!.reject(agent, 'manual check is not acceptable', paused.id)
     expect(rejected.currentStage).toBe('development')
     expect(rejected.approvalHistory.at(-1)).toMatchObject({ stage: 'review', action: 'rejected', target: 'development' })
+    await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
   })
 
   it('pauses conflicting custom outcomes and reruns both repositories with feedback', async () => {
@@ -1121,6 +1206,31 @@ workflows:
     expect(done.stages.classify!.history[1]!.output?.outcome).toBe('ready')
     expect(calls).toEqual(['requirements', 'design', 'design', 'design', 'design'])
     for (const activation of activationOptions.slice(-2)) expect(JSON.stringify(activation.prompt)).toContain(feedback)
+  })
+
+  it('reuses a completed repository when a sibling activation fails', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    initRepository()
+    initRepository(sibling)
+    const responses = successfulResponses()
+    responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }]
+    responses.design = [completed()]
+    setup(responses)
+    const started = await startTestRun(service!, agent, 'resume one repository')
+    const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'design')
+    expect(paused.stages.design!.history.at(-1)!.repositoryExecutions.map(item => item.status)).toEqual(['completed', 'failed'])
+    responses.design!.push(completed(), completed())
+
+    await service!.resume(agent, undefined, started.id)
+    const waiting = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    const attempt = waiting.stages.design!.history.at(-1)!
+    expect(attempt.repositoryExecutions.map(item => item.status)).toEqual(['completed', 'completed'])
+    expect(attempt.repositoryExecutions[0]?.reusedFromAttempt).toBe(1)
+    expect(attempt.repositoryExecutions[1]?.reusedFromAttempt).toBeUndefined()
+    expect(calls.filter(id => id === 'design')).toHaveLength(3)
+    await service!.cancel(agent, started.id)
   })
 
   it('retries a failed stage after adding one attempt', async () => {
@@ -1218,6 +1328,13 @@ workflows:
     for (const stage of ['development', 'review', 'testing']) {
       expect(approved.stages[stage]?.history[0]?.repositoryRevisions).toEqual(revisions)
     }
+    expect(calls).toEqual([
+      'requirements',
+      'design', 'design',
+      'development', 'development',
+      'review', 'review',
+      'testing', 'testing',
+    ])
   })
 
   it.each(['dirty', 'head'])('revalidates development after %s drift before final approval', async drift => {
