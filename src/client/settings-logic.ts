@@ -34,7 +34,7 @@ export function settingsDraftScope(location: Pick<Location, 'pathname' | 'search
 }
 
 export function settingsDraftKey(scope: string): string {
-  return `helios-settings-draft-v2:${scope}`
+  return `helios-settings-draft-v3:${scope}`
 }
 
 export function sameSettingsDraftBaseline(left: SettingsDraftBaseline, right: SettingsDraftBaseline): boolean {

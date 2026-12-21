@@ -109,7 +109,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   const [repositoryRootsDirty, setRepositoryRootsDirty] = useState(initialDraft?.repositoryRootsDirty ?? false)
   const [savingFields, setSavingFields] = useState<Set<string>>(() => new Set())
   const [notice, setNotice] = useState<Notice>({ text: '', error: false, tab: 'hero' })
-  const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : initialDraft?.repositoryRootsDirty ? 'repositories' : 'guide')
+  const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : 'guide')
   const tabIdPrefix = useId()
   const modeGroupName = `${tabIdPrefix}-delivery-mode`
 
@@ -337,7 +337,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
       >
         <button className="helios-tab" id={`${tabIdPrefix}-guide-tab`} type="button" role="tab" aria-selected={tab === 'guide'} aria-controls={`${tabIdPrefix}-guide-panel`} tabIndex={tab === 'guide' ? 0 : -1} onClick={() => changeTab('guide')}><span className="helios-button-content"><Icon name="play" size={14} />{t('settings.tabs.guide')}</span></button>
         <button className="helios-tab" id={`${tabIdPrefix}-workflow-tab`} type="button" role="tab" aria-selected={tab === 'workflow'} aria-controls={`${tabIdPrefix}-workflow-panel`} tabIndex={tab === 'workflow' ? 0 : -1} onClick={() => changeTab('workflow')}><span className="helios-button-content"><Icon name="workflow" size={14} />{t('settings.tabs.workflow')}</span></button>
-        <button className="helios-tab" id={`${tabIdPrefix}-repositories-tab`} type="button" role="tab" aria-selected={tab === 'repositories'} aria-controls={`${tabIdPrefix}-repositories-panel`} tabIndex={tab === 'repositories' ? 0 : -1} onClick={() => changeTab('repositories')}><span className="helios-button-content"><Icon name="file" size={14} />{t('settings.tabs.repositories')}{repositoryRootsDirty ? t('settings.tabs.unsavedSuffix') : ''}</span></button>
+        <button className="helios-tab" id={`${tabIdPrefix}-repositories-tab`} type="button" role="tab" aria-selected={tab === 'repositories'} aria-controls={`${tabIdPrefix}-repositories-panel`} tabIndex={tab === 'repositories' ? 0 : -1} onClick={() => changeTab('repositories')}><span className="helios-button-content"><Icon name="file" size={14} />{t('settings.tabs.repositories')}</span></button>
         <button className="helios-tab" id={`${tabIdPrefix}-agents-tab`} type="button" role="tab" aria-selected={tab === 'agents'} aria-controls={`${tabIdPrefix}-agents-panel`} tabIndex={tab === 'agents' ? 0 : -1} onClick={() => changeTab('agents')}><span className="helios-button-content"><Icon name="sparkles" size={14} />{t('settings.tabs.agents')}{promptsDirty ? t('settings.tabs.unsavedSuffix') : ''}</span></button>
       </div>
 
@@ -347,13 +347,6 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
           <button className="helios-link-button" type="button" onClick={() => changeTab('agents')} style={{ color: theme.warning }}>{t('settings.dirty.goSave')}<Icon name="arrow" size={13} /></button>
         </div>
       ) : null}
-      {tab !== 'repositories' && repositoryRootsDirty ? (
-        <div role="status" className="helios-notice" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', background: tone(theme.warning, 7), borderColor: tone(theme.warning, 24), color: theme.warning, fontSize: 13 }}>
-          <span>{t('settings.dirty.repositories')}</span>
-          <button className="helios-link-button" type="button" onClick={() => changeTab('repositories')} style={{ color: theme.warning }}>{t('settings.dirty.goSave')}<Icon name="arrow" size={13} /></button>
-        </div>
-      ) : null}
-
       {tab === 'guide' ? (
         <section className="helios-tab-panel" id={`${tabIdPrefix}-guide-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-guide-tab`} style={{ display: 'grid', gap: 12 }}>
           <div style={{ padding: '0 2px' }}>
