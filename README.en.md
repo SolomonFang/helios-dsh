@@ -127,6 +127,25 @@ checks:
 | `checks` | Impact-map cross-check, warn/block policy and per-end file patterns |
 | `agents` / `workflows` | Custom prompts, models and workflows |
 
+## Projects, repositories and runtime profiles
+
+The **Projects & repos** settings page maintains a user-level project registry. It fills the gap left by automatic discovery: what a repository owns, which ignored files a worktree needs, how to bootstrap it, and how to start a local preview.
+
+- **Project**: name, description and optional default base branch. A project groups multiple repositories.
+- **Repository**: path, remote, Git/ordinary folder, description, tags and owning project.
+- **Ignored-file copy**: one relative path or simple glob per line (`*`, `**`, `?`), such as `.env.local` or `config/*.local.yml`. Copying runs after the worktree is created and before initialization. Existing destinations are skipped by default; tracked files are never overwritten.
+- **Initialization command**: one argument per line, for example `npm` then `ci`. It runs only inside an isolated worktree. If it modifies tracked files, the run blocks instead of mixing dependency churn into the delivery.
+- **Preview command**: also stored as one argument per line, with an optional ready URL (`{port}` expands to the Host-allocated port). The Host allocates `PORT` and sets `HOST=127.0.0.1`; stopping the preview terminates the process group.
+- **Descriptions and tags**: injected only into the requirements-stage candidate list as location hints, never as task instructions. Registered paths join discovery even when they sit outside the scan roots.
+
+The registry lives in the current Profile's Helios configuration, not in a repository's `.helios.yml`. Project YAML still owns shared workflow, agent and external-command declarations; absolute paths and machine-local commands stay out of the repository.
+
+The registry is a user-level setting, like `$DSH_HOME/helios.yml`, and is maintained by you rather than gated by the project `.helios.yml` `/helios trust` flow. Only enter initialization or preview commands when you trust the Profile configuration source; review commands before sharing a registry.
+
+Use `/helios preview start <repo>`, `/helios preview stop <previewId>` and `/helios preview list`, or let the root agent call the `helios_preview` tool. A preview starts against the registered repository path, so apply or merge an isolated delivery before treating the preview as acceptance for that run. A preview is a local acceptance tool, not a production deployment system. A normal Host unload stops previews; a Host crash or forced exit can leave an orphan process to clean up manually.
+
+Commands never execute while you save the form. Worktrees are still not security sandboxes; for untrusted repositories, rely on the Host filesystem and Shell sandbox as well.
+
 On load, the Helios plugin also registers a global system-prompt section named “中文表述校准” (Chinese writing calibration) through DSH's `ctx.systemPrompt.section`. DSH inherits global sections into the root agent and its child agents, so requirements analysis, technical design, development, review, testing and conflict repair all receive the same standard. The section is not configured in `.helios.yml`; overriding stage `instructions` in YAML does not remove it.
 
 This global guidance is a supplementary standard for general Chinese writing quality; it does not replace project conventions. Every preset still mounts `@deepseek-ai/dsh-agent-instructions`, so DSH continues to load each project's `AGENTS.md`, `CLAUDE.md`, `AGENTS.local.md` and `CLAUDE.local.md` automatically. Agents receive both the project instructions and the writing calibration, and overriding stage `instructions` does not disable project instruction loading.
@@ -158,6 +177,7 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 | `/helios apply` / `rebase` / `discard` | Handle isolated delivery (`rebase` is legacy-only) |
 | `/helios inspect <runId> [--json]` | Read a persisted run |
 | `/helios artifact [stage]` / `summary` | Print an artifact or the run result summary |
+| `/helios preview start <repo>` / `stop <previewId>` / `list` | Start, stop or list local previews for registered repositories |
 
 ## Security
 

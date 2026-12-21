@@ -611,6 +611,9 @@ export const repositoryDiscoverySchema = z.object({
     name: z.string().min(1),
     path: z.string().min(1),
     primary: z.boolean(),
+    description: z.string().max(2000).optional(),
+    tags: z.array(z.string().min(1).max(50)).max(20).optional(),
+    projectName: z.string().min(1).max(120).optional(),
   })),
   complete: z.boolean(),
   warnings: z.array(z.string()),
@@ -688,6 +691,27 @@ export const repositoryTargetSchema = z.object({
   deliveryBaseRevision: z.string().optional(),
   // Temporary branch that carries the delivery commit inside the worktree.
   deliveryBranch: z.string().max(200).optional(),
+  // Outcome of copying ignored files and running the repository bootstrap.
+  setup: z.object({
+    copied: z.array(z.object({
+      pattern: z.string().min(1).max(500),
+      path: z.string().min(1).max(4000),
+      bytes: z.number().int().nonnegative(),
+    })).max(500).default([]),
+    skipped: z.array(z.object({
+      pattern: z.string().min(1).max(500),
+      path: z.string().max(4000).optional(),
+      reason: z.string().min(1).max(1000),
+    })).max(500).default([]),
+    init: z.object({
+      command: z.array(z.string().min(1).max(500)).max(50),
+      status: z.enum(['passed', 'failed', 'skipped']),
+      output: z.string().max(12000).optional(),
+      durationMs: z.number().nonnegative(),
+      error: z.string().max(2000).optional(),
+    }).optional(),
+    warnings: z.array(z.string().max(2000)).max(50).default([]),
+  }).optional(),
   // Latest rebase of an approved delivery commit. A rebase that replayed the
   // same patch keeps approvals valid by re-anchoring them to `toHead`; changed
   // content waits for an explicit user confirmation (`revalidatedAt`).

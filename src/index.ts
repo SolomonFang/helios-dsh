@@ -22,6 +22,7 @@ export interface Config {
   defaultMode: Volatile<DeliveryMode>
   worktreeIsolation: Volatile<boolean>
   requireWorktreeIsolation: Volatile<boolean>
+  projectRegistry: Volatile<string>
   maxConcurrentRuns: Volatile<number>
   requirementsPrompt: Volatile<string>
   designPrompt: Volatile<string>
@@ -46,6 +47,7 @@ export const Config = z.object({
   defaultMode: z.union(['fast', 'standard', 'strict'] as const).default('standard').volatile(),
   worktreeIsolation: z.boolean().default(true).volatile(),
   requireWorktreeIsolation: z.boolean().default(false).volatile(),
+  projectRegistry: z.string().default('').volatile(),
   maxConcurrentRuns: z.number().min(1).default(2).volatile(),
   requirementsPrompt: z.string().default('').volatile(),
   designPrompt: z.string().default('').volatile(),
@@ -86,6 +88,7 @@ export function apply(ctx: Context, config: Config): void {
     defaultMode: () => config.defaultMode.get(),
     isolationEnabled: () => config.worktreeIsolation.get(),
     isolationRequired: () => config.requireWorktreeIsolation.get(),
+    projectRegistry: () => config.projectRegistry.get(),
     maxConcurrentRuns: () => config.maxConcurrentRuns.get(),
     conflictFixPrompt: () => config.conflictFixPrompt.get(),
   })
@@ -103,4 +106,9 @@ export { loadResolvedConfig } from './config.js'
 export { buildDeliverySummary, commandWithRunId } from './format.js'
 export { discoverRepositories } from './repository.js'
 export type { DiscoveredRepository, RepositoryDiscovery } from './repository.js'
+export { emptyProjectRegistry, parseProjectRegistry, serializeProjectRegistry } from './project-schema.js'
+export type { ProjectRecord, ProjectRegistry, RepositoryRecord, RepositoryProfile } from './project-schema.js'
+export { enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
+export { prepareRepositoryTarget } from './target-setup.js'
+export { PreviewManager } from './preview.js'
 export type { AgentDefinition, ResolvedConfig, RunSnapshot, WorkflowDefinition } from './domain.js'

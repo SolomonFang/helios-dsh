@@ -135,6 +135,19 @@ export function apply(ctx: Context): void {
     if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
     return unwrap(await heliosRemote.fileDiff(sessionId as SessionId, { runId, sourcePath, path }))
   }
+  const pickDirectory = async (): Promise<string | null> => {
+    const picker = (ctx.remote as unknown as {
+      directoryPicker?: { pick?: () => Promise<unknown> }
+    }).directoryPicker
+    if (!picker?.pick) return null
+    const result = await picker.pick()
+    if (typeof result === 'string') return result
+    if (result && typeof result === 'object' && 'ok' in result) {
+      const remoteResult = result as { ok: boolean; value?: unknown }
+      return remoteResult.ok && typeof remoteResult.value === 'string' ? remoteResult.value : null
+    }
+    return null
+  }
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
     loadFileDiff,
@@ -180,5 +193,5 @@ export function apply(ctx: Context): void {
     order: 50,
     locale: HELIOS_LOCALE,
     label: () => t('nav.settings'),
-  }, props => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t })))), 'helios: settings')
+  }, props => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t, pickDirectory })))), 'helios: settings')
 }

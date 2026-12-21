@@ -32,6 +32,12 @@ export interface DiscoveredRepository {
   name: string
   path: string
   primary: boolean
+  /** Operator-authored summary from the project registry. */
+  description?: string
+  /** Operator-authored tags used only for locating the repository. */
+  tags?: string[]
+  /** Human-readable project name from the registry. */
+  projectName?: string
 }
 
 export interface RepositoryDiscovery {

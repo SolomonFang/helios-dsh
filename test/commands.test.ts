@@ -54,6 +54,15 @@ function harness(cwd = '/workspace') {
     revalidate: method('revalidate', makeRun()),
     refreshBranches: method('refreshBranches', makeRun()),
     refreshChanges: method('refreshChanges', makeRun()),
+    previewStart: method('previewStart', { id: 'preview-1', status: 'running', url: 'http://127.0.0.1:3000', logs: 'ready', command: ['npm', 'run', 'dev'] }),
+    previewStop: (...args: unknown[]) => {
+      calls.push({ method: 'previewStop', args })
+      return { id: 'preview-1', status: 'stopped', command: ['npm', 'run', 'dev'] }
+    },
+    previewList: (...args: unknown[]) => {
+      calls.push({ method: 'previewList', args })
+      return [{ id: 'preview-1', status: 'running', url: 'http://127.0.0.1:3000', command: ['npm', 'run', 'dev'] }]
+    },
     config: (...args: unknown[]) => {
       calls.push({ method: 'config', args })
       return {
@@ -98,6 +107,16 @@ describe('/helios command parsing', () => {
       { method: 'start', args: [agent, 'add login', 'default', 'fast', { role: 'frontend', baseBranch: 'release/260100' }] },
       { method: 'start', args: [agent, 'harden auth', 'secure-delivery', undefined, { role: 'backend', baseBranch: 'main' }] },
     ])
+  })
+
+  it('starts, stops and lists local previews', async () => {
+    const { run, calls } = harness()
+    const started = await run('/helios preview start repo-1')
+    expect(started.kind).toBe('success')
+    expect(started.text).toContain('http://127.0.0.1:3000')
+    expect((await run('/helios preview stop preview-1')).text).toContain('stopped')
+    expect((await run('/helios preview list')).text).toContain('preview-1')
+    expect(calls.filter(call => call.method.startsWith('preview')).map(call => call.method)).toEqual(['previewStart', 'previewStop', 'previewList'])
   })
 
   it('requires role and base branch options before starting a run', async () => {

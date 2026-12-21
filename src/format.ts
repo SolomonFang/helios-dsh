@@ -109,6 +109,7 @@ export function publicRun(run: RunSnapshot) {
       ...(target.baseRevision ? { baseRevision: target.baseRevision } : {}),
       ...(target.checkpointed && target.deliveryBranch && target.deliveryBase && target.deliveryHead
         ? { deliveryBranch: target.deliveryBranch, baseSha: target.deliveryBase, deliverySha: target.deliveryHead } : {}),
+      ...(target.setup ? { setup: target.setup } : {}),
       ...(target.warning ? { warning: target.warning } : {}),
     })),
     ...(run.deliveryState ? { deliveryState: run.deliveryState } : {}),

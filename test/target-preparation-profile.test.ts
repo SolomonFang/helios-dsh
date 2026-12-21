@@ -1,0 +1,71 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { RunSnapshot } from '../src/domain.js'
+import * as isolation from '../src/isolation.js'
+import * as revision from '../src/revision.js'
+import { prepareRunTargets } from '../src/target-preparation.js'
+import { makeRun } from './helpers.js'
+
+let root = ''
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'helios-target-profile-'))
+})
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+  vi.restoreAllMocks()
+})
+
+describe('target preparation profiles', () => {
+  it('copies and initializes a selected repository through its registered profile', async () => {
+    const source = join(root, 'source')
+    const worktree = join(root, 'worktree')
+    mkdirSync(source, { recursive: true })
+    mkdirSync(worktree, { recursive: true })
+    const run = makeRun({
+      baseBranch: 'main',
+      repositoryDiscovery: { roots: [root], complete: true, warnings: [], repositories: [{ name: 'repo', path: source, primary: true }] },
+    })
+    vi.spyOn(revision, 'captureWorkspaceBaseline').mockResolvedValue({ dirty: false, revision: 'base' })
+    vi.spyOn(isolation, 'createRepositoryTarget').mockResolvedValue({
+      sourcePath: realpathSync(source),
+      path: realpathSync(worktree),
+      isolated: true,
+      checkpointed: true,
+    })
+    const cleanup = vi.fn(async () => {})
+    const language = vi.fn(() => 'en' as const)
+    const profileFor = vi.fn(() => ({
+      copyIgnored: [],
+      init: {
+        command: [process.execPath, '-e', 'process.stdout.write("ready")'],
+        cwd: 'worktree' as const,
+        timeoutMs: 10_000,
+        shell: false,
+      },
+    }))
+
+    const ok = await prepareRunTargets({
+      agent: { session: { id: 'session-1' } } as Agent,
+      run: run as RunSnapshot,
+      canPrepare: () => true,
+      workspace: () => root,
+      isolationEnabled: () => true,
+      isolationRequired: () => false,
+      profileFor,
+      language,
+      save: () => {},
+      cleanup,
+    }, [source])
+
+    expect(ok).toBe(true)
+    expect(profileFor).toHaveBeenCalledWith(realpathSync(source))
+    expect(language).toHaveBeenCalled()
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(run.repositoryTargets[0]?.setup?.init?.status).toBe('passed')
+  })
+})

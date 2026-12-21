@@ -30,8 +30,11 @@ import { bindPassedChecksToHost } from './execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from './child-events.js'
 import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
 import { discoverRepositories } from './repository.js'
+import { enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
+import { parseProjectRegistry, type ProjectRegistry } from './project-schema.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
+import { PreviewManager, type PreviewSnapshot } from './preview.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
@@ -63,6 +66,7 @@ export interface HeliosRuntimeOptions {
   defaultMode?: () => DeliveryMode
   isolationEnabled?: () => boolean
   isolationRequired?: () => boolean
+  projectRegistry?: () => string
   maxConcurrentRuns?: () => number
   conflictFixPrompt?: () => string
 }
@@ -137,6 +141,7 @@ export class HeliosService extends TypertRemoteService {
   private readonly fixes = new Map<string, AbortController>()
   private readonly preflights = new Map<string, { run: RunSnapshot; done: Promise<void> }>()
   private readonly preflightDone = new Set<string>()
+  private readonly previews = new PreviewManager()
   private stopping = false
 
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
@@ -148,6 +153,7 @@ export class HeliosService extends TypertRemoteService {
       this.fixes.clear()
       this.preflights.clear()
       this.preflightDone.clear()
+      this.previews.stopAll()
       this.store.close()
     })
   }
@@ -178,6 +184,11 @@ export class HeliosService extends TypertRemoteService {
   /** The workspace captured by a run, or the session's current directory for host-level operations. */
   private workspaceFor(agent: Agent, run?: RunSnapshot): string {
     return run?.preflight?.workspace ?? sessionCwd(this.ctx, agent)
+  }
+
+  /** Parse the user-owned project registry; invalid JSON never blocks discovery. */
+  projectRegistry(): { registry: ProjectRegistry; error?: string } {
+    return parseProjectRegistry(this.options.projectRegistry?.() ?? '')
   }
 
   private async serialized<T>(agent: Agent, operation: () => Promise<T>): Promise<T> {
@@ -511,8 +522,11 @@ export class HeliosService extends TypertRemoteService {
         ? { revision: run.baseRevision, dirty: run.initiallyDirty ?? false }
         : await captureWorkspaceBaseline(workspace)
       const language = this.language()
-      const discovery = await discoverRepositories(workspace, config.repositoryRoots, language)
+      const registry = this.projectRegistry()
+      const discovered = await discoverRepositories(workspace, config.repositoryRoots, language)
+      const discovery = await enrichRepositoryDiscovery(discovered, registry.registry, language)
       const warnings = [...discovery.warnings]
+      if (registry.error) warnings.push(registry.error)
       if (baseline?.dirty) warnings.push(pick(language, '启动前工作区已有未提交修改，后续评审和测试可能包含任务之外的改动。', 'The workspace had uncommitted changes before the run; review and testing may include changes unrelated to the task.'))
       if (!baseline?.revision) warnings.push(pick(language, '未获得 Git 基线，本次运行无法执行代码版本一致性检查。', 'No Git baseline was found; this run cannot verify code-version consistency.'))
       if (discovery.repositories.length > 1) {
@@ -640,6 +654,30 @@ export class HeliosService extends TypertRemoteService {
     return this.store.attentionCount()
   }
 
+  async previewStart(agent: Agent, repositoryId: string): Promise<PreviewSnapshot> {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
+    const registry = this.projectRegistry().registry
+    const repository = registry.repositories.find(item => item.id === repositoryId)
+      ?? registry.repositories.find(item => item.name === repositoryId)
+      ?? findRepositoryRecord(registry, repositoryId)
+    if (!repository) throw new Error(`Unknown registered repository: ${repositoryId}`)
+    const inspected = await inspectRepositoryLocation(repository.path, this.workspaceFor(agent))
+    if (!inspected.available) throw new Error(inspected.warning ?? `Repository is unavailable: ${repository.path}`)
+    return this.previews.start({ ...repository, path: inspected.path })
+  }
+
+  previewStop(agent: Agent, previewId: string): PreviewSnapshot {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
+    const stopped = this.previews.stop(previewId)
+    if (!stopped) throw new Error(`Unknown preview: ${previewId}`)
+    return stopped
+  }
+
+  previewList(agent: Agent, repositoryId?: string): PreviewSnapshot[] {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
+    return this.previews.list(repositoryId)
+  }
+
   private approvalContext(agent: Agent, run: RunSnapshot): ApprovalContext {
     return {
       agent,
@@ -672,6 +710,11 @@ export class HeliosService extends TypertRemoteService {
       workspace: () => this.workspaceFor(agent, run),
       isolationEnabled: () => run.isolationEnabled ?? this.options.isolationEnabled?.() ?? true,
       isolationRequired: () => Boolean(run.isolationRequired),
+      profileFor: (sourcePath) => {
+        const record = findRepositoryRecord(this.projectRegistry().registry, sourcePath)
+        return record?.profile
+      },
+      language: () => this.language(),
       save: () => this.store.save(agent, run),
       cleanup: async targets => removeRepositoryTargets(targets).catch(error =>
         this.ctx.logger.warn('Helios target preparation cleanup failed for %o: %o', targets.map(target => target.path), error)),

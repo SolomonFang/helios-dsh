@@ -139,6 +139,25 @@ describe('run card DOM interactions', () => {
     expect(text).toContain('release/260100')
     expect(text).toContain('Based on branch release/260100')
   })
+
+  it('shows repository preparation results on the run card', async () => {
+    const run = waitingRun()
+    run.repositoryTargets = [{
+      sourcePath: '/repo',
+      path: '/worktree',
+      isolated: true,
+      setup: {
+        copied: [{ pattern: '.env.local', path: '.env.local', bytes: 12 }],
+        skipped: [],
+        init: { command: ['npm', 'ci'], status: 'passed', durationMs: 1000 },
+        warnings: [],
+      },
+    }]
+    await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
+    const text = container.textContent ?? ''
+    expect(text).toContain('1 ignored files copied')
+    expect(text).toContain('initialization passed')
+  })
 })
 
 function settingsHarness() {
@@ -150,6 +169,7 @@ function settingsHarness() {
     maxConcurrentRuns: 2,
     language: 'auto',
     repositoryRoots: '',
+    projectRegistry: '',
     requirementsPrompt: '',
     designPrompt: '',
     developmentPrompt: '',
@@ -202,6 +222,34 @@ describe('settings DOM interactions', () => {
     await change(prompt, 'Preserve every acceptance criterion')
     await click(button(t('settings.prompts.save')))
     expect(mutate).toHaveBeenCalledWith([{ op: 'set', path: ['requirementsPrompt'], value: 'Preserve every acceptance criterion' }])
+  })
+
+  it('registers a project and repository through the structured editor', async () => {
+    const { form, set } = settingsHarness()
+    const pickDirectory = vi.fn(async () => '/work/order-api')
+    await render(createElement(HeliosSettings, { form, t, pickDirectory }))
+    await click(button(t('settings.tabs.repositories')))
+
+    await click(button(t('settings.projects.addProject')))
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.name')}"]`)!, 'Order centre')
+    await click(button(t('settings.projects.apply')))
+    expect(container.textContent).toContain('Order centre')
+
+    await click(button(t('settings.projects.addRepository')))
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.repoName')}"]`)!, 'order-api')
+    await click(button(t('settings.projects.choose')))
+    await act(async () => { await Promise.resolve() })
+    expect(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.path')}"]`)?.value).toBe('/work/order-api')
+    expect(pickDirectory).toHaveBeenCalled()
+    await change(container.querySelector<HTMLInputElement>(`input[aria-label="${t('settings.projects.tags')}"]`)!, 'backend, order')
+    await change(container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${t('settings.projects.repoDescription')}"]`)!, 'Order write service')
+    await click(button(t('settings.projects.apply')))
+    await click(button(t('settings.projects.save')))
+
+    const saved = (set as unknown as { mock: { calls: Array<[string, string]> } }).mock.calls.find(([field]) => field === 'projectRegistry')
+    expect(saved?.[1]).toContain('"name": "Order centre"')
+    expect(saved?.[1]).toContain('"name": "order-api"')
+    expect(saved?.[1]).toContain('"tags": [')
   })
 })
 

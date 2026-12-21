@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { RepositoryTarget, RunSnapshot } from './domain.js'
+import type { HeliosLanguage } from './language.js'
+import type { RepositoryProfile } from './project-schema.js'
 import { deliveryRequirementId } from './delivery.js'
 import { createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { prepareRepositoryTarget } from './target-setup.js'
 import { normalizeRepositoryPath, pathCovers } from './repository.js'
 import { captureWorkspaceBaseline } from './revision.js'
 
@@ -13,6 +16,8 @@ export interface TargetPreparationContext {
   workspace: () => string
   isolationEnabled: () => boolean
   isolationRequired: () => boolean
+  profileFor?: (sourcePath: string) => RepositoryProfile | undefined
+  language?: () => HeliosLanguage
   save: () => void
   cleanup: (targets: RepositoryTarget[]) => Promise<void>
 }
@@ -88,6 +93,10 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
     if (prepared.has(sourcePath)) continue
     const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), run.baseBranch)
     targets.push(target)
+    const profile = context.profileFor?.(sourcePath)
+    if (profile && (profile.copyIgnored.length || profile.init)) {
+      target.setup = await prepareRepositoryTarget(target, profile, context.language?.() ?? 'zh')
+    }
     if (!context.canPrepare()) return false
     if (context.isolationRequired() && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {
       throw new Error(`Original workspace lacks isolation consent: ${sourcePath}`)

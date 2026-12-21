@@ -3,6 +3,7 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { DeliveryMode } from '../domain.js'
 import { modeLabel, type HeliosTranslate } from './copy.js'
 import { Icon } from './icons.js'
+import { ProjectRegistryEditor } from './project-registry.js'
 import { theme, tone } from './theme.js'
 import { invalidRepositoryRoots, sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settingsGuideState, type SettingsDraftBaseline } from './settings-logic.js'
 
@@ -14,6 +15,7 @@ export interface HeliosSettingsValue {
   maxConcurrentRuns: number
   language: 'auto' | 'zh' | 'en'
   repositoryRoots: string
+  projectRegistry: string
   requirementsPrompt: string
   designPrompt: string
   developmentPrompt: string
@@ -85,7 +87,7 @@ function promptValues(value: HeliosSettingsValue): Record<string, string> {
   return Object.fromEntries(promptAgents.map(id => [id, id === 'conflict-fix' ? value.conflictFixPrompt ?? '' : value[`${id}Prompt`] ?? '']))
 }
 
-export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsValue>; t: HeliosTranslate }) {
+export function HeliosSettings({ form, t, pickDirectory }: { form: ConfigForm<HeliosSettingsValue>; t: HeliosTranslate; pickDirectory?: (() => Promise<string | null>) | undefined }) {
   const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
   const [scope] = useState(() => settingsDraftScope(typeof window === 'undefined' ? { pathname: '', search: '' } : window.location))
   const [draftKey] = useState(() => settingsDraftKey(scope))
@@ -237,6 +239,10 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
     } finally {
       setSavingRepositoryRoots(false)
     }
+  }
+
+  const saveProjectRegistry = async (next: string): Promise<boolean> => {
+    return form.set('projectRegistry', next)
   }
 
   const restoreStaleDraft = () => {
@@ -528,6 +534,13 @@ export function HeliosSettings({ form, t }: { form: ConfigForm<HeliosSettingsVal
               {t('settings.repositories.description')}
             </p>
           </div>
+          <ProjectRegistryEditor
+            value={value.projectRegistry ?? ''}
+            writable={snapshot.writable}
+            onSave={saveProjectRegistry}
+            pickDirectory={pickDirectory}
+            t={t}
+          />
           <div style={{ ...panelStyle, display: 'grid', gap: 12 }}>
             <textarea
               aria-label={t('settings.repositories.scanLabel')}

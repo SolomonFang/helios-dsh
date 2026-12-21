@@ -59,7 +59,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
   const sync = (agent: Agent): void => {
     const names: string[] = []
     if (isRootAgent(ctx, agent)) {
-      names.push('helios_git_diff', 'helios_status', 'helios_list', 'helios_artifact')
+      names.push('helios_git_diff', 'helios_status', 'helios_list', 'helios_artifact', 'helios_preview')
       if (isHeliosStartAllowed(ctx, agent, options.autoDispatch?.() ?? true)) names.push('helios_start')
     } else {
       const cwd = sessionCwd(ctx, agent)
@@ -122,7 +122,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
         ...(args.platform ? { platform: args.platform } : {}),
       }
       const started = await service.start(requireAgent(exec), args.task, args.workflow, args.mode, intake)
-      return publicRun(started)
+      return json(publicRun(started))
     },
   })), 'helios:helios_start')
 
@@ -134,7 +134,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
     },
     output: objectOutput,
     async execute(args, exec) {
-      return publicRun(await service.get(requireAgent(exec), args.run_id))
+      return json(publicRun(await service.get(requireAgent(exec), args.run_id)))
     },
   })), 'helios:helios_status')
 
@@ -148,7 +148,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
     async execute(args, exec) {
       const agent = requireAgent(exec)
       if (args.kind === 'runs') {
-        return { runs: (await service.listRuns(agent)).map(publicRun) }
+        return json({ runs: (await service.listRuns(agent)).map(publicRun) })
       }
       const config = service.config(agent)
       return json(args.kind === 'agents' ? { agents: config.agents, sources: config.sources } : { workflows: config.workflows, sources: config.sources })
@@ -171,6 +171,29 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
       return json({ runId: run.id, stage, ...output })
     },
   })), 'helios:helios_artifact')
+
+  ctx.effect(() => tools.register(defineTool({
+    name: 'helios_preview',
+    description: 'Start, stop or list a local acceptance preview for a registered repository. Start uses the repository profile preview command, sets HOST=127.0.0.1 and allocates PORT, probes the configured ready URL and returns the URL plus captured logs. It runs against the registered repository path, so apply or expose the delivery there before treating the preview as acceptance of that run.',
+    parameters: {
+      action: { type: 'string', enum: ['start', 'stop', 'list'], required: true, description: 'start launches a preview, stop terminates one, list shows current previews.' },
+      repository_id: { type: 'string', description: 'Registered repository id, name or absolute path for start or list; omit repository_id on list to show all previews.' },
+      preview_id: { type: 'string', description: 'Preview id returned by start; required for stop.' },
+    },
+    output: objectOutput,
+    async execute(args, exec) {
+      const agent = requireAgent(exec)
+      if (args.action === 'start') {
+        if (!args.repository_id) throw new Error('repository_id is required to start a preview.')
+        return json(await service.previewStart(agent, args.repository_id))
+      }
+      if (args.action === 'stop') {
+        if (!args.preview_id) throw new Error('preview_id is required to stop a preview.')
+        return json(service.previewStop(agent, args.preview_id))
+      }
+      return json({ previews: service.previewList(agent, args.repository_id) })
+    },
+  })), 'helios:helios_preview')
 
   ctx.tools.include(tools)
   syncAll()

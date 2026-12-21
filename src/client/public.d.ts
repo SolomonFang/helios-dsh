@@ -60,6 +60,7 @@ export interface HeliosSettingsValue {
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
   repositoryRoots: string
+  projectRegistry: string
   requirementsPrompt: string
   designPrompt: string
   developmentPrompt: string
@@ -76,6 +77,7 @@ export interface HeliosSettingsValue {
 export declare function HeliosSettings(props: {
   form: ConfigForm<HeliosSettingsValue>
   t: Translate
+  pickDirectory?: (() => Promise<string | null>) | undefined
 }): ReactElement | null
 
 /** Session-scoped delivery mode persisted by the Host; null selects the global default. */

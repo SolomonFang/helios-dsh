@@ -153,6 +153,25 @@ checks:
 
 新运行的基线分支来自启动时用户确认的 `base_branch`，不读取候选模式自动推断。
 
+## 项目注册与仓库运行画像
+
+设置页的「项目与仓库」现在维护一份用户级项目注册表。它回答的是自动发现回答不了的问题：这个仓库负责什么、worktree 建好后要拷贝哪些被忽略的文件、初始化命令是什么、怎么启动本地预览。
+
+- **项目**：名称、说明、默认基线分支。一个项目可以包含多个仓库。
+- **仓库**：路径、remote、Git/普通目录、说明、标签、所属项目。
+- **忽略文件拷贝**：每行一个仓库内相对路径或简单 glob（支持 `*`、`**`、`?`），例如 `.env.local`、`config/*.local.yml`。拷贝发生在 worktree 创建之后、初始化之前；目标已存在时默认跳过，已被 Git 跟踪的文件绝不覆盖。
+- **初始化命令**：每行一个参数，例如 `npm`、`ci`。命令只在隔离 Worktree 内执行；如果它修改了受版本控制的文件，运行会阻塞，避免把依赖安装产生的改动混进交付。
+- **预览命令**：同样按参数逐行保存，可配置就绪 URL（用 `{port}` 引用 Host 分配的端口）。`PORT` 和 `HOST=127.0.0.1` 由 Host 分配和注入，命令退出或停止后不会复用旧进程。
+- **说明与标签**：只注入需求阶段的候选仓库列表，作为定位提示，不是任务指令；已注册仓库即使不在扫描目录内也会加入候选。
+
+注册表保存在当前 Profile 的 Helios 配置中，不写入仓库的 `.helios.yml`。项目级 `.helios.yml` 仍然负责团队共享的流程、Agent 和外部命令声明；注册表里的绝对路径和本机命令不会提交到仓库。
+
+注册表属于用户级设置，和 `$DSH_HOME/helios.yml` 一样由你本人维护，不经过项目 `.helios.yml` 的 `/helios trust` 授权门禁。因此只应在你信任当前 Profile 配置来源时填写初始化或预览命令；把注册表分享给他人时，应先审查其中的命令。
+
+预览可以用 `/helios preview start <repo>`、`/helios preview stop <previewId>`、`/helios preview list` 操作，也可以让主 Agent 调用 `helios_preview` 工具。预览针对注册仓库的源路径启动，因此要验收隔离交付时，先用 `/helios apply` 或 `/helios merge` 把交付落到源仓库，再启动预览。预览是本地验收工具，不是生产部署系统。Host 正常卸载时会停止预览；Host 崩溃或被强制退出时，子进程可能成为孤儿，需要手动清理。
+
+命令不会在保存表单时执行。初始化与预览都只在显式运行流程或手动启动预览时执行；Worktree 仍然不是安全沙箱，处理不可信仓库时还要依赖 Host 的文件系统与 Shell 沙箱。
+
 Helios 插件加载后，会通过 DSH 的 `ctx.systemPrompt.section` 注册一条名为「中文表述校准」的全局系统提示词段。主 Agent 以及由主 Agent 派生的子 Agent 都会继承这段要求，适用范围包括需求分析、技术设计、开发、评审、测试与冲突修复。它不配置在 `.helios.yml` 中，因此项目覆盖阶段 `instructions` 时也不会丢失。
 
 这段全局要求只是通用的表达质量补充，不替代项目约定。各预设仍然挂载 `@deepseek-ai/dsh-agent-instructions`，所以 DSH 仍会自动读取项目里的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 和 `CLAUDE.local.md`。项目指令与「中文表述校准」会同时提供给 Agent；项目覆盖阶段的 `instructions` 也不会影响项目指令的读取。
@@ -185,6 +204,7 @@ Helios 插件加载后，会通过 DSH 的 `ctx.systemPrompt.section` 注册一�
 | `/helios apply` / `rebase` / `discard` | 处理隔离交付（`rebase` 仅用于旧版交付） |
 | `/helios inspect <runId> [--json]` | 查看持久化运行详情 |
 | `/helios artifact [stage]` / `summary` | 查看阶段产物或运行结果摘要 |
+| `/helios preview start <repo>` / `stop <previewId>` / `list` | 在注册仓库上启动、停止或列出本地预览进程 |
 
 更多：`/helios changes`、`/helios agents`、`/helios workflows`、`/helios attention`。
 
