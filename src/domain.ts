@@ -360,7 +360,12 @@ export const acceptanceEvidenceSchema = z.object({
 
 export const acceptanceCriterionSchema = z.object({
   id: z.string().min(1).max(50),
-  text: z.string().min(1).max(2000),
+  /**
+   * Requirements owns the text. Later stages may omit it: the host re-attaches
+   * the baseline text by id, so a stage can report status and evidence only and
+   * cannot drift the wording while echoing it.
+   */
+  text: z.string().max(2000).default(''),
   status: z.enum(['pending', 'met', 'unmet', 'not_applicable', 'deferred']),
   evidence: z.array(acceptanceEvidenceSchema).max(20).default([]),
 })

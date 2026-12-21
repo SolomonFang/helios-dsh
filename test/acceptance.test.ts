@@ -56,7 +56,7 @@ describe('acceptance evidence invariants', () => {
     expect(() => validateEvidence(run, 'review', 'helios-review', output())).toThrow(/at least one met applicable/)
   })
 
-  it('rejects dropped, added, or rewritten requirement criteria', () => {
+  it('rejects dropped or added requirement criteria', () => {
     const run = makeRun()
     const baseline = withRequirements(run)
     expect(() => validateEvidence(run, 'design', 'helios-design', output({
@@ -67,23 +67,17 @@ describe('acceptance evidence invariants', () => {
       outcome: 'completed',
       acceptanceCriteria: [...baseline.acceptanceCriteria, { id: 'AC-003', text: 'new', status: 'pending' }],
     }))).toThrow(/unexpected: AC-003/)
-    expect(() => validateEvidence(run, 'design', 'helios-design', output({
-      outcome: 'completed',
-      acceptanceCriteria: [{ ...baseline.acceptanceCriteria[0]!, text: 'rewritten' }, baseline.acceptanceCriteria[1]],
-    }))).toThrow(/text must not change/)
   })
 
-  it('names the baseline and the returned text when a criterion is rewritten', () => {
+  it('restores the baseline text when a stage rewrites it', () => {
     const run = makeRun()
     const baseline = withRequirements(run)
-    const message = failureOf(() => validateEvidence(run, 'design', 'helios-design', output({
+    const design = output({
       outcome: 'completed',
       acceptanceCriteria: [{ ...baseline.acceptanceCriteria[0]!, text: '登录可用' }, baseline.acceptanceCriteria[1]],
-    })))
-    expect(message).toContain('AC-001')
-    expect(message).toContain('baseline: login works')
-    expect(message).toContain('returned: 登录可用')
-    expect(message).toContain('verbatim')
+    })
+    expect(() => validateEvidence(run, 'design', 'helios-design', design)).not.toThrow()
+    expect(design.acceptanceCriteria[0]!.text).toBe('login works')
   })
 
   it('shows the dropped criterion text in the missing list', () => {
@@ -188,5 +182,35 @@ describe('acceptance evidence invariants', () => {
       acceptanceCriteria: criteria,
       checks: [{ name: 'unit', status: 'passed', command: 'pnpm test' }],
     }))).not.toThrow()
+  })
+
+  it('re-attaches the baseline text when a later stage omits it', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria().map(criterion => ({ ...criterion, text: '' }))
+    const reviewed = output({ acceptanceCriteria: criteria })
+    expect(() => validateEvidence(run, 'review', 'helios-review', reviewed)).not.toThrow()
+    expect(reviewed.acceptanceCriteria.map(criterion => criterion.text))
+      .toEqual(['login works', 'invalid credentials are rejected'])
+  })
+
+  it('discards Markdown markers and punctuation drift in the echoed text', () => {
+    const run = makeRun()
+    withRequirements(run)
+    const criteria = applicableCriteria()
+    criteria[0]!.text = '`login works`'
+    criteria[1]!.text = 'invalid credentials / rejected'
+    const reviewed = output({ acceptanceCriteria: criteria })
+    expect(() => validateEvidence(run, 'review', 'helios-review', reviewed)).not.toThrow()
+    expect(reviewed.acceptanceCriteria.map(criterion => criterion.text))
+      .toEqual(['login works', 'invalid credentials are rejected'])
+  })
+
+  it('requires the requirements stage to supply every criterion text', () => {
+    const run = makeRun()
+    expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({
+      outcome: 'completed',
+      acceptanceCriteria: [{ id: 'AC-001', text: '', status: 'pending' }],
+    }))).toThrow(/must provide the full text/)
   })
 })

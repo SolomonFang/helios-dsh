@@ -119,6 +119,14 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
       'Requirements cannot complete without at least one acceptance criterion.',
     ))
   }
+  // Requirements is the only stage whose text is not derived from an upstream
+  // baseline, so it must supply the real wording that later stages reuse.
+  if (requirementsStage && output.acceptanceCriteria.some(criterion => !criterion.text.trim())) {
+    throw new Error(L(
+      '需求阶段必须给出每条验收标准的完整文本（acceptanceCriteria[].text 不能为空）；后续阶段按该文本原样沿用。',
+      'The requirements stage must provide the full text of every acceptance criterion; later stages reuse it verbatim.',
+    ))
+  }
   if (requirementsStage && output.outcome === 'completed' && (run.spec?.decisionTables ?? 0) > 0 && !output.contract) {
     throw new Error(L(
       `需求包含 ${run.spec?.decisionTables} 张决策表；需求阶段必须返回 contract.dimensions 与 contract.rows，才能校验未定义的组合。`,
@@ -273,18 +281,15 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
         `Acceptance criteria must preserve the requirements baseline; missing: ${missingDetail || 'none'}; unexpected: ${unexpected.join(', ') || 'none'}. Missing criteria usually mean the scope was narrowed silently: restore them (mark not_applicable where this repository does not apply) and report new items as findings.`,
       ))
     }
-    const changed = output.acceptanceCriteria.filter(criterion => expected.get(criterion.id) !== criterion.text)
-    if (changed.length) {
-      const detail = changed.slice(0, 3).map(criterion => [
-        `- ${criterion.id}`,
-        `  baseline: ${previewText(expected.get(criterion.id) ?? '')}`,
-        `  returned: ${previewText(criterion.text)}`,
-      ].join('\n')).join('\n')
-      const more = changed.length > 3 ? `\n- …and ${changed.length - 3} more` : ''
-      throw new Error(L(
-        `验收标准文本在需求之后不得修改：${changed.map(criterion => criterion.id).join('、')}\n${detail}${more}\n验收标准文本必须原样沿用；要补充细化请写进 summary、findings 或 artifact。`,
-        `Acceptance criterion text must not change after requirements: ${changed.map(criterion => criterion.id).join(', ')}\n${detail}${more}\nRestore the baseline text verbatim; put refinement in summary, findings or the artifact instead.`,
-      ))
+    // Later stages do not own the criterion text: the requirements baseline
+    // does. Whatever the model echoed back is discarded instead of compared,
+    // because a re-rendered wording — added code ticks, `、` turned into `/`,
+    // spaces inserted around a slash — is a presentation difference, not a
+    // scope change, and must not fail an otherwise correct stage. Only the id
+    // set is compared, so a dropped or invented criterion still fails.
+    for (const criterion of output.acceptanceCriteria) {
+      const source = expected.get(criterion.id)
+      if (source !== undefined) criterion.text = source
     }
   }
   const applicable = output.acceptanceCriteria.filter(criterion => criterion.status !== 'not_applicable')

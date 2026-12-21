@@ -550,7 +550,7 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           additionalProperties: false,
           properties: {
             id: { type: 'string', description: 'Stable criterion id such as AC-001; every later stage must reuse it verbatim.' },
-            text: { type: 'string' },
+            text: { type: 'string', description: 'Requirements must give the full text. Later stages may omit it: the host re-attaches the baseline text for the same id, so report only the status and evidence.' },
             status: { type: 'string', enum: ['pending', 'met', 'unmet', 'not_applicable', 'deferred'], description: 'pending until verified; met when this stage verified it; deferred when only a human can verify it in the real environment (forces a human approval gate); unmet when it failed; not_applicable when it does not apply to this repository.' },
             evidence: {
               type: 'array',
@@ -568,7 +568,7 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
               default: [],
             },
           },
-          required: ['id', 'text', 'status'],
+          required: scope.contract === false ? ['id', 'status'] : ['id', 'text', 'status'],
         },
         default: [],
       },

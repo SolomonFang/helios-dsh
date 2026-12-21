@@ -1,5 +1,6 @@
 import type { CoverageCell, InterfaceEndpoint, PlanTask, RepositoryExecution, StageOutput } from './domain.js'
 import type { HeliosLanguage } from './language.js'
+import { normalizeCriterionText } from './criterion-text.js'
 
 /** Clip a string to `max` characters, keeping a truncation marker. */
 export function clipText(value: string, max = 24000): string {
@@ -60,7 +61,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
         criteria.set(criterion.id, { ...criterion, evidence })
         continue
       }
-      if (previous.text !== criterion.text) {
+      if (normalizeCriterionText(previous.text) !== normalizeCriterionText(criterion.text)) {
         throw new Error(`Acceptance criterion ${criterion.id} has inconsistent text across repositories.`)
       }
       previous.status = mergeCriterionStatus(previous.status, criterion.status)

@@ -166,6 +166,14 @@ describe('aggregateRepositoryOutputs', () => {
     ])).toThrow(/inconsistent text/)
   })
 
+  it('does not treat Markdown markers as a text change across repositories', () => {
+    const { output } = aggregateRepositoryOutputs([
+      execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', acceptanceCriteria: [criterion('AC-001', 'pending')] }),
+      execution('/repo/b', { outcome: 'completed', summary: 'b', artifact: 'B', acceptanceCriteria: [{ ...criterion('AC-001', 'pending'), text: '`criterion AC-001`' }] }),
+    ])
+    expect(output.acceptanceCriteria).toHaveLength(1)
+  })
+
   it('deduplicates identical interfaces but rejects conflicting definitions', () => {
     const endpoint = { name: 'invoice', method: 'POST', path: '/api/invoice', response: [{ name: 'code', type: 'string' }] }
     const rows = [
