@@ -41,7 +41,8 @@ requirements → design → [人工批准] → development → review → testin
 
 - 阶段定义：`agent`、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
 - 控制目标：`@complete`、`@pause`、`@fail` 或下一阶段 id。
-- `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试。
+- `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试；测试阶段反复失败或 Agent 异常时，也可用 `/helios skip [原因]` 人工跳过测试。
+- 人工跳过测试只允许在运行暂停或失败、当前阶段为测试时执行：阶段记为 `completed` 并写入 `stages.<id>.skip`（目标与原因），按该阶段 `skipTo` 继续（缺省 `@complete`），同时写入一条 `action=skipped` 的人工决策。它不授予最终验收，验收缺口仍会列出未执行测试或未最终验收；同一运行后续再次进入该阶段时仍按跳过目标处理。
 - `completed` 只表示工作流到达终点，不表示测试、最终人工验收或隔离变更应用均已完成；交付摘要通过 `acceptanceGaps` 单独展示这些缺口。
 - `freshStages` 声明前置阶段：最终验收前，这些阶段的产物必须对应当前代码版本；版本指纹不一致时先重新验证。
 - 多仓运行：设计与评审按仓并行（最多 4），开发与测试按仓串行；每个仓独立产物、findings、证据与版本。
@@ -65,7 +66,7 @@ requirements → design → [人工批准] → development → review → testin
 | contractFreeze | 批准设计时冻结的接口契约 hash、接口清单、文档 revision |
 | publish | 接口文档回写记录：状态、revision、hash、旧段、读回问题 |
 | clarifications | 决策表缺口的默认假设（问题、选项、默认值） |
-| stages | 每阶段的尝试历史、仓库执行、产物与证据 |
+| stages | 每阶段的尝试历史、仓库执行、产物与证据；人工跳过的阶段另有 `skip`（目标、原因、时间） |
 | repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态。目标记录 `baseBranch`（切出 Worktree 的分支）与 `baseHead`（该分支提交）；若创建时源仓库检出的是其他分支或分离头，还记录 `checkedOutBranch`，应用时只推进所选分支引用 |
 | preflight | 仓库扫描、Git 基线、启动告警 |
 

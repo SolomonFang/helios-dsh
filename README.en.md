@@ -71,6 +71,7 @@ requirements → design → [approval] → development → review → testing �
 ```
 
 - `maxVisits` exhaustion fails the run; `/helios retry` grants one more attempt.
+- When testing keeps failing or its agent crashes, a paused or failed run can be finished with `/helios skip [reason]`: the workflow follows that stage's `skipTo` (by default, completion), grants no final acceptance, and records the decision in the run's human decision history.
 - Review and testing must match the current code revision; stale evidence is revalidated.
 - Disabled stages jump through `skipTo` without spawning an agent.
 
@@ -80,6 +81,7 @@ requirements → design → [approval] → development → review → testing �
 - Preflight: confirmed user role, base branch, repository scan, Git baseline, requirement identity, package status and warnings; each repository target also shows the branch its worktree came from.
 - Assumed gaps from decision tables, interface write-back status and the final change set.
 - Approval cards offer structured clarification choices and default reset. Non-default choices become rework feedback and cannot approve the old design. Acceptance-gap links locate testing artifacts, final approval evidence or isolated delivery without running an action automatically.
+- When testing is paused or failed, the card offers a confirmed "Skip testing" action. It finishes the run and keeps the delivery, but grants neither a testing verdict nor final acceptance, and records the decision in the run's human decision history.
 - Completed isolated deliveries list local source branches so you can rebase the accepted delivery onto a chosen branch before applying; conflicts remain fixable with AI, and a content-changing rebase requires confirming its result.
 - The run center filters exactly by requirement or iteration ID and searches tasks, summaries and IDs; legacy runs without a stored identity derive it from their task text and remain visible when parsing cannot resolve one.
 
@@ -152,7 +154,7 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 | `/helios status [runId]` / `runs [--all]` | Inspect runs |
 | `/helios approve [feedback]` / `reject <feedback>` | Decide a human gate |
 | `/helios clarify <json>` | Record structured choices by clarification ID, for example `{"CL-1":"default behavior"}` |
-| `/helios pause` / `resume` / `retry` / `cancel` | Control the run |
+| `/helios pause` / `resume` / `retry` / `skip` / `cancel` | Control the run; `skip` finishes a paused or failed run without a testing verdict |
 | `/helios apply` / `rebase` / `discard` | Handle isolated delivery (`rebase` is legacy-only) |
 | `/helios inspect <runId> [--json]` | Read a persisted run |
 | `/helios artifact [stage]` / `summary` | Print an artifact or the run result summary |

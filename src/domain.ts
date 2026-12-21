@@ -593,6 +593,16 @@ export const runStageStateSchema = z.object({
   visits: z.number().int().nonnegative(),
   status: z.enum(['pending', 'running', 'waiting_approval', 'completed']),
   history: z.array(stageExecutionSchema),
+  /**
+   * Set when a human explicitly skipped this stage instead of accepting its
+   * result. The target is frozen so a later re-entry through a custom workflow
+   * cannot silently run the skipped stage again.
+   */
+  skip: z.object({
+    target: targetSchema,
+    reason: z.string().max(4000).optional(),
+    at: z.string().datetime(),
+  }).optional(),
 })
 
 export const repositoryDiscoverySchema = z.object({
@@ -618,7 +628,7 @@ export const clarificationSchema = z.object({
 export const approvalDecisionSchema = z.object({
   stage: idSchema,
   attempt: z.number().int().positive(),
-  action: z.enum(['approved', 'rejected']),
+  action: z.enum(['approved', 'rejected', 'skipped']),
   outcome: z.string().min(1),
   target: targetSchema,
   feedback: z.string().max(200000).optional(),

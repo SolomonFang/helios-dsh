@@ -5,7 +5,7 @@ import { clarificationValue } from './clarify.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { summariseGaps } from './gaps.js'
 import { roleLabel } from './roles.js'
-import { acceptanceGaps, verificationPlan, verificationResult } from './verification.js'
+import { acceptanceGaps, isTestingStageId, verificationPlan, verificationResult } from './verification.js'
 
 export function formatAcceptanceCriterion(criterion: AcceptanceCriterion, language: HeliosLanguage = 'zh'): string {
   const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
@@ -25,7 +25,7 @@ export function formatValidationCheck(check: ValidationCheck): string {
 }
 
 export function commandWithRunId(command: string, runId: string): string {
-  const match = /^\/helios\s+(approve|reject|clarify|resume|retry|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|revalidate|branches|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
+  const match = /^\/helios\s+(approve|reject|clarify|resume|retry|skip|pause|cancel|delete|apply|discard|rebase|merge|fix|abort|revalidate|branches|changes)(?:\s+([\s\S]*))?$/.exec(command.trim())
   if (!match) return command
   const [, action, rest = ''] = match
   // Only a leading --run is a pin: the command parser reads that first
@@ -116,6 +116,7 @@ export function publicRun(run: RunSnapshot) {
     verificationPlan: verificationPlan(run),
     ...(run.status === 'completed' ? { verificationResult: verificationResult(run) } : {}),
     approvalCount: run.approvalHistory?.length ?? 0,
+    skippedStages: Object.entries(run.stages).flatMap(([id, state]) => state.skip ? [id] : []),
     ...(execution?.output?.summary ? { summary: execution.output.summary } : {}),
     ...(run.error ? { error: run.error } : {}),
     ...(run.feedback ? { feedback: run.feedback } : {}),
@@ -247,6 +248,13 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     const state = run.stages[stageId]
     const execution = state?.history.findLast(item => item.output)
     lines.push('', `### ${stageId}`)
+    if (state?.skip) {
+      lines.push(
+        L(`- 状态：人工跳过${state.skip.reason ? `（${state.skip.reason}）` : ''}`, `- Status: skipped by a human${state.skip.reason ? ` (${state.skip.reason})` : ''}`),
+        L(`- 去向：${state.skip.target}`, `- Target: ${state.skip.target}`),
+      )
+      continue
+    }
     if (!definition.enabled) {
       lines.push(L('- 状态：已跳过', '- Status: skipped'))
       continue
@@ -274,9 +282,12 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
   if (run.approvalHistory?.length) {
     lines.push('', L('## 人工决策', '## Human decisions'))
     for (const decision of run.approvalHistory) {
+      const action = decision.action === 'approved' ? L('批准', 'approved')
+        : decision.action === 'rejected' ? L('驳回', 'rejected')
+          : L('人工跳过', 'skipped')
       lines.push(
         '',
-        `### ${decision.stage} · ${decision.action === 'approved' ? L('批准', 'approved') : L('驳回', 'rejected')}`,
+        `### ${decision.stage} · ${action}`,
         L(`- 时间：${decision.decidedAt}`, `- Time: ${decision.decidedAt}`),
         L(`- 执行次数：第 ${decision.attempt} 次`, `- Attempt: ${decision.attempt}`),
         L(`- 结果与去向：${decision.outcome} → ${decision.target}`, `- Outcome and target: ${decision.outcome} → ${decision.target}`),
@@ -302,6 +313,7 @@ export function renderRun(run: RunSnapshot): string {
     `Status: ${value.status}`,
     `Verification plan: testing stage ${value.verificationPlan.testing}, final human approval ${value.verificationPlan.finalApproval}`,
     ...(value.verificationResult ? [`Verification result: testing stage ${value.verificationResult.testing}, final human approval ${value.verificationResult.finalApproval}`] : []),
+    ...(value.skippedStages.length ? [`Skipped stages: ${value.skippedStages.join(', ')}`] : []),
     `Stage: ${value.currentStage} (${value.visits}/${value.maxVisits})`,
   ]
   if (run.repositoryDiscovery) lines.push(`Repositories: ${run.repositoryDiscovery.repositories.length} discovered`)
@@ -321,6 +333,11 @@ export function renderRun(run: RunSnapshot): string {
     if (run.isolationBlockId) lines.push(`To allow writes in the listed original directories for this run, use ${resume} --allow-original ${run.isolationBlockId}`)
   } else if (run.status === 'paused') lines.push('Next: /helios resume [feedback], /helios status or /helios cancel')
   if (run.status === 'failed') lines.push('Next: /helios retry [feedback] or start a new run')
+  if ((run.status === 'paused' || run.status === 'failed')
+    && !(run.status === 'paused' && run.isolationBlockedPaths?.length)
+    && isTestingStageId(run, run.currentStage)) {
+    lines.push(`To finish without a testing verdict, run /helios skip --run ${run.id} [reason]`)
+  }
   if (run.integration?.status === 'conflict') lines.push('Next: /helios fix to resolve the conflict with AI, or /helios abort to cancel the edit.')
   else if (run.integration?.status === 'failed') lines.push('Next: /helios abort to roll back, then retry the operation.')
   if (run.deliveryState === 'pending') {

@@ -103,6 +103,21 @@ describe('run card DOM interactions', () => {
     expect(container.querySelector('textarea')?.value).toBe('Keep this feedback')
   })
 
+  it('offers a confirmed testing skip for a paused testing stage', async () => {
+    const run = makeRun({ status: 'paused', currentStage: 'testing' })
+    run.error = 'provider exploded'
+    run.stages.testing!.status = 'running'
+    run.stages.testing!.visits = 1
+    run.stages.testing!.history = [makeExecution(1, { status: 'failed' })]
+    const execute = vi.fn(async () => {})
+    await render(createElement(HeliosRunCardContent, { run, execute, t }))
+
+    await click(button(t('card.action.skipTesting')))
+    expect(container.textContent).toContain(t('card.skip.explain'))
+    await click(button(t('card.skip.confirm')))
+    expect(execute).toHaveBeenCalledWith(run.sessionId, `/helios skip --run ${run.id}`)
+  })
+
   it('shows the confirmed user role, base branch and target base branch', async () => {
     const run = waitingRun()
     run.role = 'frontend'

@@ -12,6 +12,7 @@ const OUTCOME_KEYS: Record<string, HeliosKey> = {
   changes_requested: 'card.outcome.changesRequested',
   passed: 'card.outcome.passed',
   failed: 'card.outcome.failed',
+  skipped: 'card.outcome.skipped',
 }
 
 const SEVERITY_KEYS: Record<string, HeliosKey> = {
@@ -97,6 +98,10 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
     const state = run.stages[stageId]
     const execution = state?.history.findLast(item => item.output)
     lines.push('', `### ${stageLabel(t, stageId)}`)
+    if (state?.skip) {
+      lines.push(`- ${t('summary.skipped')}${state.skip.reason ? `: ${state.skip.reason}` : ''}`)
+      continue
+    }
     if (!definition.enabled) {
       lines.push(`- ${t('summary.skipped')}`)
       continue
@@ -133,9 +138,12 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
   if (run.approvalHistory.length) {
     lines.push('', `## ${t('summary.approvalDecisions')}`)
     for (const decision of run.approvalHistory) {
+      const action = decision.action === 'approved' ? t('summary.approved')
+        : decision.action === 'rejected' ? t('summary.rejected')
+          : t('summary.skipped')
       lines.push(
         '',
-        `### ${stageLabel(t, decision.stage)} · ${decision.action === 'approved' ? t('summary.approved') : t('summary.rejected')}`,
+        `### ${stageLabel(t, decision.stage)} · ${action}`,
         `- ${t('summary.time')}: ${formatDateTime(t, decision.decidedAt)}`,
         `- ${t('summary.attempt')}: ${decision.attempt}`,
         `- ${t('summary.destination')}: ${decision.outcome} → ${decision.target}`,

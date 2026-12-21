@@ -42,6 +42,7 @@ function harness(cwd = '/workspace') {
     pause: method('pause', makeRun()),
     resume: method('resume', makeRun()),
     retry: method('retry', makeRun()),
+    skip: method('skip', makeRun()),
     cancel: method('cancel', makeRun()),
     delete: method('delete', makeRun()),
     apply: method('apply', makeRun()),
@@ -77,12 +78,14 @@ describe('/helios command parsing', () => {
     await run('/helios approve --run run-2 looks good')
     await run('/helios reject please revert the --run flag')
     await run('/helios resume --run run-3 --allow-original block-1')
+    await run('/helios skip --run run-5 the test environment is unavailable')
     await run('/helios cancel run-4')
     expect(calls).toEqual([
       { method: 'approve', args: [agent, undefined, 'looks good'] },
       { method: 'approve', args: [agent, 'run-2', 'looks good'] },
       { method: 'reject', args: [agent, 'please revert the --run flag', undefined] },
       { method: 'resume', args: [agent, '--allow-original block-1', 'run-3'] },
+      { method: 'skip', args: [agent, 'the test environment is unavailable', 'run-5'] },
       { method: 'cancel', args: [agent, 'run-4'] },
     ])
   })
@@ -133,6 +136,7 @@ describe('/helios command parsing', () => {
       ['pause run-1', 'pause'],
       ['resume --run run-1 continue', 'resume'],
       ['retry --run run-1 retry', 'retry'],
+      ['skip --run run-1 environment is broken', 'skip'],
       ['cancel run-1', 'cancel'],
       ['delete run-1', 'delete'],
       ['apply run-1', 'apply'],

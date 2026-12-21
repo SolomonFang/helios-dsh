@@ -10,6 +10,7 @@ describe('commandWithRunId', () => {
     expect(commandWithRunId('/helios delete', 'run-1')).toBe('/helios delete --run run-1')
     expect(commandWithRunId('/helios resume', 'run-1')).toBe('/helios resume --run run-1')
     expect(commandWithRunId('/helios resume --allow-original block-1', 'run-1')).toBe('/helios resume --run run-1 --allow-original block-1')
+    expect(commandWithRunId('/helios skip environment is broken', 'run-1')).toBe('/helios skip --run run-1 environment is broken')
   })
 
   it('leaves commands that already carry a run id alone', () => {

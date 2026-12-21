@@ -64,6 +64,7 @@ const HELP = `Helios commands:
   /helios pause                      Pause and interrupt the active stage
   /helios resume [feedback]          Resume a paused run
   /helios retry [feedback]           Retry the failed stage with one more attempt
+  /helios skip [reason]              Skip the testing stage of a paused or failed run and finish without a testing verdict
   /helios cancel                     Cancel the current run
   /helios delete                     Delete a terminal run from the run center
   /helios apply                      Apply isolated changes to source repositories
@@ -160,7 +161,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
     name: 'helios',
     description: 'Run and control configurable multi-agent delivery workflows',
-    input: { hint: 'run --role <frontend|backend|fullstack> --branch <branch> <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary' },
+    input: { hint: 'run --role <frontend|backend|fullstack> --branch <branch> <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | skip | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary' },
     recordInput: false,
     async handler({ agent, rawInput }): Promise<CommandResult> {
       try {
@@ -264,6 +265,8 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             return { kind: 'success', text: renderRun(await service.resume(agent, controlFeedback, controlRunId)) }
           case 'retry':
             return { kind: 'success', text: renderRun(await service.retry(agent, controlFeedback, controlRunId)) }
+          case 'skip':
+            return { kind: 'success', text: renderRun(await service.skip(agent, controlFeedback, controlRunId)) }
           case 'cancel':
             return { kind: 'success', text: renderRun(await service.cancel(agent, controlRunId ?? rest[0])) }
           case 'delete': {

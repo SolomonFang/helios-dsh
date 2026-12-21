@@ -35,12 +35,12 @@ import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
-import { approvalGateApplies } from './verification.js'
+import { approvalGateApplies, isTestingStageId } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
 import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforcePrinciples, enforceRequirementsChecklist, enforceReviewCrossCheck, enforceReviewGaps, type StageGateContext } from './stage-gates.js'
 import { mergeBatchOutputs, planBatches, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
-import { approveApproval, changedCheckpoint, rejectApproval, type ApprovalContext } from './approval.js'
+import { approveApproval, changedCheckpoint, rejectApproval, skipTesting, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
 
@@ -989,6 +989,20 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
+  /**
+   * Human-only override: skip the testing stage of a paused or failed run.
+   *
+   * The runner exposes no tool for this, matching approval and cancellation:
+   * only a person can decide to finish without a testing verdict.
+   */
+  async skip(agent: Agent, feedback?: string, runId?: string): Promise<RunSnapshot> {
+    return this.serialized(agent, async () => {
+      const run = await this.read(agent, runId)
+      this.assertPublishingSettled(run)
+      return skipTesting(this.approvalContext(agent, run), feedback)
+    })
+  }
+
   async clarify(agent: Agent, feedback: string, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
@@ -1117,6 +1131,15 @@ export class HeliosService extends TypertRemoteService {
       const definition = run.workflow.stages[stageId]
       const stage = run.stages[stageId]
       if (!definition || !stage) throw new Error(`Unknown workflow stage: ${stageId}`)
+      // A human skip is permanent for this run: a custom workflow that leads
+      // back into the skipped stage must not run it again.
+      if (stage.skip) {
+        stage.status = 'completed'
+        const skippedTo = stage.skip.target === stageId ? '@complete' : stage.skip.target
+        this.applyTarget(agent, run, skippedTo)
+        if (skippedTo === '@complete') this.refreshChangesLater(agent, run)
+        continue
+      }
       if (stage.status === 'waiting_approval') {
         run.status = 'waiting_approval'
         this.store.save(agent, run)
@@ -1134,7 +1157,9 @@ export class HeliosService extends TypertRemoteService {
       if (!output) {
         if (stage.visits >= definition.maxVisits) {
           run.status = 'failed'
-          run.error = `Stage ${stageId} reached maxVisits=${definition.maxVisits}; retry to add one attempt or start a new run.`
+          run.error = isTestingStageId(run, stageId)
+            ? `Stage ${stageId} reached maxVisits=${definition.maxVisits}; retry to add one attempt, use /helios skip to finish without a testing verdict, or start a new run.`
+            : `Stage ${stageId} reached maxVisits=${definition.maxVisits}; retry to add one attempt or start a new run.`
           this.store.save(agent, run)
           return
         }

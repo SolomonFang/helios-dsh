@@ -10,6 +10,8 @@
 
 ### Added
 
+- **人工跳过测试**：测试阶段反复失败或 Agent 异常时，人工可以在运行暂停或失败后用 `/helios skip [原因]` 结束本次流程，不再被迫在「继续重试」和「取消整次交付」之间选择。跳过只对测试阶段开放，按该阶段的 `skipTo` 继续（默认直接完成），阶段写入 `stages.<id>.skip`，`approvalHistory` 追加一条 `action=skipped` 决策；运行卡片在暂停/失败于测试时提供带确认的「跳过测试」按钮，并明确提示不会授予最终验收。`maxVisits` 失败信息与运行状态提示都会给出该命令；人工跳过的阶段在运行摘要和阶段步进中标记为已人工跳过，后续流程再次进入时仍按跳过目标处理。
+
 - **分批开发**：新增 `batches` 配置。设计批准后任务清单超过 `maxTasks` 时，开发阶段按任务分批调用子 Agent，每批结束打一个检查点提交（隔离交付下提交信息追加 `(batch i/N)`）；批次划分按依赖拓扑排序加装箱，确定性且不依赖模型；批次只做结构化范围校验（只能声明本批任务承接的验收标准），证据与改动面校验仍只在最终树上做一次。`stageExecution.batches` 记录每批的任务、状态与提交，运行卡片与结果摘要可见；任务数不超过阈值时退化为一次调用，与之前行为一致。新增 `src/batches.ts`，`executeRepository` 拆出 `callChild` 以复用单次调用路径。
 
 - **项目原则门禁**：新增 `principles` 配置，把项目级不可协商项变成宿主可判定的规则，支持 `forbidden-paths`、`max-changed-files`、`publish-required` 三类。运行启动时规则冻结进 `run.principles`，所有阶段提示词都会列出它们；评审阶段按真实 diff 逐条核对，违例写入 findings，`principles.onViolation=block` 时高危违例直接阻止评审通过。没有真实 diff 时不作判断，避免规则对着空数据假通过。默认不带规则，行为与之前一致。新增 `src/principles.ts`。

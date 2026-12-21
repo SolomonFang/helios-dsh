@@ -11,7 +11,7 @@ import type { CardKey } from './locales/card.js'
 import { Icon } from './icons.js'
 import { DeliveryIntegration } from './integration.js'
 import { RUN_RECORD } from '../records.js'
-import { acceptanceGaps, verificationPlan, type AcceptanceGap } from '../verification.js'
+import { acceptanceGaps, testingStageId, verificationPlan, type AcceptanceGap } from '../verification.js'
 import { buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
@@ -107,6 +107,7 @@ const evidenceKindKeys = {
 const decisionActionKeys = {
   approved: 'card.approvalHistory.approved',
   rejected: 'card.approvalHistory.rejected',
+  skipped: 'card.approvalHistory.skipped',
 } as const
 
 const outcomeKeys: Record<string, CardKey> = {
@@ -478,20 +479,23 @@ const StageStepper = memo(function StageStepper({ run, selectedStageId, needsCla
       {Object.entries(run.workflow.stages).map(([id, definition], index) => {
         const state = run.stages[id]
         const activeStage = id === run.currentStage
-        const done = state?.status === 'completed' && state.visits > 0
+        const skipped = Boolean(state?.skip)
+        const done = state?.status === 'completed' && (state.visits > 0 || skipped)
         const disabled = !definition.enabled
         const selected = id === selectedStageId
         const latestExecution = state?.history.at(-1)
         const executionFailed = activeStage && !isolationBlocked(run) && (run.status === 'failed' || (run.status === 'paused' && Boolean(run.error)))
         const highlighted = activeStage && (run.status === 'running' || run.status === 'waiting_approval' || needsClarification)
-        const stageStatus = disabled
-          ? (state?.status === 'completed' ? t('card.stage.skipped') : t('card.stage.willSkip'))
-          : executionFailed ? (run.status === 'failed' ? statusLabel(t, 'failed') : statusLabel(t, 'pausedError'))
-            : activeStage && needsClarification ? t('card.stage.needsClarification')
-              : state?.status === 'waiting_approval' ? statusLabel(t, 'waiting_approval')
-                : latestExecution?.status === 'running' && run.status === 'running' ? statusLabel(t, 'running')
-                  : state?.visits ? t('card.stage.executions', { visits: state.visits, max: definition.maxVisits }) : t('card.stage.notStarted')
-        const stageColor = executionFailed ? theme.error : highlighted && run.status === 'waiting_approval' ? theme.warning : highlighted ? theme.business : done ? theme.success : disabled ? theme.tertiary : theme.borderStrong
+        const stageStatus = skipped
+          ? t('card.stage.skippedManual')
+          : disabled
+            ? (state?.status === 'completed' ? t('card.stage.skipped') : t('card.stage.willSkip'))
+            : executionFailed ? (run.status === 'failed' ? statusLabel(t, 'failed') : statusLabel(t, 'pausedError'))
+              : activeStage && needsClarification ? t('card.stage.needsClarification')
+                : state?.status === 'waiting_approval' ? statusLabel(t, 'waiting_approval')
+                  : latestExecution?.status === 'running' && run.status === 'running' ? statusLabel(t, 'running')
+                    : state?.visits ? t('card.stage.executions', { visits: state.visits, max: definition.maxVisits }) : t('card.stage.notStarted')
+        const stageColor = skipped ? theme.tertiary : executionFailed ? theme.error : highlighted && run.status === 'waiting_approval' ? theme.warning : highlighted ? theme.business : done ? theme.success : disabled ? theme.tertiary : theme.borderStrong
         return (
           <button
             key={id}
@@ -503,10 +507,10 @@ const StageStepper = memo(function StageStepper({ run, selectedStageId, needsCla
             aria-current={activeStage ? 'step' : undefined}
             aria-label={t('card.stage.aria', { stage: stageLabel(t, id), status: stageStatus })}
             onClick={() => onSelect(id)}
-            style={{ '--helios-connector': done ? tone(theme.success, 45) : theme.border, opacity: disabled ? 0.55 : 1 } as CSSProperties}
+            style={{ '--helios-connector': done && !skipped ? tone(theme.success, 45) : theme.border, opacity: disabled ? 0.55 : 1 } as CSSProperties}
           >
             <span className="helios-stage-node-wrap">
-              <span key={`${id}-${stageStatus}`} className="helios-stage-node" style={{ color: stageColor, background: highlighted || done || executionFailed ? tone(stageColor, 10) : theme.card }}>{executionFailed ? '!' : done ? '✓' : disabled ? '—' : index + 1}</span>
+              <span key={`${id}-${stageStatus}`} className="helios-stage-node" style={{ color: stageColor, background: highlighted || (done && !skipped) || executionFailed ? tone(stageColor, 10) : theme.card }}>{skipped ? '—' : executionFailed ? '!' : done ? '✓' : disabled ? '—' : index + 1}</span>
             </span>
             <span className="helios-stage-label" style={{ fontWeight: activeStage || selected ? 650 : 500 }}>{stageLabel(t, id)}</span>
             <span className="helios-stage-status" style={{ color: executionFailed || highlighted ? stageColor : theme.tertiary }}>{stageStatus}</span>
@@ -529,7 +533,9 @@ const MobileStageSelect = memo(function MobileStageSelect({ run, selectedStageId
         <select aria-label={t('card.mobile.selectStage')} value={selectedStageId} onChange={event => onSelect(event.currentTarget.value)}>
           {Object.entries(run.workflow.stages).map(([id, definition]) => {
             const state = run.stages[id]
-            const status = !definition.enabled ? t('card.stage.skipped') : id === run.currentStage ? statusText(t, run) : state?.visits ? t('card.stage.visited', { count: state.visits }) : t('card.stage.notStarted')
+            const status = state?.skip ? t('card.stage.skippedManual')
+              : !definition.enabled ? t('card.stage.skipped')
+                : id === run.currentStage ? statusText(t, run) : state?.visits ? t('card.stage.visited', { count: state.visits }) : t('card.stage.notStarted')
             return <option key={id} value={id}>{stageLabel(t, id)} · {status}</option>
           })}
         </select>
@@ -926,8 +932,15 @@ interface ActionBarProps {
 
 const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, approvalBasisVisible, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const skipRef = useRef<HTMLButtonElement>(null)
+  const [confirmingSkip, setConfirmingSkip] = useState(false)
   const active = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status)
   const publishing = run.publish?.status === 'publishing'
+  const testingId = testingStageId(run)
+  const skipAvailable = run.currentStage === testingId
+    && (run.status === 'paused' || run.status === 'failed')
+    && run.stages[run.currentStage]?.status !== 'waiting_approval'
+    && !isolationBlocked(run)
 
   if (confirmingCancel) {
     return (
@@ -945,6 +958,21 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
       />
     )
   }
+  if (confirmingSkip) {
+    return (
+      <InlineConfirmation
+        label={t('card.skip.dialog')}
+        description={t('card.skip.explain')}
+        confirmLabel={t('card.skip.confirm')}
+        dismissLabel={t('card.skip.dismiss')}
+        kind="danger"
+        busy={busy}
+        returnFocusRef={skipRef}
+        onConfirm={() => { setConfirmingSkip(false); onSend(buildCommand('skip', feedback)) }}
+        onDismiss={() => setConfirmingSkip(false)}
+      />
+    )
+  }
   if (!active && run.status !== 'failed' && !busy) return null
   return (
     <div className="helios-action-bar">
@@ -958,6 +986,7 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
         <button type="button" style={buttonStyle('primary', busy)} disabled={busy} onClick={() => onSend(buildCommand('retry', feedback))}><Icon name="refresh" size={14} />{t('card.action.retryStage')}</button>
         <span style={{ fontSize: 11, lineHeight: 1.5, color: theme.tertiary }}>{t('card.action.retryStageHint')}</span>
       </> : null}
+      {skipAvailable ? <button ref={skipRef} type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => setConfirmingSkip(true)}><Icon name="arrow" size={14} />{t('card.action.skipTesting')}</button> : null}
       {active ? <button ref={cancelRef} type="button" style={buttonStyle('danger', busy || publishing)} disabled={busy || publishing} onClick={onCancelRequest}><Icon name="x" size={14} />{t('card.action.cancelRun')}</button> : null}
       {busy ? <span role="status" className="helios-icon-label" style={{ fontSize: 12, color: theme.tertiary }}><span className="helios-spinner" />{t('card.action.submitting')}</span> : null}
     </div>

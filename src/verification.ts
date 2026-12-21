@@ -7,9 +7,15 @@ export function approvalGateApplies(definition: WorkflowStage, outcome: string):
   return Boolean(definition.approval) && (!definition.approvalOn || definition.approvalOn.includes(outcome))
 }
 
-function isTestingStage(run: RunSnapshot, id: string): boolean {
+/** Stage identity used by verification: a renamed stage keeps the testing preset or agent id. */
+export function isTestingStageId(run: Pick<RunSnapshot, 'workflow' | 'agents'>, id: string): boolean {
   const agent = run.workflow.stages[id]?.agent
   return id === 'testing' || agent === 'testing' || run.agents[agent ?? '']?.preset === 'helios-testing'
+}
+
+/** The stage this run treats as testing, if the workflow has one. */
+export function testingStageId(run: Pick<RunSnapshot, 'workflow' | 'agents'>): string | undefined {
+  return Object.keys(run.workflow.stages).find(id => isTestingStageId(run, id))
 }
 
 // An approval that leads straight to completion through disabled stages is
@@ -40,7 +46,7 @@ export function verificationPlan(run: RunSnapshot) {
     const key = `${id}:${tested}:${approved}`
     if (!stage || seen.has(key)) return
     seen.add(key)
-    const includesTesting = tested || isTestingStage(run, id)
+    const includesTesting = tested || isTestingStageId(run, id)
     reachableTesting ||= includesTesting
     for (const [outcome, next] of Object.entries(stage.on)) {
       const gated = approvalGateApplies(stage, outcome)
@@ -60,7 +66,7 @@ export function verificationPlan(run: RunSnapshot) {
 
 export function verificationResult(run: RunSnapshot) {
   const testing = Object.entries(run.stages).some(([id, state]) =>
-    isTestingStage(run, id) && state.history.some(attempt => attempt.status === 'completed' && attempt.output))
+    isTestingStageId(run, id) && state.history.some(attempt => attempt.status === 'completed' && attempt.output))
   const finalApproval = run.approvalHistory.some(decision =>
     decision.action === 'approved' && nextEnabled(run, decision.target) === '@complete')
   return { testing: testing ? 'performed' : 'skipped', finalApproval: finalApproval ? 'performed' : 'skipped' } as const

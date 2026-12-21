@@ -5,7 +5,7 @@ import { assertDeliveryCheckpoint } from './isolation.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { captureRevision } from './revision.js'
 import { isDesignStage, isDevelopmentStage } from './stage-kind.js'
-import { approvalGateApplies } from './verification.js'
+import { approvalGateApplies, isTestingStageId } from './verification.js'
 import { normalizeFeedback, reworkTarget, transition } from './workflow-helpers.js'
 import { openChecklistIds } from './checklist.js'
 import type { HeliosLanguage } from './language.js'
@@ -65,6 +65,62 @@ export async function rejectApproval(context: ApprovalContext, feedback: string)
     decidedAt: new Date().toISOString(),
   })
   run.feedback = decisionFeedback
+  context.applyTarget(target)
+  context.drive()
+  return run
+}
+
+/**
+ * Human override: finish the run without a testing verdict.
+ *
+ * A testing stage that keeps failing (or whose agent crashes) sends the run
+ * back to development and can spend its whole `maxVisits` budget without ever
+ * producing a decision a human can act on. This records the human's decision,
+ * marks the stage skipped, and follows the configured `skipTo` target. It never
+ * grants final acceptance: the run shows a missing testing verdict and missing
+ * final approval in its acceptance gaps.
+ */
+export async function skipTesting(context: ApprovalContext, reason?: string): Promise<RunSnapshot> {
+  const { run } = context
+  const stageId = run.currentStage
+  const definition = run.workflow.stages[stageId]
+  const stage = run.stages[stageId]
+  if (!definition || !stage) throw new Error(`Unknown workflow stage: ${stageId}`)
+  if (!isTestingStageId(run, stageId)) throw new Error('Only the testing stage can be skipped. Use approve, reject or cancel for other stages.')
+  if (run.status === 'running' || run.status === 'queued') {
+    throw new Error('The testing stage is still running. Run /helios pause first, then /helios skip.')
+  }
+  if (run.status === 'waiting_approval' || stage.status === 'waiting_approval') {
+    throw new Error('Testing is waiting for a human decision. Approve it to finish, or reject it to rework; skip is only available for a paused or failed run.')
+  }
+  if (run.status !== 'paused' && run.status !== 'failed') throw new Error(`Cannot skip the testing stage of a ${run.status} run.`)
+  const decisionFeedback = normalizeFeedback(reason) ?? 'The human skipped the testing stage.'
+  if (decisionFeedback.length > 4000) throw new Error('The skip reason exceeds 4,000 characters.')
+  const target = definition.skipTo ?? '@complete'
+  if (target === stageId) throw new Error(`Stage ${stageId} points skipTo at itself; configure a different skipTo before skipping it.`)
+  const execution = stage.history.findLast(item => item.output)
+  const { repositoryRevisions, revision } = execution
+    ? await decisionRevisions(context, execution)
+    : { repositoryRevisions: {}, revision: undefined }
+  const decidedAt = new Date().toISOString()
+  stage.status = 'completed'
+  stage.skip = { target, reason: decisionFeedback, at: decidedAt }
+  run.approvalHistory.push({
+    stage: stageId,
+    attempt: Math.max(1, stage.visits),
+    action: 'skipped',
+    outcome: execution?.output?.outcome ?? (stage.history.at(-1)?.status === 'failed' ? 'failed' : 'skipped'),
+    target,
+    feedback: decisionFeedback,
+    ...(revision ? { revision } : {}),
+    repositoryRevisions,
+    decidedAt,
+  })
+  delete run.error
+  // The reason lives in the decision record; a custom `skipTo` stage receives
+  // it as explicit handoff feedback instead of inheriting a stale pause text.
+  if (target.startsWith('@')) delete run.feedback
+  else run.feedback = decisionFeedback
   context.applyTarget(target)
   context.drive()
   return run

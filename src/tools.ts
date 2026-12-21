@@ -128,7 +128,7 @@ export function registerTools(ctx: Context, service: HeliosService, options: Too
 
   ctx.effect(() => tools.register(defineTool({
     name: 'helios_status',
-    description: 'Read the current Helios workflow status, stage, summary and error. Approval, rejection, pause, resume and cancellation are human-only slash commands.',
+    description: 'Read the current Helios workflow status, stage, summary and error. Approval, rejection, pause, resume, retry, skip and cancellation are human-only slash commands.',
     parameters: {
       run_id: { type: 'string', description: 'Optional run id; defaults to the latest run in this session' },
     },
