@@ -101,7 +101,9 @@ export function apply(ctx: Context, config: Config): void {
   })
 }
 
-export { HeliosService } from './runner.js'
+export { defaultDeliveryGates, HeliosService } from './runner.js'
+export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
+export type { StageKind } from './stage-kind.js'
 export { loadResolvedConfig } from './config.js'
 export { buildDeliverySummary, commandWithRunId } from './format.js'
 export { discoverRepositories } from './repository.js'

@@ -23,7 +23,7 @@ import { runGitResult } from './git.js'
 import { normalizeUserRole } from './roles.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
-import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
+import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage, runStageKind } from './stage-kind.js'
 import { fetchExternalContext } from './external-context.js'
 import { parseOutput } from './stage-output.js'
 import { bindPassedChecksToHost } from './execution-evidence.js'
@@ -41,8 +41,13 @@ import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
 import { approvalGateApplies, isTestingStageId } from './verification.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
-import { enforceContractGate, enforceDesignConsistency, enforceDesignGates, enforcePrinciples, enforceRequirementsChecklist, enforceReviewCrossCheck, enforceReviewGaps, type StageGateContext } from './stage-gates.js'
-import { mergeBatchOutputs, planBatches, reworkTaskIds, taskPlanHash, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
+import type { StageGateContext } from './stage-gates.js'
+import { runGatePipeline, type PolicyGate } from './core/gate-pipeline.js'
+import { developmentReworkTaskIds } from './core/rework.js'
+import { defaultDeliveryGates } from './policy/delivery-gates.js'
+export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
+export { defaultDeliveryGates } from './policy/delivery-gates.js'
+import { mergeBatchOutputs, planBatches, taskPlanHash, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
 import { approveApproval, changedCheckpoint, rejectApproval, skipTesting, type ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
@@ -69,6 +74,8 @@ export interface HeliosRuntimeOptions {
   projectRegistry?: () => string
   maxConcurrentRuns?: () => number
   conflictFixPrompt?: () => string
+  /** Replaces the default delivery gate pipeline. Use defaultDeliveryGates() to compose. */
+  gates?: readonly PolicyGate[]
 }
 
 /** Input collected before entering the delivery chain: operator role, base branch and optional card identity. */
@@ -142,10 +149,12 @@ export class HeliosService extends TypertRemoteService {
   private readonly preflights = new Map<string, { run: RunSnapshot; done: Promise<void> }>()
   private readonly preflightDone = new Set<string>()
   private readonly previews = new PreviewManager()
+  private readonly gates: readonly PolicyGate[]
   private stopping = false
 
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
     super(ctx, 'helios')
+    this.gates = options.gates ?? defaultDeliveryGates()
     ctx.effect(() => () => {
       this.stopping = true
       for (const entry of this.active.values()) entry.controller.abort()
@@ -480,7 +489,7 @@ export class HeliosService extends TypertRemoteService {
    */
   private async watchRequirementPackage(agent: Agent, run: RunSnapshot, stageId: string): Promise<void> {
     if (!run.spec) return
-    if (stageId === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
+    if (runStageKind(run, stageId) === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
     const settings = this.config(agent, this.workspaceFor(agent, run)).spec
     if (!settings.enabled || !settings.watchRevision) return
     const source = run.spec.sources.find(item => item.kind === 'prd' && item.status === 'ok')
@@ -634,7 +643,7 @@ export class HeliosService extends TypertRemoteService {
     const cwd = sessionCwd(this.ctx, agent)
     for (const run of this.store.list(String(parent.session.id))) {
       const stage = run.workflow.stages[run.currentStage]
-      if (run.status === 'running' && isDevelopmentStage(run.currentStage, stage && run.agents[stage.agent]?.preset)) continue
+      if (run.status === 'running' && isDevelopmentStage(run.currentStage, stage && run.agents[stage.agent]?.preset, run.workflow.stages[run.currentStage]?.kind)) continue
       const target = run.repositoryTargets.find(item => item.checkpointed && item.isolated && item.path === cwd)
       const base = target?.deliveryBase ?? target?.baseHead
       const head = target?.deliveryHead ?? target?.baseHead
@@ -1266,7 +1275,7 @@ export class HeliosService extends TypertRemoteService {
         output = stage.history.at(-1)?.output
       }
       if (!output) throw new Error(`Stage ${stageId} completed without output.`)
-      if (stageId === 'requirements' && output.outcome === 'completed') {
+      if (runStageKind(run, stageId) === 'requirements' && output.outcome === 'completed') {
         const selectedPaths = changeRepositoryPaths(output)
         // An explicit all-baseline/excluded selection means there is no code
         // target. Do not fall back to the primary checkout and spawn a design
@@ -1287,8 +1296,8 @@ export class HeliosService extends TypertRemoteService {
       // without a human decision.
       const preset = run.agents[definition.agent]?.preset
       const deferredGate = output.acceptanceCriteria.some(criterion => criterion.status === 'deferred')
-        && ((isReviewStage(stageId, preset) && output.outcome === 'approved')
-          || (isTestingStage(stageId, preset) && output.outcome === 'passed'))
+        && ((isReviewStage(stageId, preset, definition.kind) && output.outcome === 'approved')
+          || (isTestingStage(stageId, preset, definition.kind) && output.outcome === 'passed'))
       if (deferredGate || approvalGateApplies(definition, output.outcome)) {
         stage.status = 'waiting_approval'
         run.status = 'waiting_approval'
@@ -1310,17 +1319,17 @@ export class HeliosService extends TypertRemoteService {
     const stage = run.stages[stageId]
     const profile = definition ? run.agents[definition.agent] : undefined
     if (!definition || !stage || !profile) throw new Error(`Missing stage or agent definition: ${stageId}`)
-    const designLike = isDesignStage(stageId, profile.preset)
+    const designLike = isDesignStage(stageId, profile.preset, definition.kind)
     if (designLike) delete run.contractFreeze
-    const discoveryStage = stageId === 'requirements' && (!run.isolationRequired || (profile.preset === 'helios-requirements' && profile.backend !== 'fork'))
+    const discoveryStage = isRequirementsStage(stageId, profile.preset, definition.kind) && (!run.isolationRequired || (profile.preset === 'helios-requirements' && profile.backend !== 'fork'))
     if (!discoveryStage && !await this.prepareTargets(entry, run)) return false
     if (!this.canPrepareTargets(entry, run)) return false
     // Fetch the external facts only for a stage that will actually run, and only
     // when this run has none yet (a retry or resume of an older run).
     await this.ensureExternalContext(agent, run)
-    const perRepository = ['design', 'development', 'review', 'testing'].includes(stageId)
-      || ['helios-design', 'helios-development', 'helios-review', 'helios-testing'].includes(profile.preset)
-    const parallelReadOnly = isDesignStage(stageId, profile.preset) || isReviewStage(stageId, profile.preset)
+    const kind = runStageKind(run, stageId)
+    const perRepository = kind === 'design' || kind === 'development' || kind === 'review' || kind === 'testing'
+    const parallelReadOnly = isDesignStage(stageId, profile.preset, definition.kind) || isReviewStage(stageId, profile.preset, definition.kind)
     const availableTargets = discoveryStage ? [this.primaryTarget(agent, run)] : run.repositoryTargets
     const targets = perRepository ? availableTargets : availableTargets.slice(0, 1)
     if (!targets.length) throw new Error('No repository target is available for this stage.')
@@ -1333,8 +1342,8 @@ export class HeliosService extends TypertRemoteService {
       }
     }
     const previousExecution = stage.history.at(-1)
-    const affectedTasks = isDevelopmentStage(stageId, profile.preset)
-      ? this.developmentReworkTaskIds(run, previousExecution)
+    const affectedTasks = isDevelopmentStage(stageId, profile.preset, definition.kind)
+      ? developmentReworkTaskIds(run, previousExecution)
       : undefined
     const execution: StageExecution = {
       attempt: stage.visits,
@@ -1347,7 +1356,7 @@ export class HeliosService extends TypertRemoteService {
     }
     stage.history.push(execution)
     this.store.save(agent, run)
-    const checksDelivery = isDeliveryCheckStage(stageId, profile.preset)
+    const checksDelivery = isDeliveryCheckStage(stageId, profile.preset, definition.kind)
     const returnToDevelopment = async () => {
       if (!checksDelivery || entry.controller.signal.aborted) return false
       const recheck = await changedCheckpoint(this.approvalContext(entry.parent, run), execution)
@@ -1371,16 +1380,19 @@ export class HeliosService extends TypertRemoteService {
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
       const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions, this.language())
       flagUnverifiedCrossEnd(run, stageId, profile, aggregated)
-      await this.enforceDesignGates(agent, run, designLike, aggregated, execution.repositoryExecutions)
-      await this.enforceReviewCrossCheck(agent, run, stageId, profile, aggregated)
-      this.enforceContractGate(run, stageId, profile, aggregated)
-      await this.enforceRequirementsChecklist(agent, run, stageId, profile, aggregated)
-      await this.enforceDesignConsistency(agent, run, stageId, profile, aggregated)
-      this.enforceReviewGaps(agent, run, stageId, profile, aggregated)
-      await this.enforcePrinciples(agent, run, stageId, profile, aggregated)
+      await runGatePipeline(this.gates, {
+        ...this.stageGateContext(agent, run),
+        agent,
+        run,
+        stageId,
+        profile,
+        designLike,
+        aggregated,
+        repositoryExecutions: execution.repositoryExecutions,
+      })
       // Decisions the human already made belong in the specification the later
       // stages read, not only in the run snapshot they never see.
-      if (isRequirementsStage(stageId, profile.preset)) {
+      if (isRequirementsStage(stageId, profile.preset, definition.kind)) {
         const recorded = withClarificationRecord(
           aggregated.output.artifact,
           { items: run.clarifications, feedback: run.feedback },
@@ -1390,7 +1402,7 @@ export class HeliosService extends TypertRemoteService {
       }
       validateEvidence(run, stageId, profile.preset, aggregated.output, this.language())
       if (await returnToDevelopment()) return false
-      if (isDevelopmentStage(stageId, profile.preset) && aggregated.output.outcome === 'completed') {
+      if (isDevelopmentStage(stageId, profile.preset, definition.kind) && aggregated.output.outcome === 'completed') {
         for (const item of execution.repositoryExecutions) {
           const target = targets.find(target => target.sourcePath === item.sourcePath)
           if (!target?.isolated || !target.checkpointed) continue
@@ -1417,7 +1429,7 @@ export class HeliosService extends TypertRemoteService {
       this.store.save(agent, run)
       // Review must never race the change collection and silently skip its
       // coverage check. Capture the real file list before advancing the stage.
-      if (isDevelopmentStage(stageId, profile.preset)) {
+      if (isDevelopmentStage(stageId, profile.preset, definition.kind)) {
         await refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true })
       }
       return true
@@ -1449,56 +1461,6 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
-  private async enforceDesignGates(
-    agent: Agent,
-    run: RunSnapshot,
-    designLike: boolean,
-    aggregated: AggregatedStageOutput,
-    repositoryExecutions: ReadonlyArray<RepositoryExecution> = [],
-  ): Promise<void> {
-    return enforceDesignGates(agent, run, designLike, aggregated, this.stageGateContext(agent, run), repositoryExecutions)
-  }
-
-  private async enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
-    return enforceReviewCrossCheck(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
-  }
-
-  private enforceContractGate(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
-    return enforceContractGate(run, stageId, profile, aggregated, this.language())
-  }
-
-  private async enforceRequirementsChecklist(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
-    return enforceRequirementsChecklist(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
-  }
-
-  private async enforceDesignConsistency(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
-    return enforceDesignConsistency(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
-  }
-
-  private enforceReviewGaps(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
-    return enforceReviewGaps(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
-  }
-
-  private async enforcePrinciples(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {
-    return enforcePrinciples(agent, run, stageId, profile, aggregated, this.stageGateContext(agent, run))
-  }
-
-  private developmentReworkTaskIds(run: RunSnapshot, previous: StageExecution | undefined): Set<string> | undefined {
-    if (!previous?.output || previous.output.outcome !== 'completed' || previous.taskPlanHash !== taskPlanHash(run.tasks)) return undefined
-    if (run.gaps.length) return reworkTaskIds(run.tasks, run.gaps.map(gap => gap.source))
-    const previousEndedAt = Date.parse(previous.endedAt ?? previous.startedAt)
-    const failedTesting = Object.entries(run.workflow.stages)
-      .filter(([id, definition]) => isTestingStage(id, run.agents[definition.agent]?.preset))
-      .flatMap(([id]) => run.stages[id]?.history ?? [])
-      .filter(item => item.output?.outcome === 'failed' && Date.parse(item.endedAt ?? item.startedAt) >= previousEndedAt)
-      .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]
-    if (!failedTesting?.output) return undefined
-    const sources = failedTesting.output.acceptanceCriteria
-      .filter(criterion => criterion.status === 'unmet')
-      .map(criterion => criterion.id)
-    return reworkTaskIds(run.tasks, sources)
-  }
-
   private async executeRepository(
     entry: ActiveRun,
     run: RunSnapshot,
@@ -1524,7 +1486,7 @@ export class HeliosService extends TypertRemoteService {
     const affectedForRepository = affectedTasks
       ? run.tasks.some(task => affectedTasks.has(task.id) && (!task.repository || task.repository === target.sourcePath))
       : undefined
-    const skipUnaffected = isDevelopmentStage(stageId, profile.preset)
+    const skipUnaffected = isDevelopmentStage(stageId, profile.preset, definition.kind)
       && previousExecution?.output?.outcome === 'completed'
       && affectedForRepository === false
     let reusableExecution = previousExecution
@@ -1618,7 +1580,7 @@ export class HeliosService extends TypertRemoteService {
    * behaviour, so batching never becomes an implicit requirement.
    */
   private planStageBatches(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, target: RepositoryTarget): BatchPlan {
-    if (!isDevelopmentStage(stageId, profile.preset)) return { batches: [], warnings: [] }
+    if (!isDevelopmentStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) return { batches: [], warnings: [] }
     const settings = this.config(agent, this.workspaceFor(agent, run)).batches
     if (!settings.enabled) return { batches: [], warnings: [] }
     const plan = planBatches(run.tasks, {
@@ -1785,9 +1747,9 @@ export class HeliosService extends TypertRemoteService {
         ...(profile.maxTokens ? { maxTokens: profile.maxTokens } : {}),
       }
       const outputScope = {
-        contract: isRequirementsStage(stageId, profile.preset),
-        design: isDesignStage(stageId, profile.preset),
-        review: isReviewStage(stageId, profile.preset),
+        contract: isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind),
+        design: isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind),
+        review: isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind),
       }
       activation = await this.ctx.subagents.startActivation({
         provider: profile.backend,
@@ -1831,7 +1793,7 @@ export class HeliosService extends TypertRemoteService {
         )
       }
       const output = parseOutput(result.structured, definition.outcomes, outputScope)
-      if (isTestingStage(stageId, profile.preset) && output.outcome === 'passed') {
+      if (isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && output.outcome === 'passed') {
         bindPassedChecksToHost(output, childCapture.events())
       }
       return output

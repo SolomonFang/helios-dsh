@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { DEFAULT_BRANCH_PATTERNS, DEFAULT_IDENTITY_PATTERN, compileIdentityPattern } from './identity.js'
 import { userRoles } from './roles.js'
+import { stageKindSchema } from './stage-kind.js'
 
 const idSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter')
 const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])])
@@ -31,6 +32,7 @@ export const agentDefinitionSchema = agentInputSchema.superRefine((agent, ctx) =
 
 export const workflowStageSchema = z.object({
   agent: idSchema,
+  kind: stageKindSchema.optional(),
   enabled: z.boolean().default(true),
   skipTo: targetSchema.optional(),
   approval: z.boolean().default(false),
@@ -139,6 +141,7 @@ export const agentOverrideSchema = z.object({
 /** Stage overrides follow the same no-defaults rule as {@link agentOverrideSchema}. */
 export const workflowStageOverrideSchema = z.object({
   agent: idSchema.optional(),
+  kind: stageKindSchema.optional(),
   enabled: z.boolean().optional(),
   skipTo: targetSchema.optional(),
   approval: z.boolean().optional(),

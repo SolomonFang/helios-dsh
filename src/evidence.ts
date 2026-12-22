@@ -15,7 +15,7 @@ import { isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind
 function latestRequirementsExecution(run: RunSnapshot, excludeStageId?: string): StageOutput | undefined {
   let best: { output: StageOutput; at: number } | undefined
   for (const [id, definition] of Object.entries(run.workflow.stages)) {
-    if (id === excludeStageId || !isRequirementsStage(id, run.agents[definition.agent]?.preset)) continue
+    if (id === excludeStageId || !isRequirementsStage(id, run.agents[definition.agent]?.preset, definition.kind)) continue
     const execution = run.stages[id]?.history.findLast(item => item.output)
     if (!execution?.output) continue
     const at = Date.parse(execution.endedAt ?? execution.startedAt)
@@ -116,7 +116,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
       `A repository cannot be both a change target and an exclusion: ${overlap.join(', ')}. repositoryPaths may contain only repositories that must change; keep baseline/counterpart repositories in repositoryExclusions only.`,
     ))
   }
-  const requirementsStage = isRequirementsStage(stageId, preset)
+  const requirementsStage = isRequirementsStage(stageId, preset, run.workflow.stages[stageId]?.kind)
   if (!requirementsStage && output.contract && requirementsOutput(run)?.contract) {
     throw new Error(L(
       '设计及后续阶段不得重新定义决策表：requirements 已提供 contract。请按上游维度 id/取值逐格说明实现与验证，不要返回新的 contract。',
@@ -309,7 +309,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
     .filter(criterion => (criterion.status !== 'met' && criterion.status !== 'deferred')
       || kinds.some(kind => !criterion.evidence.some(evidence => evidence.kind === kind)))
     .map(criterion => `${criterion.id}${language === 'zh' ? '（缺 ' : ' (missing '}${missingKinds(criterion, kinds)}${language === 'zh' ? '）' : ')'}`)
-  if (isReviewStage(stageId, preset) && output.outcome === 'approved') {
+  if (isReviewStage(stageId, preset, run.workflow.stages[stageId]?.kind) && output.outcome === 'approved') {
     if (!output.acceptanceCriteria.length || !applicable.some(criterion => criterion.status === 'met')) {
       throw new Error(L(
         '评审通过需要至少一条 status=met 的适用验收标准；当前没有。',
@@ -332,7 +332,7 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
       ))
     }
   }
-  if (isTestingStage(stageId, preset) && output.outcome === 'passed') {
+  if (isTestingStage(stageId, preset, run.workflow.stages[stageId]?.kind) && output.outcome === 'passed') {
     if (!output.acceptanceCriteria.length || !applicable.some(criterion => criterion.status === 'met')) {
       throw new Error(L(
         '测试通过需要至少一条 status=met 的适用验收标准；当前没有。',

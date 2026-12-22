@@ -51,7 +51,7 @@ function presetOfStage(run: RunSnapshot, stageId: string): string | undefined {
 function handoffArtifact(run: RunSnapshot, stageId: string, profile: AgentDefinition, artifacts: PromptArtifact[]): PromptArtifact | undefined {
   const upstream = artifacts.filter(item => item.id !== stageId)
   if (!upstream.length) return undefined
-  if (isTestingStage(stageId, profile.preset)) {
+  if (isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) {
     const development = latestArtifact(upstream.filter(item =>
       isDevelopmentStage(item.id, presetOfStage(run, item.id))))
     if (development) return development
@@ -75,7 +75,7 @@ export function buildStagePrompt(
   batch?: StageBatchPrompt,
 ): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
-  const requirementsStage = isRequirementsStage(stageId, profile.preset)
+  const requirementsStage = isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
   const batchTaskIds = new Set(batch?.batch.tasks.map(task => task.id) ?? [])
   const batchCriteria = batch
     ? new Set([...batch.batch.tasks.flatMap(task => task.acceptance), ...(batch.unassignedCriteria ?? [])])
@@ -87,16 +87,16 @@ export function buildStagePrompt(
     ? `${clipText(text, CONTEXT_EXCERPT_CHARS)}\n${L(`完整需求上下文：${contextPath}；需要完整细节时请读取，不要把节选当作全文。`, `Full requirement context: ${contextPath}. Read it when complete details matter; never treat the excerpt as the whole document.`)}`
     : text
   const roleStage: RoleStage = requirementsStage ? 'requirements'
-    : isDesignStage(stageId, profile.preset) ? 'design'
-      : isDevelopmentStage(stageId, profile.preset) ? 'development'
-        : isReviewStage(stageId, profile.preset) ? 'review'
-          : isTestingStage(stageId, profile.preset) ? 'testing'
+    : isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) ? 'design'
+      : isDevelopmentStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) ? 'development'
+        : isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) ? 'review'
+          : isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) ? 'testing'
             : 'general'
   const hasEnabledDesign = Object.entries(run.workflow.stages).some(([id, definition]) =>
-    isDesignStage(id, run.agents[definition.agent]?.preset) && definition.enabled,
+    isDesignStage(id, run.agents[definition.agent]?.preset, definition.kind) && definition.enabled,
   )
-  const designSkipped = !isRequirementsStage(stageId, profile.preset)
-    && !isDesignStage(stageId, profile.preset)
+  const designSkipped = !isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
+    && !isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
     && !hasEnabledDesign
   const sections = [
     L(`你是 Helios 工作流中的 ${profile.description}。`, `You are the ${profile.description} in the Helios workflow.`),
@@ -146,10 +146,10 @@ export function buildStagePrompt(
         .at(-1)
       if (!contract) return []
       const undefinedCells = contract.undefinedCells.slice(0, 5).join('；')
-      const readonlyZh = isRequirementsStage(stageId, profile.preset)
+      const readonlyZh = isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
         ? ''
         : ' 该契约由 requirements 定义并只读；不要重新返回 contract，按上游维度 id/取值在 artifact 中逐格说明实现与验证。'
-      const readonlyEn = isRequirementsStage(stageId, profile.preset)
+      const readonlyEn = isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
         ? ''
         : ' This contract is owned by requirements and read-only; do not return a new contract. Use the upstream dimension ids/values for per-cell implementation and verification in the artifact.'
       return [L(
@@ -161,11 +161,11 @@ export function buildStagePrompt(
       `以下缺口包含默认假设或人工选择，请在批准前确认：\n${run.clarifications.map(item => `- ${item.question} → ${item.status === 'answered' ? '人工选择' : '默认'}：${clarificationValue(item)}`).join('\n')}`,
       `The following gaps contain default assumptions or human choices; confirm them before approval:\n${run.clarifications.map(item => `- ${item.question} → ${item.status === 'answered' ? 'human choice' : 'default'}: ${clarificationValue(item)}`).join('\n')}`,
     )] : []),
-    ...(isDesignStage(stageId, profile.preset) && run.spec ? [L(
+    ...(isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && run.spec ? [L(
       `必须返回 coverage.cells，为下列每个端声明 change / no-change / not-applicable 并给出依据：${REQUIRED_ENDS.map(end => `${end}（${endLabel(end, 'zh')}）`).join('、')}。缺少任何一个端都会导致设计阶段失败；标为 no-change 或 not-applicable 时必须写明依据。`,
       `You must return coverage.cells declaring change / no-change / not-applicable with a rationale for every end: ${REQUIRED_ENDS.map(end => `${end} (${endLabel(end, 'en')})`).join(', ')}. A missing end fails the design stage; no-change and not-applicable require a rationale.`,
     )] : []),
-    ...(isDesignStage(stageId, profile.preset) && run.spec?.sources.some(source => source.kind === 'interface-doc') ? [L(
+    ...(isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && run.spec?.sources.some(source => source.kind === 'interface-doc') ? [L(
       '需求链接了接口文档，设计必须返回 interfaces：每个接口给出 name、method、path、auth、request/response 字段（name、type、required、description、example）与错误码；插件会把契约渲染后写回该文档。',
       'The requirement links an interface document, so the design must return interfaces: name, method, path, auth, request/response fields and error codes. The plugin renders the contract into that document.',
     )] : []),
@@ -192,13 +192,13 @@ export function buildStagePrompt(
   }
   const upstreamRequirements = requirementsOutput(run)
   const baselines = upstreamRequirements?.repositoryExclusions ?? []
-  if (!isRequirementsStage(stageId, profile.preset) && baselines.length) {
+  if (!isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && baselines.length) {
     sections.push(L(
       `上游 requirements 标记的只读基线/排除仓库（不要修改，也不要为它们准备改动目标）：\n${baselines.map(item => `- ${item.path}：${item.reason}`).join('\n')}`,
       `Read-only baseline/excluded repositories from the requirements stage (do not modify and do not prepare change targets for them):\n${baselines.map(item => `- ${item.path}: ${item.reason}`).join('\n')}`,
     ))
   }
-  if (isRequirementsStage(stageId, profile.preset) && run.repositoryDiscovery) {
+  if (isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && run.repositoryDiscovery) {
     const discovery = run.repositoryDiscovery
     const catalogDescriptions = discovery.repositories.length <= 40
     const repositories = discovery.repositories.length
@@ -313,7 +313,7 @@ export function buildStagePrompt(
         : `The complete acceptance baseline follows. Return every ID without omissions or additions. The text is provided for review and does not need to be echoed:\n${criteria}`,
     ))
   }
-  if (run.tasks.length && !isDesignStage(stageId, profile.preset) && !batch) {
+  if (run.tasks.length && !isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && !batch) {
     // Later stages run against the approved breakdown, so they receive it as
     // data rather than re-deriving it from the artifact prose.
     const lines: string[] = []
@@ -339,11 +339,11 @@ export function buildStagePrompt(
       return true
     })
     : run.gaps
-  if (gapsForPrompt.length && (isDevelopmentStage(stageId, profile.preset) || isReviewStage(stageId, profile.preset))) {
+  if (gapsForPrompt.length && (isDevelopmentStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) || isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind))) {
     const lines = gapsForPrompt
       .map(gap => `- ${gap.id} [${gap.kind}] (${gap.source}) ${gap.detail}`)
       .join('\n')
-    const review = isReviewStage(stageId, profile.preset)
+    const review = isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
     sections.push(L(
       review
         ? `上一轮评审记录到以下缺口（第 ${run.gaps[0]?.round ?? 1} 轮）。本轮必须逐条复核并在产物中按缺口 ID 写明已解决或仍存在；仍存在的缺口按相同 kind、source、detail 返回以保持 ID，不要换措辞重复计数：\n${lines}`
@@ -353,7 +353,7 @@ export function buildStagePrompt(
         : `The previous review recorded these gaps (round ${run.gaps[0]?.round ?? 1}). Address them one by one and, in the artifact, report the outcome by gap id; state a reason for any gap you deliberately leave unresolved:\n${lines}`,
     ))
   }
-  if (run.clarifications.length && !isRequirementsStage(stageId, profile.preset)) {
+  if (run.clarifications.length && !isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) {
     // The artifact carries these decisions, but handoffs are excerpted; state
     // them again so a clipped artifact cannot drop a confirmed decision.
     const lines = run.clarifications.map(item => `- ${item.id}: ${item.question} → ${clarificationValue(item)}`).join('\n')

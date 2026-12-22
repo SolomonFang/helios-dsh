@@ -83,7 +83,7 @@ export async function enforceDesignGates(
 }
 
 export async function enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput, context: StageGateContext): Promise<void> {
-  const reviewLike = isReviewStage(stageId, profile.preset)
+  const reviewLike = isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
   if (reviewLike && run.coverage) {
     const settings = context.config(agent).checks
     if (settings.enabled) {
@@ -121,7 +121,7 @@ export function enforceContractGate(run: RunSnapshot, stageId: string, profile: 
         '决策表取值组合超过 5000 格，无法完整校验；请缩小取值域或拆分为多张契约后重试。',
         'The decision table exceeds 5,000 combinations and cannot be checked completely. Reduce the value domains or split the contract before retrying.'))
     }
-    if (isRequirementsStage(stageId, profile.preset)) {
+    if (isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) {
       run.clarifications = buildClarifications(aggregated.output.contract, evaluation, language)
     }
     if (evaluation.undefinedCells.length) {
@@ -148,7 +148,7 @@ export function enforceRequirementsChecklist(
   aggregated: AggregatedStageOutput,
   context: StageGateContext,
 ): void {
-  if (!isRequirementsStage(stageId, profile.preset)) return
+  if (!isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) return
   const settings = context.config(agent).checks
   if (!settings.checklist.enabled) return
   const contract = aggregated.output.contract
@@ -179,7 +179,7 @@ export function enforceDesignConsistency(
   aggregated: AggregatedStageOutput,
   context: StageGateContext,
 ): void {
-  if (!isDesignStage(stageId, profile.preset)) return
+  if (!isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) return
   const settings = context.config(agent).checks
   // The breakdown is run data, not a check result, so record it either way.
   // Assign even when empty: a redesign that legitimately drops the breakdown
@@ -245,7 +245,7 @@ export function enforceReviewGaps(
   aggregated: AggregatedStageOutput,
   context: StageGateContext,
 ): void {
-  if (!isReviewStage(stageId, profile.preset)) return
+  if (!isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) return
   const drafts = aggregated.output.gaps ?? []
   if (!drafts.length) {
     if (aggregated.output.outcome === 'changes_requested') {
@@ -312,7 +312,7 @@ export async function enforcePrinciples(
   aggregated: AggregatedStageOutput,
   context: StageGateContext,
 ): Promise<void> {
-  if (!isReviewStage(stageId, profile.preset)) return
+  if (!isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) return
   if (!run.principles.length) return
   const settings = context.config(agent).principles
   if (!settings.enabled) return

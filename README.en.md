@@ -74,6 +74,7 @@ requirements → design → [approval] → development → review → testing �
 - When testing keeps failing or its agent crashes, a paused or failed run can be finished with `/helios skip [reason]`: the workflow follows that stage's `skipTo` (by default, completion), grants no final acceptance, and records the decision in the run's human decision history.
 - Review and testing must match the current code revision; stale evidence is revalidated.
 - Disabled stages jump through `skipTo` without spawning an agent.
+- Custom workflows can set an optional per-stage `kind` (`requirements`/`design`/`development`/`review`/`testing`) to declare stage semantics explicitly; when set it overrides stage-id/preset inference, and when omitted legacy inference applies.
 
 ## Run card
 

@@ -181,7 +181,7 @@ export async function changedCheckpoint(context: ApprovalContext, execution: Sta
       throw new Error(`The checkpoint for ${target.sourcePath} differs from the stage result.`)
     } catch (error) {
       const development = Object.entries(run.workflow.stages).find(([id, stage]) =>
-        isDevelopmentStage(id, run.agents[stage.agent]?.preset) && run.stages[id]?.history.some(item => item.status === 'completed'),
+        isDevelopmentStage(id, run.agents[stage.agent]?.preset, stage.kind) && run.stages[id]?.history.some(item => item.status === 'completed'),
       )
       // Never skip a design approval to repair a checkout before development.
       if (!development) throw error
@@ -243,7 +243,7 @@ export async function approveApproval(context: ApprovalContext, feedback?: strin
   }
   const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback
   const preset = run.agents[definition.agent]?.preset
-  const designApproval = isDesignStage(stageId, preset)
+  const designApproval = isDesignStage(stageId, preset, run.workflow.stages[stageId]?.kind)
   if (designApproval && output.interfaces?.length) {
     await publishForApproval(context, output)
     const hash = hashInterfaces(output.interfaces)

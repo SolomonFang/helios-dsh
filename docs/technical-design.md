@@ -1,6 +1,6 @@
 # Helios 开发链插件 · 技术设计
 
-> 面向维护者。使用者文档见 [readme.md](../readme.md)，能力路线与设计取舍见 [plugin-capability-design.md](./plugin-capability-design.md)。
+> 面向维护者。使用者文档见 [readme.md](../readme.md)，能力路线与设计取舍见 [plugin-capability-design.md](./plugin-capability-design.md)，v2 分层方向与落地进度见 [v2-redesign.md](./v2-redesign.md)。
 
 ## 1. 定位与边界
 
@@ -13,7 +13,8 @@
 | 层 | 模块 | 职责 |
 |---|---|---|
 | 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
-| 编排 | src/runner.ts | `HeliosService`：启动、阶段循环、审批、门禁、聚合、重试、恢复 |
+| 编排 | src/runner.ts、src/core/rework.ts | `HeliosService`：启动、阶段循环、审批、门禁管线调度、聚合、重试、恢复；返工任务集合计算在 `src/core/rework.ts` |
+| 门禁管线 | src/core/gate-pipeline.ts、src/policy/delivery-gates.ts | `PolicyGate` 接口与顺序执行器；`defaultDeliveryGates()` 提供默认 7 项交付门禁，可通过 `HeliosRuntimeOptions.gates` 组合或替换 |
 | 编排辅助 | src/prompt.ts、src/prompt-presets.ts、src/roles.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建与内置提示词预设、角色规范化与分工指引、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
 | 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
 | 身份 | src/identity.ts、src/identity-git.ts | 标题解析与旧快照的分支候选、祖先校验辅助 |
@@ -40,7 +41,8 @@ requirements → design → [人工批准] → development → review → testin
                   ↑ rejectTo=design        ↑ changes_requested    ↑ failed
 ```
 
-- 阶段定义：`agent`、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
+- 阶段定义：`agent`、`kind`（可选，显式声明 `requirements`/`design`/`development`/`review`/`testing` 语义）、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
+- 阶段语义解析（`src/stage-kind.ts`）：声明了 `kind` 以它为准；未声明时按旧规则匹配阶段 id 或 `helios-*` preset，兼容历史快照与配置。
 - 控制目标：`@complete`、`@pause`、`@fail` 或下一阶段 id。
 - `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试；测试阶段反复失败或 Agent 异常时，也可用 `/helios skip [原因]` 人工跳过测试。
 - 人工跳过测试只允许在运行暂停或失败、当前阶段为测试时执行：阶段记为 `completed` 并写入 `stages.<id>.skip`（目标与原因），按该阶段 `skipTo` 继续（缺省 `@complete`），同时写入一条 `action=skipped` 的人工决策。它不授予最终验收，验收缺口仍会列出未执行测试或未最终验收；同一运行后续再次进入该阶段时仍按跳过目标处理。

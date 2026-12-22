@@ -87,6 +87,7 @@ dsh plugin --profile web add "$PWD"
 - 测试阶段异常或反复失败时，运行暂停或失败后可用 `/helios skip [原因]` 人工跳过测试：流程按该阶段的 `skipTo` 继续（默认直接结束），不授予最终验收，决定写入人工决策记录。
 - 评审与测试必须针对当前代码版本；版本过期会先重新验证。
 - 关闭的节点按 `skipTo` 跳转，不启动对应 Agent。
+- 自定义流程可在阶段上声明可选 `kind`（`requirements`/`design`/`development`/`review`/`testing`）显式指定阶段语义：填写后优先于阶段 id 和 Agent preset 推断，未填写时保持原有推断规则。
 
 ## 运行卡片
 

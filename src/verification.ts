@@ -9,7 +9,9 @@ export function approvalGateApplies(definition: WorkflowStage, outcome: string):
 
 /** Stage identity used by verification: a renamed stage keeps the testing preset or agent id. */
 export function isTestingStageId(run: Pick<RunSnapshot, 'workflow' | 'agents'>, id: string): boolean {
-  const agent = run.workflow.stages[id]?.agent
+  const stage = run.workflow.stages[id]
+  if (stage?.kind) return stage.kind === 'testing'
+  const agent = stage?.agent
   return id === 'testing' || agent === 'testing' || run.agents[agent ?? '']?.preset === 'helios-testing'
 }
 

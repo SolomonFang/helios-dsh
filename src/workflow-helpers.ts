@@ -77,7 +77,7 @@ export function transition(run: RunSnapshot, outcome: string): string {
 }
 
 export function flagUnverifiedCrossEnd(run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): void {
-  if (isRequirementsStage(stageId, profile.preset) && aggregated.output.outcome === 'needs_clarification') {
+  if (isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && aggregated.output.outcome === 'needs_clarification') {
     // Pausing for a human is legitimate, but a cross-platform question left
     // unverified should at least be visible on the card.
     const signal = runCrossEndSignal(run)
