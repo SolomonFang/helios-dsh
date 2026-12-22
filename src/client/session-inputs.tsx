@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HeliosTranslate } from './copy.js'
+import { Icon } from './icons.js'
 
 export type StartRole = 'frontend' | 'backend' | 'fullstack'
 
@@ -50,7 +51,9 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
   const visible = Boolean(sessionId) && preset === 'helios'
   const [state, setState] = useState<SessionStartOptionsState | null>(null)
   const [branchData, setBranchData] = useState<WorkspaceBranchesState>({ currentBranch: null, branches: [] })
+  const [branchesLoading, setBranchesLoading] = useState(false)
   const [branchToken, setBranchToken] = useState(0)
+  const [loadToken, setLoadToken] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [attention, setAttention] = useState(0)
@@ -65,12 +68,19 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
       value => { if (alive && requestVersion.current === version) setState(value) },
       cause => { if (alive && requestVersion.current === version) setError(cause instanceof Error ? cause.message : String(cause)) },
     )
-    void branches(sessionId).then(
-      value => { if (alive && requestVersion.current === version) setBranchData(value) },
-      () => {},
-    )
     return () => { alive = false }
-  }, [branchToken, branches, load, sessionId, visible])
+  }, [load, loadToken, sessionId, visible])
+
+  useEffect(() => {
+    if (!visible) return
+    let alive = true
+    setBranchesLoading(true)
+    void branches(sessionId).then(
+      value => { if (alive) setBranchData(value) },
+      () => {},
+    ).finally(() => { if (alive) setBranchesLoading(false) })
+    return () => { alive = false }
+  }, [branchToken, branches, sessionId, visible])
 
   useEffect(() => {
     if (!visible) return
@@ -117,55 +127,78 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
   ])]
 
   return (
-    <div className="helios-start-bar" aria-label={t('startInputs.aria')} aria-busy={saving}>
-      <label className="helios-start-field">
-        <span className="helios-start-label">{t('startInputs.role')}</span>
-        <select
-          className="helios-start-select"
-          aria-label={t('startInputs.roleAria')}
-          value={state?.role ?? ''}
-          disabled={!state || saving}
-          onChange={event => update({ role: event.currentTarget.value === '' ? null : event.currentTarget.value as StartRole })}
-        >
-          <option value="">
-            {state?.defaultRole ? t('startInputs.roleDefault', { role: roleText(t, state.defaultRole) }) : t('startInputs.roleUnset')}
-          </option>
-          {roles.map(role => <option key={role} value={role}>{roleText(t, role)}</option>)}
-        </select>
-      </label>
-      <label className="helios-start-field">
-        <span className="helios-start-label">{t('startInputs.branch')}</span>
-        <select
-          className="helios-start-select"
-          aria-label={t('startInputs.branchAria')}
-          value={state?.baseBranch ?? ''}
-          disabled={!state || saving}
-          onChange={event => update({ baseBranch: event.currentTarget.value || null })}
-        >
-          <option value="">{t('startInputs.branchUnset')}</option>
-          {options.map(branch => (
-            <option key={branch} value={branch}>
-              {branch}{branch === branchData.currentBranch ? ` · ${t('startInputs.currentBranch')}` : ''}
+    <div className="helios-themed helios-start-bar" aria-label={t('startInputs.aria')} aria-busy={saving}>
+      <div className="helios-start-group">
+        <label className="helios-start-chip" title={t('startInputs.roleAria')}>
+          <Icon name="user" size={13} className="helios-start-icon" />
+          <span className="helios-start-label">{t('startInputs.role')}</span>
+          <select
+            className="helios-start-select"
+            aria-label={t('startInputs.roleAria')}
+            value={state?.role ?? ''}
+            disabled={!state || saving}
+            onChange={event => update({ role: event.currentTarget.value === '' ? null : event.currentTarget.value as StartRole })}
+          >
+            <option value="">
+              {state?.defaultRole ? t('startInputs.roleDefault', { role: roleText(t, state.defaultRole) }) : t('startInputs.roleUnset')}
             </option>
-          ))}
-        </select>
-      </label>
-      <button
-        type="button"
-        className="helios-start-refresh"
-        aria-label={t('startInputs.refreshBranches')}
-        title={t('startInputs.refreshBranches')}
-        disabled={saving}
-        onClick={() => setBranchToken(token => token + 1)}
-      >↻</button>
+            {roles.map(role => <option key={role} value={role}>{roleText(t, role)}</option>)}
+          </select>
+          <Icon name="chevron" size={12} className="helios-start-chevron" />
+        </label>
+
+        <div className="helios-start-branch-group">
+          <label className="helios-start-chip" title={t('startInputs.branchAria')}>
+            <Icon name="branch" size={14} className="helios-start-icon" />
+            <span className="helios-start-label">{t('startInputs.branch')}</span>
+            <select
+              className="helios-start-select"
+              aria-label={t('startInputs.branchAria')}
+              value={state?.baseBranch ?? ''}
+              disabled={!state || saving}
+              onChange={event => update({ baseBranch: event.currentTarget.value || null })}
+            >
+              <option value="">{t('startInputs.branchUnset')}</option>
+              {options.map(branch => (
+                <option key={branch} value={branch}>
+                  {branch}{branch === branchData.currentBranch ? ` · ${t('startInputs.currentBranch')}` : ''}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron" size={12} className="helios-start-chevron" />
+          </label>
+
+          <button
+            type="button"
+            className="helios-start-refresh"
+            aria-label={t('startInputs.refreshBranches')}
+            title={t('startInputs.refreshBranches')}
+            data-loading={branchesLoading ? 'true' : undefined}
+            disabled={saving || branchesLoading}
+            onClick={() => setBranchToken(token => token + 1)}
+          >
+            <Icon name="refresh" size={14} />
+          </button>
+        </div>
+      </div>
+
       {attention > 0 ? (
-        <span className="helios-start-attention" role="status">{t('startInputs.attention', { count: attention })}</span>
+        <span className="helios-start-attention" role="status" title={t('startInputs.attentionHint')}>
+          <Icon name="bell" size={12} />
+          {t('startInputs.attention', { count: attention })}
+        </span>
       ) : null}
       {saving ? <span className="helios-start-status" role="status">{t('startInputs.saving')}</span> : null}
       {error ? (
         <span className="helios-start-error" role="alert">
           {t('startInputs.loadOrSaveFailed', { message: error })}
-          {!state ? <button type="button" className="helios-start-refresh" onClick={() => setBranchToken(token => token + 1)}>{t('startInputs.retry')}</button> : null}
+          {!state ? (
+            <button
+              type="button"
+              className="helios-start-retry"
+              onClick={() => { setLoadToken(token => token + 1); setBranchToken(token => token + 1) }}
+            >{t('startInputs.retry')}</button>
+          ) : null}
         </span>
       ) : null}
     </div>
