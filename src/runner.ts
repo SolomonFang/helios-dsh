@@ -285,8 +285,8 @@ export class HeliosService extends TypertRemoteService {
       const rawRole = (typeof intake?.role === 'string' && intake.role.trim()) || saved.role || this.options.defaultRole?.() || ''
       if (!rawRole) {
         throw new Error(pick(language,
-          '进入 Helios 开发链前必须确认当前用户角色（前端 frontend、后端 backend、全栈 fullstack）。可在输入框上方的启动参数栏选择，或在设置中配置默认角色。',
-          'Confirm the current user role (frontend, backend or fullstack) before starting. Pick it in the session start bar above the composer or configure a default role in Settings.',
+          '进入 Helios 开发链前必须确认当前用户角色（前端 frontend、后端 backend、全栈 fullstack）。可在输入框工具行（「完全权限」旁）的角色选择里指定，或在设置中配置默认角色。',
+          'Confirm the current user role (frontend, backend or fullstack) before starting. Pick it in the session start bar in the composer tool row, or configure a default role in Settings.',
         ))
       }
       const role = normalizeUserRole(rawRole)
@@ -299,8 +299,8 @@ export class HeliosService extends TypertRemoteService {
       const rawBranch = (typeof intake?.baseBranch === 'string' && intake.baseBranch.trim()) || saved.baseBranch || ''
       if (!rawBranch) {
         throw new Error(pick(language,
-          '进入 Helios 开发链前必须确认本次基于哪个分支开发（base_branch）。请在输入框上方的启动参数栏选择分支，或先询问用户；不要自行默认当前分支。',
-          'Confirm which branch this run is based on (base_branch) in the session start bar above the composer, or ask the user; never assume the current branch.',
+          '进入 Helios 开发链前必须确认本次基于哪个分支开发（base_branch）。请在输入框工具行的基线分支控件里选择分支，或先询问用户；不要自行默认当前分支。',
+          'Confirm which branch this run is based on (base_branch) in the session start bar in the composer tool row, or ask the user; never assume the current branch.',
         ))
       }
       const baseBranch = normalizeBaseBranch(rawBranch)

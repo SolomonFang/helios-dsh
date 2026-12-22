@@ -28,12 +28,20 @@ interface SessionListSnapshotView {
 
 type SelectorHook<Snapshot> = <Selected>(selector: (snapshot: Snapshot) => Selected) => Selected
 
+/** Role and base-branch controls that sit beside the composer's mode selection. */
 export interface SessionInputsProps {
   sessionId: string
   useSessions?: SelectorHook<SessionListSnapshotView>
   load: (sessionId: string) => Promise<SessionStartOptionsState>
   save: (sessionId: string, patch: SessionStartOptionsPatch) => Promise<SessionStartOptionsState>
   branches: (sessionId: string) => Promise<WorkspaceBranchesState>
+  t: HeliosTranslate
+}
+
+/** Cross-session attention count rendered before the composer's model selector. */
+export interface SessionAttentionProps {
+  sessionId: string
+  useSessions?: SelectorHook<SessionListSnapshotView>
   attentionCount: (sessionId: string) => Promise<number>
   t: HeliosTranslate
 }
@@ -44,11 +52,20 @@ function roleText(t: HeliosTranslate, role: StartRole): string {
   return t(`card.role.${role}`)
 }
 
-export function HeliosSessionInputs({ sessionId, useSessions, load, save, branches, attentionCount, t }: SessionInputsProps) {
+/**
+ * Helios controls only belong to sessions started from the Helios preset. The
+ * answer arrives from the session list projection, so a control mounted while
+ * the preset is still unknown renders nothing and waits for the next snapshot.
+ */
+function useHeliosPreset(useSessions: SessionInputsProps['useSessions'], sessionId: string): boolean {
   const preset = useSessions
     ? useSessions(sessions => sessions.byId[sessionId]?.projectionValues?.agentPreset)
     : undefined
-  const visible = Boolean(sessionId) && preset === 'helios'
+  return Boolean(sessionId) && preset === 'helios'
+}
+
+export function HeliosSessionInputs({ sessionId, useSessions, load, save, branches, t }: SessionInputsProps) {
+  const visible = useHeliosPreset(useSessions, sessionId)
   const [state, setState] = useState<SessionStartOptionsState | null>(null)
   const [branchData, setBranchData] = useState<WorkspaceBranchesState>({ currentBranch: null, branches: [] })
   const [branchesLoading, setBranchesLoading] = useState(false)
@@ -56,7 +73,6 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
   const [loadToken, setLoadToken] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [attention, setAttention] = useState(0)
   const requestVersion = useRef(0)
 
   useEffect(() => {
@@ -81,6 +97,96 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
     ).finally(() => { if (alive) setBranchesLoading(false) })
     return () => { alive = false }
   }, [branchToken, branches, sessionId, visible])
+
+  const update = useCallback((patch: SessionStartOptionsPatch) => {
+    if (saving) return
+    setSaving(true)
+    setError('')
+    void save(sessionId, patch).then(
+      value => setState(value),
+      cause => setError(cause instanceof Error ? cause.message : String(cause)),
+    ).finally(() => setSaving(false))
+  }, [save, saving, sessionId])
+
+  if (!visible) return null
+
+  const options = [...new Set([
+    ...(branchData.currentBranch ? [branchData.currentBranch] : []),
+    ...branchData.branches,
+    ...(state?.baseBranch ? [state.baseBranch] : []),
+  ])]
+  const errorText = error ? t('startInputs.loadOrSaveFailed', { message: error }) : ''
+
+  return (
+    <div className="helios-themed helios-start-tools" aria-label={t('startInputs.aria')} aria-busy={saving}>
+      <label className="helios-start-chip" title={t('startInputs.roleAria')}>
+        <Icon name="user" size={16} className="helios-start-icon" />
+        <select
+          className="helios-start-select"
+          aria-label={t('startInputs.roleAria')}
+          value={state?.role ?? ''}
+          disabled={!state || saving}
+          onChange={event => update({ role: event.currentTarget.value === '' ? null : event.currentTarget.value as StartRole })}
+        >
+          <option value="">
+            {state?.defaultRole ? t('startInputs.roleDefault', { role: roleText(t, state.defaultRole) }) : t('startInputs.roleUnset')}
+          </option>
+          {roles.map(role => <option key={role} value={role}>{roleText(t, role)}</option>)}
+        </select>
+        <Icon name="chevron" size={12} className="helios-start-chevron" />
+      </label>
+
+      <label className="helios-start-chip" title={t('startInputs.branchAria')}>
+        <Icon name="branch" size={16} className="helios-start-icon" />
+        <select
+          className="helios-start-select"
+          aria-label={t('startInputs.branchAria')}
+          value={state?.baseBranch ?? ''}
+          disabled={!state || saving}
+          onChange={event => update({ baseBranch: event.currentTarget.value || null })}
+        >
+          <option value="">{t('startInputs.branchUnset')}</option>
+          {options.map(branch => (
+            <option key={branch} value={branch}>
+              {branch}{branch === branchData.currentBranch ? ` · ${t('startInputs.currentBranch')}` : ''}
+            </option>
+          ))}
+        </select>
+        <Icon name="chevron" size={12} className="helios-start-chevron" />
+      </label>
+
+      <button
+        type="button"
+        className="helios-start-refresh"
+        aria-label={t('startInputs.refreshBranches')}
+        title={t('startInputs.refreshBranches')}
+        data-loading={branchesLoading ? 'true' : undefined}
+        disabled={saving || branchesLoading}
+        onClick={() => setBranchToken(token => token + 1)}
+      >
+        <Icon name="refresh" size={15} />
+      </button>
+
+      {saving ? <span className="helios-start-status" role="status">{t('startInputs.saving')}</span> : null}
+      {errorText ? (
+        <span className="helios-start-error" role="alert" title={errorText}>
+          <span className="helios-start-error-text">{errorText}</span>
+          {!state ? (
+            <button
+              type="button"
+              className="helios-start-retry"
+              onClick={() => { setLoadToken(token => token + 1); setBranchToken(token => token + 1) }}
+            >{t('startInputs.retry')}</button>
+          ) : null}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+export function HeliosAttentionBadge({ sessionId, useSessions, attentionCount, t }: SessionAttentionProps) {
+  const visible = useHeliosPreset(useSessions, sessionId)
+  const [attention, setAttention] = useState(0)
 
   useEffect(() => {
     if (!visible) return
@@ -108,99 +214,12 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
     return () => { disposed = true; if (timer) clearTimeout(timer) }
   }, [attentionCount, sessionId, visible])
 
-  const update = useCallback((patch: SessionStartOptionsPatch) => {
-    if (saving) return
-    setSaving(true)
-    setError('')
-    void save(sessionId, patch).then(
-      value => setState(value),
-      cause => setError(cause instanceof Error ? cause.message : String(cause)),
-    ).finally(() => setSaving(false))
-  }, [save, saving, sessionId])
-
-  if (!visible) return null
-
-  const options = [...new Set([
-    ...(branchData.currentBranch ? [branchData.currentBranch] : []),
-    ...branchData.branches,
-    ...(state?.baseBranch ? [state.baseBranch] : []),
-  ])]
+  if (!visible || attention <= 0) return null
 
   return (
-    <div className="helios-themed helios-start-bar" aria-label={t('startInputs.aria')} aria-busy={saving}>
-      <div className="helios-start-group">
-        <label className="helios-start-chip" title={t('startInputs.roleAria')}>
-          <Icon name="user" size={13} className="helios-start-icon" />
-          <span className="helios-start-label">{t('startInputs.role')}</span>
-          <select
-            className="helios-start-select"
-            aria-label={t('startInputs.roleAria')}
-            value={state?.role ?? ''}
-            disabled={!state || saving}
-            onChange={event => update({ role: event.currentTarget.value === '' ? null : event.currentTarget.value as StartRole })}
-          >
-            <option value="">
-              {state?.defaultRole ? t('startInputs.roleDefault', { role: roleText(t, state.defaultRole) }) : t('startInputs.roleUnset')}
-            </option>
-            {roles.map(role => <option key={role} value={role}>{roleText(t, role)}</option>)}
-          </select>
-          <Icon name="chevron" size={12} className="helios-start-chevron" />
-        </label>
-
-        <div className="helios-start-branch-group">
-          <label className="helios-start-chip" title={t('startInputs.branchAria')}>
-            <Icon name="branch" size={14} className="helios-start-icon" />
-            <span className="helios-start-label">{t('startInputs.branch')}</span>
-            <select
-              className="helios-start-select"
-              aria-label={t('startInputs.branchAria')}
-              value={state?.baseBranch ?? ''}
-              disabled={!state || saving}
-              onChange={event => update({ baseBranch: event.currentTarget.value || null })}
-            >
-              <option value="">{t('startInputs.branchUnset')}</option>
-              {options.map(branch => (
-                <option key={branch} value={branch}>
-                  {branch}{branch === branchData.currentBranch ? ` · ${t('startInputs.currentBranch')}` : ''}
-                </option>
-              ))}
-            </select>
-            <Icon name="chevron" size={12} className="helios-start-chevron" />
-          </label>
-
-          <button
-            type="button"
-            className="helios-start-refresh"
-            aria-label={t('startInputs.refreshBranches')}
-            title={t('startInputs.refreshBranches')}
-            data-loading={branchesLoading ? 'true' : undefined}
-            disabled={saving || branchesLoading}
-            onClick={() => setBranchToken(token => token + 1)}
-          >
-            <Icon name="refresh" size={14} />
-          </button>
-        </div>
-      </div>
-
-      {attention > 0 ? (
-        <span className="helios-start-attention" role="status" title={t('startInputs.attentionHint')}>
-          <Icon name="bell" size={12} />
-          {t('startInputs.attention', { count: attention })}
-        </span>
-      ) : null}
-      {saving ? <span className="helios-start-status" role="status">{t('startInputs.saving')}</span> : null}
-      {error ? (
-        <span className="helios-start-error" role="alert">
-          {t('startInputs.loadOrSaveFailed', { message: error })}
-          {!state ? (
-            <button
-              type="button"
-              className="helios-start-retry"
-              onClick={() => { setLoadToken(token => token + 1); setBranchToken(token => token + 1) }}
-            >{t('startInputs.retry')}</button>
-          ) : null}
-        </span>
-      ) : null}
-    </div>
+    <span className="helios-themed helios-start-attention" role="status" title={t('startInputs.attentionHint')}>
+      <Icon name="bell" size={12} />
+      {t('startInputs.attention', { count: attention })}
+    </span>
   )
 }

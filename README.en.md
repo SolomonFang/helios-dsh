@@ -19,10 +19,10 @@ Targets DSH `>=0.3.0-rc.2 <0.4.0` (Cordis 4.2 / React 19). For offline installs,
 
 1. Open **Settings → Helios delivery chain → Workflow** and set **Default operator role** once (frontend, backend or full-stack). Review quality gates, repository registry, external integrations and isolation on the Quick start tab.
 2. Create a task and select the **Helios 开发链** (`helios`) preset (auto-dispatch is off by default; it can be enabled in Settings).
-3. Use the **session start bar** right above the composer to pick the role and local base branch for this session. It stays visible after the session starts; edits apply to the **next** run started in the session. The bar also shows how many runs across sessions are waiting for human action.
+3. Use the **session start controls** in the composer tool row, on the same line as the access-mode selector, to pick the role and local base branch for this session. They stay visible after the session starts; edits apply to the **next** run started in the session. A status badge on that row reports how many runs across sessions are waiting for human action.
 4. Type the full task (or run `/helios run [--role <role>] [--branch <branch>] <task>`). The main agent extracts requirement id, 6-digit iteration id, title and platform when available and calls `helios_start`.
-   - Role resolution: explicit tool argument → session start bar → Profile `defaultRole`.
-   - Base branch resolution: explicit tool argument → session start bar. It never silently defaults to the checked-out branch; if missing, the host asks the model to ask you for just that missing input.
+   - Role resolution: explicit tool argument → session start options → Profile `defaultRole`.
+   - Base branch resolution: explicit tool argument → session start options. It never silently defaults to the checked-out branch; if missing, the host asks the model to ask you for just that missing input.
    - Confirmed role and branch are remembered back to the session bar for subsequent runs.
 5. Review stage artifacts, approve the design, resolve failures and apply or discard the isolated delivery from the run card. Review the acceptance gaps in the result summary: **workflow completion is not accepted delivery**.
 
@@ -37,7 +37,7 @@ Targets DSH `>=0.3.0-rc.2 <0.4.0` (Cordis 4.2 / React 19). For offline installs,
 
 | Command | Purpose |
 |---|---|
-| `/helios run [--role <role>] [--branch <branch>] [--workflow <id>] <task>` | Start a run (role/branch fall back to the session start bar and default role; `--mode fast\|strict` has been removed) |
+| `/helios run [--role <role>] [--branch <branch>] [--workflow <id>] <task>` | Start a run (role/branch fall back to the session start options and default role; `--mode fast\|strict` has been removed) |
 | `/helios status` / `runs` / `attention` / `summary` / `artifact` | Inspect runs and artifacts |
 | `/helios approve [feedback]` / `reject <feedback>` / `clarify <json>` | Human gate decisions |
 | `/helios pause` / `resume` / `retry` / `skip` / `cancel` | Run controls (`skip` skips testing only when testing is paused or failed, without a testing verdict or final acceptance) |

@@ -8,7 +8,7 @@
 - 模型只负责阶段内的分析、设计与编码；每个阶段是独立的子 Agent 会话，返回结构化输出。
 - 审批、驳回、暂停、恢复、重试、跳过测试、取消、应用、丢弃等控制动作只通过人类 UI 或 Slash Command 触发，模型侧无对应工具。
 - **内部适用阶段**：面向本团队单个操作者驱动多个专业 Agent，统一执行一套团队 SOP 流程。不再提供 `minimal` 策略档、`fast`/`strict` 交付模式、展示性泳道或本地预览服务；新运行快照恒写 `mode: 'standard'`。
-- 需求迭代号按内部 **6 位数字**校验（`src/identity.ts`）；基线分支必须由显式参数或会话启动参数栏确认，不默认取当前检出分支。
+- 需求迭代号按内部 **6 位数字**校验（`src/identity.ts`）；基线分支必须由显式参数或会话启动参数确认，不默认取当前检出分支。
 - **非目标**：不做跨机器多人实时协同与多人审批矩阵，不做生产环境部署，不做模型自动审批或自动跳过人工门禁。
 
 ## 2. 总体架构
@@ -34,7 +34,7 @@
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
 | 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）、会话启动参数（`session_start_options`）与会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
 | 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
-| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、常驻会话启动参数栏（`conversation.input.dock`） |
+| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、常驻会话启动参数控件（`conversation.input.left`）与待人工处理徽章（`conversation.input.right`） |
 
 子 Agent 由 `src/core/stage-executor.ts` 的 `StageExecutor` 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
 
@@ -87,7 +87,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### G0 身份与需求卡
 
-- 角色与基线分支解析：主 AI 调用 `helios_start`、用户执行 `/helios run` 时可显式传 `role` 与 `base_branch`，也可省略走宿主回退。角色按「显式参数 > 会话启动参数栏（`session_start_options` 表）> Profile `defaultRole`」解析；基线分支按「显式参数 > 会话启动参数栏」解析，不默认当前检出分支。仍缺失或非法时拒绝创建运行并给出具体缺失项。启动成功后把本次 `role` 与 `baseBranch` 回写 `session_start_options` 供本会话后续运行复用。角色归一化后写入 `run.role`，各阶段按角色注入 `roleGuidance`（冲突修复提示词不注入）。
+- 角色与基线分支解析：主 AI 调用 `helios_start`、用户执行 `/helios run` 时可显式传 `role` 与 `base_branch`，也可省略走宿主回退。角色按「显式参数 > 会话启动参数（`session_start_options` 表）> Profile `defaultRole`」解析；基线分支按「显式参数 > 会话启动参数」解析，不默认当前检出分支。仍缺失或非法时拒绝创建运行并给出具体缺失项。启动成功后把本次 `role` 与 `baseBranch` 回写 `session_start_options` 供本会话后续运行复用。角色归一化后写入 `run.role`，各阶段按角色注入 `roleGuidance`（冲突修复提示词不注入）。
 - 基线分支校验：主仓库是 Git 仓库时，`base_branch` 必须是本地存在且有提交的分支；需求阶段选定改动仓库后，每个目标仓库在切 Worktree 前再次校验该分支。非 Git 目录保留原有回退告警；关闭隔离或工作区脏且当前检出不是所选分支时拒绝准备目标。
 - 主 AI 建卡前分析需求并提取结构化字段 `requirement_id` / `iteration_id` / `requirement_title` / `platform`，通过 `helios_start` 传入；Host 校验三者（需求号、迭代号、标题）完整且合法，拒绝半套字段并规范化。
 - 文本标题解析（可配置正则，必须有 `req`/`iter` 命名分组）只在调用方未提供结构化身份字段时作为直接命令/历史记录兜底；身份缺失时按 `identity.require` 决定是否阻塞。
@@ -171,9 +171,9 @@ workflows:{ <id>: { entry, stages } }
 
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。项目只开启 `spec` 或 `publish` 而未显式写 `cli` 时，生效的内置默认 CLI 同样作为项目声明参与授权。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
-- 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入。角色可通过 Profile 设置 `defaultRole`（默认未设置）提供默认值，基线分支不提供配置默认值；两者都可通过会话启动参数栏预选并持久化在 `session_start_options` 表。
+- 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入。角色可通过 Profile 设置 `defaultRole`（默认未设置）提供默认值，基线分支不提供配置默认值；两者都可通过会话启动参数预选并持久化在 `session_start_options` 表。
 - Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认操作者角色、隔离策略、并发数（`profile` 与 `defaultMode` 字段仅为已存配置兼容保留 schema 占位，代码不读取）。
-- 会话启动参数保存在同一 SQLite 的 `session_start_options` 表，按 `session_id` 唯一；前端常驻组件 `HeliosSessionInputs` 挂在 `conversation.input.dock` 插槽，仅 preset 为 `helios` 时显示，并展示跨会话待人工处理数。远程方法为 `sessionStartOptions` / `setSessionStartOptions` / `workspaceBranches`（替代已删除的 `sessionDeliveryMode` / `setSessionDeliveryMode`）。旧的 `session_delivery_modes` 表不再读写。
+- 会话启动参数保存在同一 SQLite 的 `session_start_options` 表，按 `session_id` 唯一；前端常驻组件 `HeliosSessionInputs` 挂在 `conversation.input.left` 插槽，与 composer 的权限模式选择处于同一行；跨会话待人工处理数由 `HeliosAttentionBadge` 渲染在 `conversation.input.right` 插槽，位于模型选择器之前。两者都只在 preset 为 `helios` 时显示。远程方法为 `sessionStartOptions` / `setSessionStartOptions` / `workspaceBranches`（替代已删除的 `sessionDeliveryMode` / `setSessionDeliveryMode`）。旧的 `session_delivery_modes` 表不再读写。
 - 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`），`text` 为动态函数：仅当会话 preset 为 `helios`/`helios-*`、根会话 preset 为 `helios`（覆盖自定义 preset 的阶段子 Agent）或会话 cwd 位于 `$DSH_HOME/helios-worktrees` 下时返回校准文本，其余返回空串（DSH 对新空串段不会提交准入），不再污染非 Helios 普通会话。它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
 - 这段要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
 - 根 Agent 工具可见性：只有 `currentPreset === 'helios'` 或开启 `autoDispatch` 时才挂载 `helios_start`、`helios_status`、`helios_list`、`helios_artifact`、`helios_git_diff`；普通模式且未开自动派工时根 Agent 没有任何 `helios_*` 工具。阶段子 Agent 的 `helios_git_diff` 仍按 preset/Worktree/target 规则授予。`helios_start` 的 `role`/`base_branch` 参数可选（省略时走上述宿主回退），不再有 `mode` 参数。

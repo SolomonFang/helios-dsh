@@ -135,7 +135,8 @@ describe('client entry', () => {
     expect(slots).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'conversation.chat.node', key: 'helios-run', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.view', id: 'helios-runs', locale: 'helios' }),
-      expect.objectContaining({ name: 'conversation.input.dock', id: 'helios-session-inputs', locale: 'helios' }),
+      expect.objectContaining({ name: 'conversation.input.left', id: 'helios-session-inputs', locale: 'helios' }),
+      expect.objectContaining({ name: 'conversation.input.right', id: 'helios-session-attention', locale: 'helios' }),
       expect.objectContaining({ name: 'settings.section', id: 'helios', locale: 'helios' }),
     ]))
     // The header utilities slot does not receive navigation actions from the

@@ -96,13 +96,20 @@ export interface SessionStartOptionsPatch {
   baseBranch?: string | null
 }
 
-/** Session start inputs bar rendered above the composer for Helios sessions. */
+/** Role and base-branch controls rendered in the composer tool row for Helios sessions. */
 export declare function HeliosSessionInputs(props: {
   sessionId: string
   useSessions?: unknown
   load: (sessionId: string) => Promise<SessionStartOptionsState>
   save: (sessionId: string, patch: SessionStartOptionsPatch) => Promise<SessionStartOptionsState>
   branches: (sessionId: string) => Promise<{ currentBranch: string | null; branches: string[] }>
+  t: Translate
+}): ReactElement | null
+
+/** Waiting-count badge rendered before the composer model selector for Helios sessions. */
+export declare function HeliosAttentionBadge(props: {
+  sessionId: string
+  useSessions?: unknown
   attentionCount: (sessionId: string) => Promise<number>
   t: Translate
 }): ReactElement | null

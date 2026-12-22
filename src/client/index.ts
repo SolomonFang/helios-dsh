@@ -17,14 +17,22 @@ import { setActiveLocale, type HeliosTranslate } from './copy.js'
 import { dictionaries, HELIOS_LOCALE } from './locales/index.js'
 import { HeliosRunCard, runNodeDefinition, type RunCommandExecutor } from './run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
-import { HeliosSessionInputs, type SessionInputsProps, type SessionStartOptionsPatch, type SessionStartOptionsState, type WorkspaceBranchesState } from './session-inputs.js'
+import {
+  HeliosAttentionBadge, HeliosSessionInputs,
+  type SessionAttentionProps, type SessionInputsProps, type SessionStartOptionsPatch,
+  type SessionStartOptionsState, type WorkspaceBranchesState,
+} from './session-inputs.js'
 import { ensureThemedControlStyles } from './theme.js'
 import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
 
 export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
 export { HeliosSettings } from './settings.js'
-export { HeliosSessionInputs, type SessionStartOptionsPatch, type SessionStartOptionsState, type WorkspaceBranchesState } from './session-inputs.js'
+export {
+  HeliosAttentionBadge, HeliosSessionInputs,
+  type SessionAttentionProps, type SessionStartOptionsPatch, type SessionStartOptionsState,
+  type WorkspaceBranchesState,
+} from './session-inputs.js'
 
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
@@ -93,8 +101,11 @@ export function apply(ctx: Context): void {
       unwrap(await remote.setSessionStartOptions(sessionId as SessionId, patch))
     const loadBranches = async (sessionId: string): Promise<WorkspaceBranchesState> =>
       unwrap(await remote.workspaceBranches(sessionId as SessionId))
-    scope.slots.inject('conversation.input.dock', () => scope.slots.register({
-      name: 'conversation.input.dock',
+    // The start options ride the composer tool row beside the power mode
+    // selection instead of a strip above the card, so the role and branch
+    // chips share that row's height and spacing.
+    scope.slots.inject('conversation.input.left', () => scope.slots.register({
+      name: 'conversation.input.left',
       id: 'helios-session-inputs',
       order: 10,
       locale: HELIOS_LOCALE,
@@ -112,6 +123,27 @@ export function apply(ctx: Context): void {
         load: loadStartOptions,
         save: saveStartOptions,
         branches: loadBranches,
+        t: runtime.t ?? t,
+      })
+    }))
+    // The waiting count is a status badge, and the right-hand cluster already
+    // reads as status (model plus submit), so it lands before the model seat.
+    scope.slots.inject('conversation.input.right', () => scope.slots.register({
+      name: 'conversation.input.right',
+      id: 'helios-session-attention',
+      order: 10,
+      locale: HELIOS_LOCALE,
+    }, (props) => {
+      const runtime = props as unknown as {
+        sessionId?: string
+        session?: { readonly id?: unknown }
+        useSessions?: SessionAttentionProps['useSessions']
+        t?: HeliosTranslate
+      }
+      const sessionId = String(runtime.sessionId ?? runtime.session?.id ?? '')
+      return createElement(HeliosAttentionBadge, {
+        sessionId,
+        ...(runtime.useSessions ? { useSessions: runtime.useSessions } : {}),
         attentionCount: async (id: string) => unwrap(await remote.attentionCount(id as SessionId)),
         t: runtime.t ?? t,
       })

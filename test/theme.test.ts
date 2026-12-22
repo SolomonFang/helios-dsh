@@ -19,10 +19,13 @@ describe('themed control styles', () => {
     expect(deliveryStyles).toContain('.helios-integration-notice {')
   })
 
-  it('keeps the session start bar compact and wraps on narrow widths', () => {
-    expect(sessionInputStyles).toMatch(/\.helios-start-bar\s*\{[^}]*flex-wrap:\s*wrap;/s)
+  it('keeps the session start controls on the composer tool row geometry', () => {
+    expect(sessionInputStyles).toMatch(/\.helios-start-chip\s*\{[^}]*height:\s*28px;/s)
+    expect(sessionInputStyles).toMatch(/\.helios-start-chip\s*\{[^}]*background:\s*transparent;/s)
+    expect(sessionInputStyles).not.toContain('.helios-start-bar {')
     expect(sessionInputStyles).toContain('.helios-start-select {')
     expect(sessionInputStyles).toContain('.helios-start-attention {')
+    expect(sessionInputStyles).toContain("@container (max-width: 560px)")
   })
 
   it('makes the sidebar diff a bounded flex scroll area', () => {
