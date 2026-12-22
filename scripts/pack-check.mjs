@@ -23,7 +23,6 @@ const required = [
   'locale/zh.json',
   'src/client/public.d.ts',
   'icon.svg',
-  'CHANGELOG.md',
   'README.en.md',
 ]
 const missing = required.filter(path => !files.includes(path))

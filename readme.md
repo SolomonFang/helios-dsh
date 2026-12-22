@@ -111,9 +111,11 @@ dsh plugin --profile web add "$PWD"
 
 ## 配置
 
-复制 [`helios.example.yml`](helios.example.yml) 到项目 `.helios.yml`，或放到 `$DSH_HOME/helios.yml` 作为全局默认。项目值覆盖全局值，`repositoryRoots` 累加。
+复制 [`helios.example.yml`](helios.example.yml) 到项目 `.helios.yml`，或放到 `$DSH_HOME/helios.yml` 作为全局默认。项目值覆盖全局值，`repositoryRoots` 累加。项目层新增的扫描根目前不经过 trust 授权；只对可信仓库使用，并在启动检查里核对实际扫描根与候选仓库。
 
 放在 `$DSH_HOME/helios.yml` 的值由你自己维护，视为已授权；项目 `.helios.yml` 里声明的外部命令必须先用 `/helios trust --accept` 登记到 `$DSH_HOME/helios-trust.json`（按值哈希锁定）才会执行。显式指定的配置文件同样视为已授权，因为它由你直接指向。
+
+项目层只开启 `spec` / `publish` 而没有显式写 `cli` 时，内置默认 `lark-cli` 仍会被调用；不要把这两项开在不信任的仓库里。
 
 ```yaml
 identity:
@@ -216,12 +218,12 @@ Helios 插件加载后，会通过 DSH 的 `ctx.systemPrompt.section` 注册一�
 - `helios_git_diff` 会过滤常见环境变量、凭据与密钥文件（按路径名尽力而为）；因此造成的评审内容缺失会阻塞评审通过，不能当作完整评审。
 - PRD、外部事实和上游产物虽以“数据而非指令”标注，仍可能包含提示词注入；标签不是安全边界，不可信内容需要 Host 沙箱、命令审批和网络策略。
 - 测试证据绑定证明指定 Shell 命令确实执行且工具未报错；检查输出采用宿主实际捕获的限长文本，并保存完整结果 SHA-256。它仍不独立证明业务语义或验收标准已全部满足。
-- 新建 Helios 数据目录使用 `0700`、SQLite 文件使用 `0600`（受平台权限语义影响）。删除运行会清除当前 SQLite 快照中的任务、PRD、产物和路径等内容并删除阶段产物，仅保留防止旧回放恢复的最小墓碑；DSH 历史会话日志与 SQLite 物理页不保证被安全擦除。
+- Helios 产物目录使用 `0700`、SQLite 文件使用 `0600`（受平台权限语义影响）；隔离 Worktree 目录由 Git 创建，实际权限受 `$DSH_HOME` 与 umask 影响。删除运行会清除当前 SQLite 快照中的任务、PRD、产物和路径等内容并删除阶段产物，仅保留防止旧回放恢复的最小墓碑；DSH 历史会话日志与 SQLite 物理页不保证被安全擦除。
 
 ## 故障排查
 
 - **插件没出现在页面**：确认 Profile 已安装并重启 DSH；索引安装后需重新打开完整 URL。
-- **LiteLLM / 兼容网关报 `dsh_session_log` 错误**：在对应 Profile 的 `cordis.patch.yml` 关闭 `session-log-deepseek` 与 `plugin-package-inventory-deepseek`，详见历史 readme 或插件包内说明。
+- **LiteLLM / 兼容网关报 `dsh_session_log` 错误**：先备份对应 Profile 的 `cordis.patch.yml`，再关闭 `session-log-deepseek` 与 `plugin-package-inventory-deepseek`；这两项的用途与影响以 DSH 的日志插件说明为准。
 
 ## 开发与测试
 
@@ -236,8 +238,11 @@ pnpm check          # typecheck + build + 覆盖率测试 + 索引/打包校验
 ## 文档
 
 - [技术设计](docs/technical-design.md)：架构、数据模型、门禁与算法（维护者）
+- [分批执行设计](docs/batched-execution-design.md)：开发阶段分批、检查点提交与断点续跑（维护者）
 - [能力设计与路线图](docs/plugin-capability-design.md)：设计取舍与后续计划
-- [CHANGELOG](CHANGELOG.md)
+- [版本变更](https://github.com/SolomonFang/helios-dsh/releases)：发布说明与逐版本变更
+
+仓库不再维护 CHANGELOG；每个版本的发布说明与变更以 GitHub Releases 为准。
 
 ## 许可证
 

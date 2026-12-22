@@ -11,9 +11,9 @@ dist/
 .dsh-ued-smoke/
 .vibe-images/
 .ued-*.png
-.vibe-images/
 
 # Editor-local tooling; keep shared settings opt-in.
+.idea/
 .vscode/
 
 # Generated plugin-market index (published to GitHub Pages).

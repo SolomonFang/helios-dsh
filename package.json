@@ -33,7 +33,6 @@
     "src/client/public.d.ts",
     "locale/*.json",
     "icon.svg",
-    "CHANGELOG.md",
     "README.en.md"
   ],
   "engines": {

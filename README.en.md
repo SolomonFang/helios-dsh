@@ -95,7 +95,9 @@ A clean repository's worktree is cut from the base branch confirmed at start. No
 
 ## Configuration
 
-Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values win; `repositoryRoots` are additive.
+Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values win; `repositoryRoots` are additive. Project-added scan roots are not trust-gated yet; review the scanned roots and candidates in preflight.
+
+Project-declared external commands only run after `/helios trust --accept`. Enabling `spec` / `publish` without an explicit `cli` still invokes the built-in `lark-cli`, so enable those only for trusted repositories.
 
 ```yaml
 identity:
@@ -185,7 +187,7 @@ Worktrees isolate the working tree, **not** the machine. Child agents still rece
 
 PRD text, external facts and upstream artifacts are labeled as data rather than instructions, but that label is not a prompt-injection security boundary. Shell-evidence binding proves that a command ran without a tool-reported error. Check output comes from bounded host-captured text with a SHA-256 of the full result rather than model-written claims; it still does not independently prove business behavior or every acceptance criterion.
 
-New Helios data directories use `0700` and the SQLite database uses `0600` where platform permissions permit. Deleting a run clears content from the current SQLite snapshot and removes stage artifacts while retaining a minimal tombstone against replay resurrection. Historical Host session-log events and physical SQLite pages are not guaranteed to be securely erased.
+Helios artifact directories use `0700` and the SQLite database uses `0600` where platform permissions permit; isolated Git worktrees are created by Git, so their mode follows `$DSH_HOME` and the umask. Deleting a run clears content from the current SQLite snapshot and removes stage artifacts while retaining a minimal tombstone against replay resurrection. Historical Host session-log events and physical SQLite pages are not guaranteed to be securely erased.
 
 ## Development
 
@@ -200,8 +202,11 @@ pnpm check
 ## Docs
 
 - [Technical design](docs/technical-design.md)
+- [Batched execution design](docs/batched-execution-design.md)
 - [Capability design and roadmap](docs/plugin-capability-design.md)
-- [CHANGELOG](CHANGELOG.md)
+- [Release notes](https://github.com/SolomonFang/helios-dsh/releases)
+
+This repository no longer maintains a CHANGELOG; release notes and per-version changes live in GitHub Releases.
 
 ## License
 
