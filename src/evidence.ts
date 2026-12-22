@@ -1,29 +1,39 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { isAbsolute, normalize, resolve } from 'node:path'
 import type { RunSnapshot, StageOutput } from './domain.js'
-import { latestOutput } from './format.js'
 import { runCrossEndSignal } from './cross-end.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 
+/**
+ * Latest requirements-like attempt by execution time.
+ *
+ * A custom workflow may declare more than one requirements-preset stage or
+ * revisit one; taking the first stage in object order would silently compare a
+ * later stage against an older baseline.
+ */
+function latestRequirementsExecution(run: RunSnapshot, excludeStageId?: string): StageOutput | undefined {
+  let best: { output: StageOutput; at: number } | undefined
+  for (const [id, definition] of Object.entries(run.workflow.stages)) {
+    if (id === excludeStageId || !isRequirementsStage(id, run.agents[definition.agent]?.preset)) continue
+    const execution = run.stages[id]?.history.findLast(item => item.output)
+    if (!execution?.output) continue
+    const at = Date.parse(execution.endedAt ?? execution.startedAt)
+    const time = Number.isFinite(at) ? at : 0
+    if (!best || time >= best.at) best = { output: execution.output, at: time }
+  }
+  return best?.output
+}
+
 /** The completed requirements-like output that defines the acceptance baseline. */
 export function acceptanceBaseline(run: RunSnapshot, stageId: string): StageOutput | undefined {
-  const entry = Object.entries(run.workflow.stages).find(([id, definition]) =>
-    id !== stageId
-    && isRequirementsStage(id, run.agents[definition.agent]?.preset)
-    && latestOutput(run, id)?.outcome === 'completed',
-  )
-  return entry ? latestOutput(run, entry[0]) : undefined
+  const output = latestRequirementsExecution(run, stageId)
+  return output?.outcome === 'completed' ? output : undefined
 }
 
 /** Latest requirements-like output, including the one that selected change targets. */
 export function requirementsOutput(run: RunSnapshot): StageOutput | undefined {
-  for (const [id, definition] of Object.entries(run.workflow.stages)) {
-    if (!isRequirementsStage(id, run.agents[definition.agent]?.preset)) continue
-    const output = latestOutput(run, id)
-    if (output) return output
-  }
-  return undefined
+  return latestRequirementsExecution(run)
 }
 
 /** Repositories later stages must change, preferring explicit roles when present. */

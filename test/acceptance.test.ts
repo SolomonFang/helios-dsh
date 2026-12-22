@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { stageOutputSchema, type RunSnapshot, type StageOutput } from '../src/domain.js'
+import { acceptanceBaseline } from '../src/evidence.js'
 import { validateEvidence } from '../src/runner.js'
 import { makeExecution, makeRun } from './helpers.js'
 
@@ -212,5 +213,20 @@ describe('acceptance evidence invariants', () => {
       outcome: 'completed',
       acceptanceCriteria: [{ id: 'AC-001', text: '', status: 'pending' }],
     }))).toThrow(/must provide the full text/)
+  })
+
+  it('uses the most recently executed requirements baseline in a custom workflow', () => {
+    const run = makeRun()
+    run.workflow.stages.refine = { ...run.workflow.stages.requirements!, agent: 'requirements' }
+    run.stages.refine = { visits: 1, status: 'completed', history: [] }
+    run.stages.requirements!.history.push(makeExecution(1, {
+      endedAt: '2026-12-01T00:01:00.000Z',
+      output: output({ outcome: 'completed', acceptanceCriteria: [{ id: 'AC-001', text: 'old baseline', status: 'pending' }] }),
+    }))
+    run.stages.refine.history.push(makeExecution(1, {
+      endedAt: '2026-12-01T00:05:00.000Z',
+      output: output({ outcome: 'completed', acceptanceCriteria: [{ id: 'AC-001', text: 'new baseline', status: 'pending' }] }),
+    }))
+    expect(acceptanceBaseline(run, 'design')?.acceptanceCriteria[0]?.text).toBe('new baseline')
   })
 })
