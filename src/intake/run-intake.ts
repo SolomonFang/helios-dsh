@@ -2,13 +2,14 @@ import { pick, type HeliosLanguage } from '../language.js'
 import { checkRequirementCard } from '../card-check.js'
 import { collectSpec, fetchDoc } from '../spec.js'
 import { fetchExternalContext } from '../external-context.js'
-import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from '../identity.js'
+import { expandBranchCandidates, findIssueNumber, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from '../identity.js'
 import { captureWorkspaceBaseline } from '../revision.js'
 import { discoverRepositories as discoverRepositoriesFromRoots } from '../repository.js'
 import { enrichRepositoryDiscovery } from '../projects.js'
 import type { ProjectRegistry } from '../project-schema.js'
 import { runStageKind } from '../stage-kind.js'
 import type { AgentDefinition, ContextConfig, DeliveryMode, ExternalContext, IdentityConfig, ResolvedConfig, RunIdentity, RunSnapshot, SpecConfig, WorkflowDefinition } from '../domain.js'
+import { runIntakeHooks, type IntakeHook, type IntakeHookContext } from './hooks.js'
 import { workflowForMode } from '../workflow-mode.js'
 
 export async function resolveRunIdentity(task: string, settings: IdentityConfig, supplied: ParsedIdentity | undefined, baseBranch: string, language: HeliosLanguage): Promise<{ identity?: RunIdentity; cardText?: string }> {
@@ -62,8 +63,8 @@ export async function resolveRunIdentity(task: string, settings: IdentityConfig,
 }
 
 export async function watchRequirementPackage(run: RunSnapshot, stageId: string, settings: SpecConfig, language: HeliosLanguage): Promise<void> {
-if (!run.spec) return
-if (runStageKind(run, stageId) === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
+  if (!run.spec) return
+  if (runStageKind(run, stageId) === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
   if (!settings.enabled || !settings.watchRevision) return
   const source = run.spec.sources.find(item => item.kind === 'prd' && item.status === 'ok')
   if (!source?.ref) return
@@ -80,11 +81,11 @@ if (runStageKind(run, stageId) === 'requirements' && (run.stages[stageId]?.histo
 }
 
 export async function runRepositoryPreflight(run: RunSnapshot, input: {
-workspace: string
-repositoryRoots: string[]
-language: HeliosLanguage
-registry: { registry: ProjectRegistry; error?: string }
-save: () => void
+  workspace: string
+  repositoryRoots: string[]
+  language: HeliosLanguage
+  registry: { registry: ProjectRegistry; error?: string }
+  save: () => void
 }): Promise<void> {
   try {
     const workspace = input.workspace
@@ -131,7 +132,7 @@ export async function fetchRunExternalContext(settings: ContextConfig, requireme
   return fetchExternalContext(requirementId, settings, language, workspace)
 }
 
-function externalContextFailure(reason: string, language: HeliosLanguage): Error {
+export function externalContextFailure(reason: string, language: HeliosLanguage): Error {
   return new Error(pick(language,
     `外部事实查询失败：${reason}。请检查 context.command，或设置 context.onError=warn。`,
     `External fact lookup failed: ${reason}. Check context.command or set context.onError=warn.`))
@@ -165,41 +166,23 @@ export async function prepareRunIntake(input: {
   workflowId: string
   selectedMode: DeliveryMode
   enabledFor: ((stageId: string) => boolean | undefined) | undefined
+  hooks: readonly IntakeHook[]
   intake: RequirementIdentityInput | undefined
   config: ResolvedConfig
   language: HeliosLanguage
 }): Promise<PreparedRunIntake> {
   const { task, baseBranch, workspace, config, language } = input
-  let suppliedIdentity: ParsedIdentity | undefined
-  try {
-    suppliedIdentity = parseIdentityInput(input.intake)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+  const context: IntakeHookContext = { task, baseBranch, workspace, config, language, intake: input.intake }
+  await runIntakeHooks(input.hooks, context)
+  // Preserve historical precedence: an external-fact block failure thrown inside
+  // its hook wins over an unreadable requirement package failure.
+  if (context.specError && config.spec.onUnreadable === 'block') {
     throw new Error(pick(language,
-      `AI 提取的需求卡字段无效：${message}。请同时提供 requirement_id、iteration_id 与 requirement_title，或全部省略。`,
-      `Invalid requirement-card fields from the analyzing agent: ${message}. Supply requirement_id, iteration_id and requirement_title together, or omit all of them.`,
+      `需求包读取失败：${context.specError}。请确认 PRD 链接可访问且 lark-cli 已登录，或设置 spec.onUnreadable=warn。`,
+      `Could not read the requirement package: ${context.specError}. Confirm the PRD link is accessible and lark-cli is signed in, or set spec.onUnreadable=warn.`,
     ))
   }
-  const resolvedIdentity = await resolveRunIdentity(task.trim(), config.identity, suppliedIdentity, baseBranch, language)
-  const identity = resolvedIdentity.identity
-  const specIntake = config.spec.enabled
-    ? await collectSpec({
-        task: task.trim(),
-        ...(resolvedIdentity.cardText ? { extraText: resolvedIdentity.cardText } : {}),
-        settings: config.spec,
-        language,
-      })
-    : undefined
-  const externalContext = await fetchRunExternalContext(config.context, identity?.requirementId ?? findIssueNumber(task.trim()) ?? '', workspace, language)
-  if (externalContext?.status === 'failed' && config.context.onError === 'block') {
-    throw externalContextFailure(externalContext.reason, language)
-  }
-  if (specIntake?.error && config.spec.onUnreadable === 'block') {
-    throw new Error(pick(language,
-      `需求包读取失败：${specIntake.error}。请确认 PRD 链接可访问且 lark-cli 已登录，或设置 spec.onUnreadable=warn。`,
-      `Could not read the requirement package: ${specIntake.error}. Confirm the PRD link is reachable and lark-cli is signed in, or set spec.onUnreadable=warn.`,
-    ))
-  }
+  const identity = context.identity
   const configuredWorkflow = config.workflows[input.workflowId]
   if (!configuredWorkflow) throw new Error(`Unknown workflow: ${input.workflowId}`)
   const workflow = input.workflowId === 'default' ? workflowForMode(configuredWorkflow, input.selectedMode, input.enabledFor) : configuredWorkflow
@@ -223,7 +206,7 @@ export async function prepareRunIntake(input: {
       `The project .helios.yml overrides ${config.promptOverrides.length} agent definition(s) (${config.promptOverrides.map(item => `${item.agent}: ${item.fields.join('/')}`).join(', ')}). Those prompts or presets reach a child agent with shell access; confirm the source is trusted.`,
     ))
   }
-  for (const finding of specIntake?.bundle.findings ?? []) {
+  for (const finding of context.spec?.findings ?? []) {
     if (finding.severity !== 'info') preflightWarnings.push(finding.message)
   }
   const forkAgents = usedAgentIds.filter(id => agents[id]?.backend === 'fork')
@@ -235,8 +218,8 @@ export async function prepareRunIntake(input: {
     workflow,
     agents,
     ...(identity ? { identity } : {}),
-    ...(specIntake ? { spec: specIntake.bundle } : {}),
-    ...(externalContext ? { externalContext } : {}),
+    ...(context.spec ? { spec: context.spec } : {}),
+    ...(context.externalContext ? { externalContext: context.externalContext } : {}),
     preflightWarnings,
   }
 }

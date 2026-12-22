@@ -79,7 +79,12 @@ v1 的问题是这个内核外面捆了太多**单一团队 SOP**，导致两类
 ### 下一步：继续收敛范围模型与配置
 
 - **启动 intake / 预检 / 外部上下文抽离（已落地）**：`prepareRunIntake`、`resolveRunIdentity`、`watchRequirementPackage`、`runRepositoryPreflight` 与外部上下文加载抽到 `src/intake/run-intake.ts`；`runner.ts` 从约 1878 行降到约 1140 行（最初阶段两轮已抽走交付操作、子 Agent 执行和门禁转发）。`runner.ts` 剩余部分主要是状态机循环、审批/暂停/恢复/重试转换与队列调度——属于内核本体，不再为了压行数而强行拆散。
-- **继续外部集成插件化（尚未做）**：`identity`（需求号正则/需求卡命令）、`spec`（`lark-cli` PRD）与外部上下文代查目前已经集中到 `src/intake/run-intake.ts`，不再散在 `runner.ts` 主状态机里；后续可进一步把这些做成 pack 的 `beforeStage` / context provider 钩子与 `PolicyGate`，让通用内核完全不 import `lark` 或需求卡词汇。
+- **外部集成插件化（已落地为三条管线）**：状态机不再直接写死外部集成调用，统一调度三条可替换管线：
+  1. 启动 `intakeHooks`（`IntakeHook`）：默认 `defaultIntakeHooks()` = `requirement-identity`（需求卡字段解析 + 需求卡命令核验）→ `requirement-package`（`lark-cli` PRD/接口文档读取）→ `external-context`（`context.command` 代查外部事实）。`HeliosRuntimeOptions.intakeHooks` 可传入自定义子集或 `[]`（即使 YAML 开了 `spec`/`context` 也不会执行外部命令，且旧快照补查逻辑同样跳过）。
+  2. 阶段前 `beforeStageHooks`（`BeforeStageHook`）：默认 `prd-revision-watch`（PRD revision 变化即暂停）。子 Agent 启动前运行，抛错即拒绝本次尝试且不启动子 Agent。
+  3. 阶段后 `gates`（`PolicyGate`）：默认 `defaultDeliveryGates()`，前面轮次已落地。
+
+  这三条管线的接口与默认工厂已从包入口导出。现在「极简团队无关模式」除了 `profile: minimal`，嵌入方还可以在代码层直接换掉整套外部策略。
 - **范围只认一份真相**：以 `tasks`（含 `ends`、`repository`、验收标准引用、依赖）为主模型；`coverage` 矩阵改为由任务清单推导出的视图（或仅作可选展示产物），不再强制模型同时产出两份容易打架的端/仓声明。`lanes` 降级为按任务归属聚合的纯展示字段，未实现并行泳道前不在文档里暗示多人协同执行。
 - **外部集成插件化（尚未做）**：`identity`（需求号正则/需求卡命令）、`spec`（`lark-cli` PRD）、`publish`（接口文档回写）目前由配置开关控制，仍内嵌在 `runPreflight` / `start` 与默认门禁里；后续可改为通过 pack 注册的 `PolicyGate` 与阶段前钩子（context provider）接入，让通用内核完全不 import 它们。
 

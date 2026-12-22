@@ -33,7 +33,13 @@ import { StageGateContext } from './stage-gates.js'
 import { runGatePipeline, PolicyGate } from './core/gate-pipeline.js'
 import { developmentReworkTaskIds } from './core/rework.js'
 import { defaultDeliveryGates } from './policy/delivery-gates.js'
-import { loadRunExternalContext, prepareRunIntake, runRepositoryPreflight, watchRequirementPackage } from './intake/run-intake.js'
+import { loadRunExternalContext, prepareRunIntake, runRepositoryPreflight } from './intake/run-intake.js'
+import { runBeforeStageHooks, type BeforeStageHook, type IntakeHook } from './intake/hooks.js'
+import { defaultIntakeHooks } from './policy/intake-hooks.js'
+import { defaultBeforeStageHooks } from './policy/before-stage-hooks.js'
+export type { BeforeStageHook, BeforeStageHookContext, IntakeHook, IntakeHookContext } from './intake/hooks.js'
+export { defaultIntakeHooks } from './policy/intake-hooks.js'
+export { defaultBeforeStageHooks } from './policy/before-stage-hooks.js'
 import { DeliveryOperations } from './delivery/delivery-operations.js'
 import { StageExecutor, ActiveRun } from './core/stage-executor.js'
 export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
@@ -61,6 +67,10 @@ export interface HeliosRuntimeOptions {
   conflictFixPrompt?: () => string
   /** Replaces the default delivery gate pipeline. Use defaultDeliveryGates() to compose. */
   gates?: readonly PolicyGate[]
+  /** Replaces startup intake providers (identity, PRD package, external facts). Pass [] to run without them. */
+  intakeHooks?: readonly IntakeHook[]
+  /** Replaces pre-execution stage checks (PRD revision watch). Pass [] to disable them. */
+  beforeStageHooks?: readonly BeforeStageHook[]
 }
 
 /** Input collected before entering the delivery chain: operator role, base branch and optional card identity. */
@@ -136,11 +146,19 @@ export class HeliosService extends TypertRemoteService {
   private readonly preflightDone = new Set<string>()
   private readonly previews = new PreviewManager()
   private readonly gates: readonly PolicyGate[]
+  private readonly intakeHooks: readonly IntakeHook[]
+  private readonly beforeStageHooks: readonly BeforeStageHook[]
+  private readonly recoverExternalContext: boolean
   private stopping = false
 
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
     super(ctx, 'helios')
     this.gates = options.gates ?? defaultDeliveryGates()
+    this.intakeHooks = options.intakeHooks ?? defaultIntakeHooks()
+    this.beforeStageHooks = options.beforeStageHooks ?? defaultBeforeStageHooks()
+    // Mid-stage lookup is only legacy recovery for runs created before intake
+    // fetched facts at start. Never re-run it for pipelines that omitted the hook.
+    this.recoverExternalContext = options.intakeHooks === undefined || this.intakeHooks.some(hook => hook.name === 'external-context')
     this.delivery = new DeliveryOperations({
       ctx,
       store: this.store,
@@ -323,6 +341,7 @@ export class HeliosService extends TypertRemoteService {
         workflowId,
         selectedMode,
         enabledFor: this.options.enabledFor,
+        hooks: this.intakeHooks,
         intake,
         config,
         language,
@@ -1040,7 +1059,12 @@ export class HeliosService extends TypertRemoteService {
       return true
     }
     try {
-      await watchRequirementPackage(run, stageId, this.config(agent, this.workspaceFor(agent, run)).spec, this.language())
+      await runBeforeStageHooks(this.beforeStageHooks, {
+        run,
+        stageId,
+        config: this.config(agent, this.workspaceFor(agent, run)),
+        language: this.language(),
+      })
       await writeRunContextArtifact(run)
       if (await returnToDevelopment()) return false
       await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
@@ -1133,7 +1157,7 @@ export class HeliosService extends TypertRemoteService {
 
 
   private async ensureExternalContext(agent: Agent, run: RunSnapshot): Promise<void> {
-    if (run.externalContext || !isRootAgent(this.ctx, agent)) return
+    if (!this.recoverExternalContext || run.externalContext || !isRootAgent(this.ctx, agent)) return
     const workspace = this.workspaceFor(agent, run)
     await loadRunExternalContext(run, this.config(agent, workspace).context, workspace, this.language(), () => this.store.save(agent, run))
   }
