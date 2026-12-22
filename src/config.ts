@@ -23,7 +23,7 @@ import {
   type WorkflowDefinition,
   type WorkflowStage,
 } from './domain.js'
-import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
+import { DEFAULT_AGENT_INSTRUCTIONS, LEAN_AGENT_INSTRUCTIONS } from './prompt-presets.js'
 import { projectAgentOverrides, projectExecution, trustStorePath, untrustedExecution, type ProjectExecution } from './trust.js'
 
 const defaultAgents: Record<string, AgentDefinition> = {
@@ -157,31 +157,45 @@ const defaultWorkflow: WorkflowDefinition = {
 }
 
 /**
- * Switch only policy toggles to the chosen profile's baseline, preserving
- * configured CLI paths, end patterns, rules and commands. Explicit fields in
- * the same layer still win because they are merged afterwards.
+ * Switch policy toggles to the chosen profile's baseline and swap stage
+ * instructions that are still built-in defaults (user-customized prompts are
+ * untouched). Preserves configured CLI paths, end patterns, rules and commands.
+ * Explicit fields in the same layer still win because they merge afterwards.
  */
-export function applyProfileBaseline(base: ResolvedConfig, profile: ResolvedConfig['profile']): ResolvedConfig {
+export function applyProfileBaseline(base: ResolvedConfig, profile: ResolvedConfig['profile'], options?: { preserveIntegrations?: boolean }): ResolvedConfig {
   const minimal = profile === 'minimal'
+  const agents = { ...base.agents }
+  for (const id of ['requirements', 'design', 'development', 'review', 'testing'] as const) {
+    const existing = agents[id]
+    if (!existing) continue
+    const lang = existing.instructions === DEFAULT_AGENT_INSTRUCTIONS.zh[id] || existing.instructions === LEAN_AGENT_INSTRUCTIONS.zh[id]
+      ? 'zh'
+      : existing.instructions === DEFAULT_AGENT_INSTRUCTIONS.en[id] || existing.instructions === LEAN_AGENT_INSTRUCTIONS.en[id]
+        ? 'en'
+        : undefined
+    if (lang) agents[id] = { ...existing, instructions: (minimal ? LEAN_AGENT_INSTRUCTIONS : DEFAULT_AGENT_INSTRUCTIONS)[lang][id] }
+  }
+  const preserve = options?.preserveIntegrations === true
   return {
     ...base,
     profile,
+    agents,
     checks: {
       ...base.checks,
       enabled: !minimal,
       consistency: { ...base.checks.consistency, enabled: !minimal },
       checklist: { ...base.checks.checklist, enabled: !minimal },
     },
-    publish: { ...base.publish, mode: minimal ? 'off' : 'preview' },
-    spec: { ...base.spec, enabled: false, watchRevision: !minimal },
-    context: { ...base.context, enabled: false },
-    identity: { ...base.identity, cardCheck: { ...base.identity.cardCheck, enabled: false } },
+    publish: preserve ? base.publish : { ...base.publish, mode: minimal ? 'off' : 'preview' },
+    spec: preserve ? base.spec : minimal ? { ...base.spec, enabled: false, watchRevision: false } : { ...base.spec, enabled: false, watchRevision: true },
+    context: preserve ? base.context : { ...base.context, enabled: false },
+    identity: preserve ? base.identity : { ...base.identity, cardCheck: { ...base.identity.cardCheck, enabled: false } },
   }
 }
 
 function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: string[] }): ResolvedConfig {
   const policyBase = override.profile ? applyProfileBaseline(base, override.profile) : base
-  const agents = { ...base.agents }
+  const agents = { ...policyBase.agents }
   for (const [id, value] of Object.entries(override.agents)) {
     agents[id] = agentDefinitionSchema.parse({ description: '', ...agents[id], ...value })
   }

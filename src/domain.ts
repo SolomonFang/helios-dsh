@@ -950,6 +950,7 @@ export const runSnapshotSchema = z.object({
   sessionId: z.string().min(1),
   workflowId: idSchema,
   mode: deliveryModeSchema.default('standard'),
+  policyProfile: configProfileSchema.optional(),
   task: z.string().min(1).max(100000),
   // Operator role and the branch selected before entering the chain. Optional
   // only so snapshots saved by earlier versions keep loading.

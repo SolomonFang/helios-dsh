@@ -242,11 +242,7 @@ export class HeliosService extends TypertRemoteService {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios configuration.')
     const yamlConfig = structuredClone(loadResolvedConfig(workspace, this.options.configPath, this.language()))
     const selectedProfile = this.options.profile?.()
-    const resolved = selectedProfile === 'minimal'
-      ? applyProfileBaseline(yamlConfig, 'minimal')
-      : selectedProfile === 'team'
-        ? { ...yamlConfig, profile: 'team' as const, checks: { ...yamlConfig.checks, enabled: true, consistency: { ...yamlConfig.checks.consistency, enabled: true }, checklist: { ...yamlConfig.checks.checklist, enabled: true } } }
-        : yamlConfig
+    const resolved = selectedProfile ? applyProfileBaseline(yamlConfig, selectedProfile, { preserveIntegrations: selectedProfile === 'team' }) : yamlConfig
     resolved.repositoryRoots.push(...(this.options.repositoryRoots?.() ?? []))
     for (const [id, definition] of Object.entries(resolved.agents)) {
       const prompt = this.options.promptFor?.(id).trim()
@@ -354,6 +350,7 @@ export class HeliosService extends TypertRemoteService {
         sessionId: String(agent.session.id),
         workflowId,
         mode: selectedMode,
+        ...(config.profile === 'minimal' ? { policyProfile: 'minimal' } : {}),
         task: task.trim(),
         role,
         baseBranch,

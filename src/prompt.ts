@@ -113,7 +113,7 @@ export function buildStagePrompt(
       `开发基线分支：${run.baseBranch}。隔离 Worktree 以该分支的提交为起点切出，它不一定等于当前检出分支；核对代码时以该分支为准，需求阶段若原工作区不在该分支，请用只读 Git 命令查看该分支内容。`,
       `Base branch for development: ${run.baseBranch}. The isolated worktree is cut from this branch's commit, which may differ from the currently checked-out branch. Inspect code at this branch; during requirements, when the original workspace is on another branch, read the branch content with read-only Git commands.`,
     )] : []),
-    ...(run.role ? [roleGuidance(run.role, roleStage, language)] : []),
+    ...(run.role && run.policyProfile !== 'minimal' ? [roleGuidance(run.role, roleStage, language)] : []),
     ...(designSkipped ? [L(
       '本次流程未启用技术设计阶段；当前阶段请直接以需求产物和验收标准为基线开展工作（存在上游契约时一并遵循），不要等待或补写技术设计产物。',
       'This workflow does not enable a technical design stage. Work directly from the requirements artifact and acceptance baseline (following any upstream contract); do not wait for or produce a technical design artifact.',

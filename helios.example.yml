@@ -10,7 +10,8 @@
 # Helios settings page, not in this file.
 # Policy baseline: `team` (default) enables cross-check, design consistency and quality
 # checklist gates. `minimal` switches those off together with PRD reading, external facts,
-# requirement-card check and interface write-back, without touching workflows or CLI paths.
+# requirement-card check and interface write-back, and swaps non-customized built-in prompts
+# to lean variants without touching workflows or CLI paths.
 # Explicit fields in the same or later layers still override the baseline.
 # profile: team
 repositoryRoots: []

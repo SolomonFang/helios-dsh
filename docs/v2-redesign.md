@@ -73,6 +73,7 @@ v1 的问题是这个内核外面捆了太多**单一团队 SOP**，导致两类
 
 以下两项已继续落地（默认行为不变）：
 
+- **极简提示词与角色注入收敛（已落地）**：`src/prompt-presets.ts` 新增 `LEAN_AGENT_INSTRUCTIONS`（中英双语 5 个阶段），`applyProfileBaseline` 只替换仍等于内置默认值的提示词，保留用户自定义或 YAML 显式 `instructions`（`team` 恢复团队默认版）。`minimal` 运行快照冻结可选 `policyProfile: 'minimal'`，`prompt.ts` 据此跳过 `roleGuidance` 角色范围注入；精简提示词不再要求 `contract`/`coverage`/接口回写，但完整保留宿主硬校验的证据规则（code/review/test 证据与 Shell 命令核对），因此不会因为「极简」而在证据门禁上反复踩坑。
 - **配置分档 `profile: team | minimal` 及设置页入口**（`src/config.ts` 的 `applyProfileBaseline`、设置页「策略基线」卡片）：`team` 为默认，完整保持原策略开关；`minimal` 只切换策略开关（关闭改动面交叉核对、设计一致性、质量清单、PRD 读取/revision 监听、外部事实、需求卡校验、接口回写），保留 CLI 路径与用户规则，同层或后续层显式字段仍优先，命令信任门禁不受影响。最小配置只需一行 `profile: minimal`。
 - **拆薄 `runner.ts`（第一批）**：交付集成与冲突修复子 Agent 生命周期抽到 `src/delivery/delivery-operations.ts`（`DeliveryOperations`）；单仓执行、分批与 `callChild` 抽到 `src/core/stage-executor.ts`（`StageExecutor`）。`HeliosService` 保留同名薄委托，Typert 远程接口、命令与既有调用方签名全部不变。`runner.ts` 已从约 1878 行降到约 1330 行。
 
