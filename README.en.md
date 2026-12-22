@@ -39,7 +39,7 @@ Offline: `pnpm pack`, then `dsh plugin --profile web add ./helios-dsh-<version>.
 - **Five-stage pipeline**: requirements → design → approval → development → review (optional testing), with rework loops.
 - **Human gates**: approve, reject, pause, resume, retry and cancel are human-only; the model has no such tools.
 - **Three delivery modes**: `fast`, `standard`, `strict`. Each session can choose its own delivery mode; the global setting is only the fallback.
-- **Role-specific delivery**: every run records the current user role and changes each stage's task focus accordingly. Frontend runs focus on pages, interactions, client state and API consumption while treating backend work as an external dependency; backend runs focus on server logic, APIs, data, permissions and migrations while treating client pages as an external dependency; full-stack runs own the end-to-end implementation and integration across layers. The role guidance is injected into every stage prompt and the conflict-fix prompt.
+- **Role-specific delivery**: every run records the current user role and changes each stage's task focus accordingly. Frontend runs focus on pages, interactions, client state and API consumption while treating backend work as an external dependency; backend runs focus on server logic, APIs, data, permissions and migrations while treating client pages as an external dependency; full-stack runs own the end-to-end implementation and integration across layers. Role guidance is injected into stage sub-agent prompts by default; minimal-profile runs omit it, and the conflict-fix prompt does not include role guidance.
 - **Isolated delivery**: clean repositories develop in a dedicated worktree cut from the selected base branch's commit without requiring or changing the currently checked-out branch; apply or discard afterwards. When applying, the checked-out branch is fast-forwarded if it is the selected base branch; otherwise only the selected branch ref advances while the current checkout stays untouched.
 - **Requirement identity**: before creating the requirement card, the main AI analyzes the request and extracts requirement id, iteration id, requirement title and platform; the host validates them, writes the snapshot and records the user-confirmed base branch. The branch must exist locally with a commit. `identity.branchPatterns` and `baseline` remain only for historical snapshots and old configuration; new runs never infer their development branch from iteration ids. Text parsing remains a compatibility fallback for direct commands and historical runs.
 - **Requirement card check**: an optional external command verifies the card against the task.
@@ -125,7 +125,7 @@ checks:
 
 | Section | Purpose |
 |---|---|
-| `profile` | Policy baseline: `team` (default) or `minimal` (non-core policy gates off) |
+| `profile` | Policy baseline: `team` (default) or `minimal` (non-core policy gates off and non-customized built-in prompts switched to lean) |
 | `identity` | Requirement ids, card check; `branchPatterns` / `baseline` remain legacy compatibility settings |
 | `spec` | Requirement package reading and revision watching |
 | `publish` | Interface document write-back |
@@ -209,6 +209,7 @@ pnpm check
 
 - [Technical design](docs/technical-design.md)
 - [Batched execution design](docs/batched-execution-design.md)
+- [v2 redesign and policy layering](docs/v2-redesign.md): engine vs team policy separation, `stage.kind` and pluggable pipelines (`gates` / `intakeHooks` / `beforeStageHooks`)
 - [Capability design and roadmap](docs/plugin-capability-design.md)
 - [Release notes](https://github.com/SolomonFang/helios-dsh/releases)
 

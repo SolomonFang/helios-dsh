@@ -46,6 +46,7 @@ requirements → design → [人工批准] → development → review → testin
 
 - 阶段定义：`agent`、`kind`（可选，显式声明 `requirements`/`design`/`development`/`review`/`testing` 语义）、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
 - 阶段语义解析（`src/stage-kind.ts`）：声明了 `kind` 以它为准；未声明时按旧规则匹配阶段 id 或 `helios-*` preset，兼容历史快照与配置。
+- 三条可替换策略管线：启动 `intakeHooks`（默认 `defaultIntakeHooks()`：需求身份/需求包/外部事实）、阶段前 `beforeStageHooks`（默认 `prd-revision-watch`）和阶段后 `gates`（默认 `defaultDeliveryGates()`），分别通过 `HeliosRuntimeOptions.intakeHooks` / `beforeStageHooks` / `gates` 组合或替换；传 `[]` 可关闭对应管线且不会触发旧快照外部事实补查。
 - 控制目标：`@complete`、`@pause`、`@fail` 或下一阶段 id。
 - `maxVisits` 到达后运行失败，需人工 `/helios retry` 追加一次尝试；测试阶段反复失败或 Agent 异常时，也可用 `/helios skip [原因]` 人工跳过测试。
 - 人工跳过测试只允许在运行暂停或失败、当前阶段为测试时执行：阶段记为 `completed` 并写入 `stages.<id>.skip`（目标与原因），按该阶段 `skipTo` 继续（缺省 `@complete`），同时写入一条 `action=skipped` 的人工决策。它不授予最终验收，验收缺口仍会列出未执行测试或未最终验收；同一运行后续再次进入该阶段时仍按跳过目标处理。
@@ -62,6 +63,7 @@ requirements → design → [人工批准] → development → review → testin
 | 字段 | 说明 |
 |---|---|
 | id / sessionId / workflowId / mode / task | 运行标识与冻结的流程快照 |
+| policyProfile | 可选；`minimal` 策略基线启动的运行记录 `'minimal'`，其余（含旧快照）缺省；决定阶段提示词是否跳过角色范围注入 |
 | role / baseBranch | 启动前由用户确认的当前用户角色（frontend/backend/fullstack）与开发基线分支；旧快照可以缺省 |
 | status / currentStage | `queued/running/waiting_approval/paused/completed/cancelled/failed` |
 | identity | 需求号、迭代号、平台、基线分支、需求卡核验结果 |
@@ -82,7 +84,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### G0 身份与需求卡
 
-- 角色与基线分支（必填）：主 AI 调用 `helios_start`、用户执行 `/helios run` 前必须确认当前用户角色（`frontend` 前端 / `backend` 后端 / `fullstack` 全栈）和 `base_branch`；缺失或无效直接拒绝创建运行，不提供默认值。角色归一化后写入 `run.role`，并按角色和阶段把不同任务范围注入每个阶段提示词与冲突修复提示词。
+- 角色与基线分支（必填）：主 AI 调用 `helios_start`、用户执行 `/helios run` 前必须确认当前用户角色（`frontend` 前端 / `backend` 后端 / `fullstack` 全栈）和 `base_branch`；缺失或无效直接拒绝创建运行，不提供默认值。角色归一化后写入 `run.role`；当 `run.policyProfile !== 'minimal'` 时按角色和阶段把不同任务范围（`roleGuidance`）注入阶段子 Agent 提示词，`minimal` 快照跳过该注入。冲突修复提示词不注入 `roleConflictGuidance`（该函数仅为保留导出）。
 - 基线分支校验：主仓库是 Git 仓库时，`base_branch` 必须是本地存在且有提交的分支；需求阶段选定改动仓库后，每个目标仓库在切 Worktree 前再次校验该分支。非 Git 目录保留原有回退告警；关闭隔离或工作区脏且当前检出不是所选分支时拒绝准备目标。
 - 主 AI 建卡前分析需求并提取结构化字段 `requirement_id` / `iteration_id` / `requirement_title` / `platform`，通过 `helios_start` 传入；Host 校验三者（需求号、迭代号、标题）完整且合法，拒绝半套字段并规范化。
 - 文本标题解析（可配置正则，必须有 `req`/`iter` 命名分组）只在调用方未提供结构化身份字段时作为直接命令/历史记录兜底；身份缺失时按 `identity.require` 决定是否阻塞。
@@ -175,7 +177,7 @@ workflows:{ <id>: { entry, stages } }
 
 ## 7.1 阶段提示词设计
 
-内置阶段提示词集中维护在 `src/prompt-presets.ts`，中英文各一套。每个阶段采用相同的结构：先说明角色与目标，再给出可执行的工作步骤，随后给出建议的 Markdown 产物章节，单独列出会被宿主校验的结构化字段与边界，最后用交付前自检提醒模型核对证据、验收标准和结论是否一致。需求、设计、开发、评审与测试阶段的产物章节依次覆盖各自的交接重点；冲突修复阶段没有结构化输出，只约定边界与逐文件说明格式。
+内置阶段提示词集中维护在 `src/prompt-presets.ts`，分 `DEFAULT_AGENT_INSTRUCTIONS`（团队版，默认）和 `LEAN_AGENT_INSTRUCTIONS`（极简版）两套，均含中英文 5 个阶段；冲突修复沿用 `DEFAULT_AGENT_INSTRUCTIONS.*.conflictFix`。`profile` 切换时只替换仍等于内置默认版本的提示词，自定义提示词不动（详见 [v2-redesign.md](./v2-redesign.md) 4.1–4.2）。每个阶段采用相同的结构：先说明角色与目标，再给出可执行的工作步骤，随后给出建议的 Markdown 产物章节，单独列出会被宿主校验的结构化字段与边界。两套版本都要求与宿主证据校验一致的 `acceptanceCriteria` ID 与证据规则，差别在于极简版不要求 `contract`、`coverage`、接口回写或需求号标题格式。冲突修复阶段没有结构化输出，只约定边界与逐文件说明格式。
 
 `src/prompt.ts` 在装配阶段提示词时保留原始任务、外部事实、验收标准基线、反馈和上游交接内容，并在末尾追加共享自检。上游产物只把最近一次可执行的交接（例如退回开发的评审结论）以有界节选注入，并附上本次需要处理的 findings 和失败/警告检查；其他产物只列 outcome、摘要和完整产物路径，供模型按需读取。PRD、接口文档与外部事实由 `src/artifacts.ts` 写入统一上下文文件，后续阶段只注入节选和路径。已通过或跳过的检查不再进入提示词，后续阶段只需返回验收标准 ID，文本由宿主按基线补回。自检要求模型优先处理最新反馈、覆盖阶段要求的全部产物章节，并且只写实际读取、编辑或执行得到的证据。评审复核上一轮缺口时保持未解决项 ID 稳定。提示词只负责表达要求；阶段推进、审批、证据校验与交付仍由宿主门禁强制执行。
 

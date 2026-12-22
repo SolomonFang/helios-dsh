@@ -128,14 +128,14 @@ const FOCUS: Record<UserRole, Record<RoleStage, { zh: string; en: string }>> = {
   },
 }
 
-/** Role-specific scope and stage focus injected into every stage prompt. */
+/** Role-specific scope and stage focus injected into stage prompts unless run.policyProfile is minimal. */
 export function roleGuidance(role: UserRole, stage: RoleStage, language: HeliosLanguage): string {
   const copy = SCOPE[role][language]
   const focus = FOCUS[role][stage][language]
   return [copy.heading, copy.scope, `${copy.focusLabel}${focus}`].join('\n')
 }
 
-/** Role context appended to the conflict-fix prompt. */
+/** Role context for conflict fixing; exported helper, not currently wired into the conflict-fix prompt. */
 export function roleConflictGuidance(role: UserRole, language: HeliosLanguage): string {
   return roleGuidance(role, 'conflict', language)
 }

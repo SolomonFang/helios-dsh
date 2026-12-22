@@ -1,9 +1,10 @@
 # 开发阶段分批执行设计
 
 > 状态：阶段 1 与阶段 2 均已实现（批次划分、每批提交、最终统一验收、失败断点续跑、按缺口选择性重跑与复用观测）
-> 实施记录：`src/batches.ts`、`runner.ts` 的 `executeRepository` / `runBatches` / `callChild`；测试见 `test/batches.test.ts` 与 `test/runner-workflow.test.ts`
+> 实施记录：`src/batches.ts`、`src/core/stage-executor.ts` 的 `executeRepository` / `runBatches` / `callChild`（`StageExecutor`）；返工任务选择见 `src/core/rework.ts`；测试见 `test/batches.test.ts` 与 `test/runner-workflow.test.ts`
 > 范围：只改开发阶段的执行方式，不改门禁、证据和交付的整体语义
-> 相关文件：`src/runner.ts`、`src/aggregate.ts`、`src/isolation.ts`、`src/evidence.ts`、`src/tasks.ts`
+> 相关文件：`src/runner.ts`（阶段调度与聚合）、`src/core/stage-executor.ts`（单仓与批次执行）、`src/core/rework.ts`（返工任务映射）、`src/aggregate.ts`、`src/isolation.ts`、`src/evidence.ts`、`src/tasks.ts`
+> 注：第一节「现状」表描述的是分批改造前的历史基线，表中 `runner.ts:xxxx` 行号属于当时版本；当前单仓/批次执行代码已迁至 `src/core/stage-executor.ts`。
 
 ## 一句话结论
 
@@ -110,7 +111,7 @@
 
 1. **最终校验时增加一条确定性检查**：对每个 `met` 的 AC，若其 `kind=code` 的证据 reference 形如仓库内相对路径（含扩展名）而该文件在最终树中不存在，记一条 medium finding「证据引用的文件在最终树中不存在」。只查"看起来像路径"的引用，不查接口名等非路径引用，避免误报。
 
-   实现：`src/evidence.ts` 的 `staleCodeEvidence`，在 `executeRepository` 校验证据之后按每个仓库的树检查（`runner.ts`）。
+   实现：`src/evidence.ts` 的 `staleCodeEvidence`，在 `executeRepository` 校验证据之后按每个仓库的树检查（`src/core/stage-executor.ts` 的 `StageExecutor.executeRepository`）。
 2. 不做"最后再跑一个整合批次强制重申证据"——那会变成模型自我背书，成本高且不可信。
 
 ---
