@@ -57,6 +57,17 @@ describe('gap ledger', () => {
     expect(ledger.findings[3]?.message).toContain('无法识别')
   })
 
+  it('rejects an artifact reference that names no section or object', () => {
+    const ledger = buildGapLedger({
+      drafts: [draft({ source: 'spec:' })],
+      round: 1,
+      acceptanceCriteria: criteria,
+      tasks,
+    })
+    expect(ledger.gaps).toEqual([])
+    expect(ledger.findings[0]?.message).toContain('缺少章节')
+  })
+
   it('deduplicates identical entries', () => {
     const ledger = buildGapLedger({
       drafts: [draft(), draft()],

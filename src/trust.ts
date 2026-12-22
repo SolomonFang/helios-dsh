@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { UserConfig } from './domain.js'
@@ -15,7 +15,10 @@ import type { UserConfig } from './domain.js'
  */
 export const executionSurfaces = [
   'context.command',
+  'context.cwd',
+  'context.project',
   'identity.cardCheck.command',
+  'identity.cardCheck.project',
   'spec.cli',
   'publish.cli',
 ] as const
@@ -69,10 +72,18 @@ export function readTrustStore(home?: string): TrustStore {
 
 function writeTrustStore(store: TrustStore, home?: string): void {
   const path = trustStorePath(home)
-  mkdirSync(dirname(path), { recursive: true })
-  const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, JSON.stringify(store, null, 2), { mode: 0o600 })
-  renameSync(temporary, path)
+  const directory = dirname(path)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  // A private, unpredictable staging file avoids following a pre-planted
+  // symlink with the fixed `<path>.<pid>.tmp` name.
+  const staging = mkdtempSync(join(directory, '.helios-trust-'))
+  const temporary = join(staging, 'store.json')
+  try {
+    writeFileSync(temporary, JSON.stringify(store, null, 2), { mode: 0o600 })
+    renameSync(temporary, path)
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
 }
 
 /** Execution and discovery settings a project config declares, with their hashes. */
@@ -83,7 +94,10 @@ export function projectExecution(project: UserConfig): ProjectExecution[] {
     settings.push({ surface, value, hash: hashExecution(surface, value) })
   }
   add('context.command', project.context?.command)
+  add('context.cwd', project.context?.cwd)
+  add('context.project', project.context?.project)
   add('identity.cardCheck.command', project.identity?.cardCheck?.command)
+  add('identity.cardCheck.project', project.identity?.cardCheck?.project)
   // Enabling a feature that runs a built-in default CLI is itself a project
   // decision to execute it. Without this, `spec: {enabled: true}` would run
   // `lark-cli` while declaring nothing the trust store can see.

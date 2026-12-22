@@ -25,6 +25,8 @@ export declare function HeliosRunCardContent(props: {
   run: unknown
   execute: (sessionId: string, command: string) => Promise<void>
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
+  initialFeedback?: string | undefined
+  onFeedbackChange?: ((value: string) => void) | undefined
   t: Translate
 }): ReactElement | null
 

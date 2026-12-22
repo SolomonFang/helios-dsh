@@ -121,6 +121,7 @@ describe('stage failure reporting', () => {
     const run = await startTestRun(service!, agent, 'er-1001【260100】【中控】城市显示错误')
     const paused = await waitForPaused(agent, run.id)
     expect(paused?.status).toBe('paused')
+    expect(paused?.stages.requirements?.status).toBe('pending')
     expect(paused?.error).toContain('without a successful structured_output tool call')
     const saved = join(root, 'home', 'helios-artifacts', run.id, 'requirements-1-text-only.md')
     expect(paused?.error).toContain(saved)

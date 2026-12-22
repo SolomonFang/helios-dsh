@@ -16,6 +16,7 @@ import {
   rebaseRepositoryTarget,
   refreshSourceBranches,
   removeRepositoryTargets,
+  recoverCopiedFiles,
   sameDeliveryPatch,
   switchSourceBranch,
   scanConflictMarkers,
@@ -77,6 +78,26 @@ describe('worktree isolation', () => {
     await removeRepositoryTargets([target])
     expect(existsSync(target.path)).toBe(false)
     await expect(removeRepositoryTargets([target])).resolves.toBeUndefined()
+  })
+
+  it('removes a partially copied file during inline force recovery', async () => {
+    const source = join(root, 'copy-source')
+    const worktree = join(root, 'copy-worktree')
+    mkdirSync(source, { recursive: true })
+    mkdirSync(worktree, { recursive: true })
+    writeFileSync(join(worktree, 'partial.txt'), 'complete\n')
+    writeFileSync(join(source, 'partial.txt'), 'half')
+    const target = { sourcePath: source, path: worktree, isolated: true } as RepositoryTarget
+
+    const errors = await recoverCopiedFiles(target, [{ path: join(source, 'partial.txt'), fingerprint: '' }], [], { force: true })
+
+    expect(errors).toEqual([])
+    expect(existsSync(join(source, 'partial.txt'))).toBe(false)
+  })
+
+  it('refuses to remove a path outside the Helios worktree root', async () => {
+    const target = { sourcePath: repo, path: join(root, 'outside'), isolated: true } as RepositoryTarget
+    await expect(removeRepositoryTargets([target])).rejects.toThrow(/outside Helios worktrees/)
   })
 
   it('uses the requirement id and preserves an existing delivery branch', async () => {

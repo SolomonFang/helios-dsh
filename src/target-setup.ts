@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { copyFile, lstat, mkdir, readdir } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { RepositoryTarget } from './domain.js'
@@ -186,6 +186,7 @@ async function copyRule(
     }
     await mkdir(dirname(destination), { recursive: true })
     await copyFile(source, destination)
+    if (isSensitivePath(path)) await chmod(destination, 0o600).catch(() => {})
     result.copied.push({ pattern: rule.pattern, path, bytes: info.size })
   }
 }

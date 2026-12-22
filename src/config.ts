@@ -281,10 +281,13 @@ function applyProjectTrust(config: ResolvedConfig, projectRoot: string, declared
   for (const setting of untrusted) {
     switch (setting.surface) {
       case 'context.command':
-        next = { ...next, context: { ...next.context, enabled: false, command: [] } }
+      case 'context.cwd':
+      case 'context.project':
+        next = { ...next, context: { ...next.context, enabled: false, command: [], cwd: '{workspace}', project: 'default' } }
         break
       case 'identity.cardCheck.command':
-        next = { ...next, identity: { ...next.identity, cardCheck: { ...next.identity.cardCheck, enabled: false, command: [] } } }
+      case 'identity.cardCheck.project':
+        next = { ...next, identity: { ...next.identity, cardCheck: { ...next.identity.cardCheck, enabled: false, command: [], project: 'default' } } }
         break
       case 'spec.cli':
         next = { ...next, spec: { ...next.spec, enabled: false, cli: 'lark-cli' } }

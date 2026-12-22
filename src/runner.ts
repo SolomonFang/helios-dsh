@@ -1200,6 +1200,7 @@ export class HeliosService extends TypertRemoteService {
 
   private async loop(entry: ActiveRun, run: RunSnapshot): Promise<void> {
     const agent = entry.parent
+    const appliedSkips = new Set<string>()
     while (run.status === 'running') {
       if (this.stopping) return
       const stageId = run.currentStage
@@ -1209,6 +1210,13 @@ export class HeliosService extends TypertRemoteService {
       // A human skip is permanent for this run: a custom workflow that leads
       // back into the skipped stage must not run it again.
       if (stage.skip) {
+        if (appliedSkips.has(stageId)) {
+          run.status = 'failed'
+          run.error = `Workflow re-entered skipped stage ${stageId}; check the configured skipTo targets for a cycle.`
+          this.store.save(agent, run)
+          return
+        }
+        appliedSkips.add(stageId)
         stage.status = 'completed'
         const skippedTo = stage.skip.target === stageId ? '@complete' : stage.skip.target
         this.applyTarget(agent, run, skippedTo)
@@ -1417,6 +1425,7 @@ export class HeliosService extends TypertRemoteService {
       execution.status = 'failed'
       execution.error = error instanceof Error ? error.message : String(error)
       execution.endedAt = new Date().toISOString()
+      if (stage.status === 'running') stage.status = 'pending'
       if (run.status === 'running' && entry.reason !== 'pause' && entry.reason !== 'cancel') {
         run.status = 'paused'
         run.error = entry.reason === 'timeout'

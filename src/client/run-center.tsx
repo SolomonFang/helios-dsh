@@ -170,6 +170,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const closeDetail = useCallback(() => {
     detailIdRef.current = undefined
     setDetail(undefined)
+    setDetailError('')
   }, [])
 
   useEffect(() => {

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, constants, createReadStream, existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
 import { deliveryBranchName } from './delivery.js'
 import { parseNameStatusZ, runGit, runGitResult } from './git.js'
@@ -45,8 +45,12 @@ function hooksPathConfig(): string {
   return `core.hooksPath=${noHooksPath}`
 }
 
+function worktreesBase(): string {
+  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios-worktrees')
+}
+
 function worktreeRoot(runId: string): string {
-  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'helios-worktrees', runId)
+  return join(worktreesBase(), runId)
 }
 
 /** Canonical local branch name supplied by the operator, or undefined when invalid. */
@@ -139,7 +143,12 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
     baseHead = head.trim()
     targetBranchRef = currentCheckout || undefined
   }
-  await mkdir(root, { recursive: true })
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  try {
+    chmodSync(root, 0o700)
+  } catch {
+    // Windows and restricted filesystems may not expose POSIX modes.
+  }
   const deliveryBranch = await availableDeliveryBranch(sourcePath, runId, requirementId)
   const sourceBranch = targetBranchRef ?? ''
   const checkedOutBranch = baseBranch && currentCheckout !== targetBranchRef
@@ -809,7 +818,12 @@ async function copyFingerprint(path: string): Promise<string> {
 }
 
 /** Old snapshots only have paths. Compare those with the retained worktree. */
-export async function recoverCopiedFiles(target: RepositoryTarget, intents: CopyIntent[], legacyPaths: string[] = []): Promise<string[]> {
+export async function recoverCopiedFiles(
+  target: RepositoryTarget,
+  intents: CopyIntent[],
+  legacyPaths: string[] = [],
+  options: { force?: boolean } = {},
+): Promise<string[]> {
   const errors: string[] = []
   for (const entry of [...intents, ...legacyPaths.map(path => ({ path, fingerprint: '' }))].reverse()) {
     try {
@@ -822,7 +836,14 @@ export async function recoverCopiedFiles(target: RepositoryTarget, intents: Copy
       })
       if (actual === undefined) continue
       const expected = entry.fingerprint || await copyFingerprint(resolve(target.path, rel))
-      if (actual !== expected) throw new Error(`Copied file changed; kept ${entry.path}`)
+      if (actual !== expected) {
+        if (!options.force) throw new Error(`Copied file changed; kept ${entry.path}`)
+        // A failed copy leaves a partial file created by this same operation.
+        // Inline rollback knows it owns the destination, so remove it instead
+        // of leaving a truncated file in the source repository.
+        await unlink(entry.path)
+        continue
+      }
       await unlink(entry.path)
     } catch (error) {
       errors.push(String(error))
@@ -1018,7 +1039,7 @@ export async function rollbackPreparedTarget(plan: ApplyPlan, errors: string[], 
     }
     return
   }
-  if (plan.copied.length) errors.push(...await recoverCopiedFiles(plan.target, plan.copyIntents.filter(entry => plan.copied.includes(entry.path))))
+  if (plan.copyIntents.length) errors.push(...await recoverCopiedFiles(plan.target, plan.copyIntents, [], { force: true }))
   if (plan.patchApplied) {
     await git(plan.target.sourcePath, ['apply', '-R', plan.patchPath], 16 * 1024 * 1024, 600_000).then(() => reversed?.()).catch(error => {
       errors.push(`Failed to reverse the patch in ${plan.target.sourcePath}: ${error instanceof Error ? error.message : String(error)}`)
@@ -1088,7 +1109,13 @@ export async function applyRepositoryTargets(targets: RepositoryTarget[]): Promi
 
 export async function removeRepositoryTargets(targets: RepositoryTarget[], options: { applied?: boolean } = {}): Promise<void> {
   const errors: string[] = []
+  const base = worktreesBase()
   for (const target of targets.filter(item => item.isolated)) {
+    const absolute = resolve(target.path)
+    if (absolute !== base && !absolute.startsWith(`${base}${sep}`)) {
+      errors.push(`Refusing to remove a path outside Helios worktrees: ${target.path}`)
+      continue
+    }
     if (target.checkpointed) {
       // Git verifies registration. Never recursively remove a recorded path on failure.
       try {

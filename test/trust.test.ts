@@ -62,6 +62,20 @@ describe('project execution surfaces', () => {
     expect(settings[0]).toMatchObject({ surface: 'repositoryRoots', value: ['/srv/a', '/srv/b'] })
     expect(describeExecution(settings[0]!)).toBe('repositoryRoots: /srv/a, /srv/b')
   })
+
+  it('gates the environment and project values that change how a command runs', () => {
+    const settings = projectExecution(config({
+      context: { command: ['python3', 'lookup.py'], cwd: '/srv/work', project: 'DEMO' },
+      identity: { cardCheck: { command: ['python3', 'card.py'], project: 'CARDS' } },
+    }))
+    expect(settings.map(setting => setting.surface)).toEqual([
+      'context.command',
+      'context.cwd',
+      'context.project',
+      'identity.cardCheck.command',
+      'identity.cardCheck.project',
+    ])
+  })
 })
 
 describe('trust store', () => {

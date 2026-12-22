@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { DeliveryMode } from '../domain.js'
 import type { RecentRepository } from '../project-schema.js'
@@ -94,7 +94,9 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   pickDirectory?: (() => Promise<string | null>) | undefined
   discoverRepositories?: ((root: string) => Promise<{ repositories: RecentRepository[]; warnings: string[] }>) | undefined
 }) {
-  const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
+  const subscribe = useCallback((listener: () => void) => form.subscribe(listener), [form])
+  const getSnapshot = useCallback(() => form.getSnapshot(), [form])
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [scope] = useState(() => settingsDraftScope(typeof window === 'undefined' ? { pathname: '', search: '' } : window.location))
   const [draftKey] = useState(() => settingsDraftKey(scope))
   const [initialDraft] = useState(() => readSettingsDraft(draftKey, scope))
@@ -171,6 +173,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   if (snapshot.status === 'loading') return <p role="status">{t('settings.loading')}</p>
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
   const value = snapshot.value
+  const concurrencyOptions = [...new Set([1, 2, 3, 4, 6, 8, value.maxConcurrentRuns ?? 2])].sort((left, right) => left - right)
   const guide = settingsGuideState(value)
   const guideRows = [
     { id: 'quality', icon: 'check', title: t('settings.guide.quality.title'), description: t(`settings.guide.quality.${guide.quality}`), state: guide.quality, target: 'workflow' },
@@ -430,7 +433,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
               <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.concurrency.description')}</div>
             </div>
             <select aria-label={t('settings.concurrency.selectLabel')} value={value.maxConcurrentRuns ?? 2} disabled={!snapshot.writable || savingFields.has('maxConcurrentRuns')} onChange={event => void saveField('maxConcurrentRuns', Number(event.currentTarget.value))} style={{ minHeight: 38, minWidth: 112, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}>
-              {[1, 2, 3, 4, 6, 8].map(count => <option key={count} value={count}>{t('settings.concurrency.option', { count })}</option>)}
+              {concurrencyOptions.map(count => <option key={count} value={count}>{t('settings.concurrency.option', { count })}</option>)}
             </select>
           </div>
           <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>

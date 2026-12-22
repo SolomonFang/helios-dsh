@@ -108,7 +108,15 @@ function sourceProblem(source: string, criteria: Set<string>, tasks: Set<string>
       ? undefined
       : L(`缺口引用了改动面矩阵里没有的端：${end}。`, `The gap cites an end that is not in the impact map: ${end}.`)
   }
-  if (source.startsWith('spec:') || source.startsWith('plan:')) return undefined
+  if (source.startsWith('spec:') || source.startsWith('plan:')) {
+    const reference = source.slice(source.indexOf(':') + 1).trim()
+    return reference
+      ? undefined
+      : L(
+        `缺口引用缺少章节或对象：${source}`,
+        `The gap source has no section or object after its prefix: ${source}`,
+      )
+  }
   return L(
     `缺口引用格式无法识别：${source}。请用 AC-xxx、Txxx、coverage:<端> 或 spec:/plan: 前缀。`,
     `The gap source could not be interpreted: ${source}. Use AC-xxx, Txxx, coverage:<end> or a spec:/plan: prefix.`,

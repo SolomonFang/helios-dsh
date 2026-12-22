@@ -198,6 +198,20 @@ describe('loadResolvedConfig', () => {
     expect(approved.untrusted).toEqual([])
   })
 
+  it('does not let a project change the working directory of a globally approved command without approval', () => {
+    writeFileSync(join(home, 'helios.yml'), 'context:\n  enabled: true\n  command: [python3, lookup.py]\n')
+    writeFileSync(join(project, '.helios.yml'), 'context:\n  cwd: /srv/elsewhere\n')
+    const blocked = loadResolvedConfig(project)
+    expect(blocked.context.enabled).toBe(false)
+    expect(blocked.context.cwd).toBe('{workspace}')
+    expect(blocked.untrusted.map(item => item.surface)).toEqual(['context.cwd'])
+
+    approveExecution(project, projectExecution(readConfig(join(project, '.helios.yml'))))
+    const approved = loadResolvedConfig(project)
+    expect(approved.context.enabled).toBe(true)
+    expect(approved.context.cwd).toBe('/srv/elsewhere')
+  })
+
   it('gates the built-in CLI when a project only enables interface publishing', () => {
     writeFileSync(join(project, '.helios.yml'), 'publish:\n  mode: append\n')
     const blocked = loadResolvedConfig(project)
