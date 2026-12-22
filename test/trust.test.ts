@@ -55,6 +55,13 @@ describe('project execution surfaces', () => {
   it('ignores empty command arrays', () => {
     expect(projectExecution(config({ context: { command: [] } }))).toEqual([])
   })
+
+  it('treats project discovery roots as a gated setting', () => {
+    const settings = projectExecution(config({ repositoryRoots: ['/srv/a', '/srv/b'] }))
+    expect(settings).toHaveLength(1)
+    expect(settings[0]).toMatchObject({ surface: 'repositoryRoots', value: ['/srv/a', '/srv/b'] })
+    expect(describeExecution(settings[0]!)).toBe('repositoryRoots: /srv/a, /srv/b')
+  })
 })
 
 describe('trust store', () => {

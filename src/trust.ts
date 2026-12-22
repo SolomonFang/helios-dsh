@@ -21,8 +21,20 @@ export const executionSurfaces = [
 ] as const
 export type ExecutionSurface = typeof executionSurfaces[number]
 
+/**
+ * Settings that widen what a run may scan rather than what it executes.
+ *
+ * A project may add discovery roots, but the roots decide which other local
+ * repositories enter the requirements prompt and can become worktree targets.
+ * They therefore need the same explicit, value-pinned approval as an external
+ * command even though they do not spawn a process themselves.
+ */
+export const discoverySurfaces = ['repositoryRoots'] as const
+export type DiscoverySurface = typeof discoverySurfaces[number]
+export type ProjectSurface = ExecutionSurface | DiscoverySurface
+
 export interface ProjectExecution {
-  surface: ExecutionSurface
+  surface: ProjectSurface
   value: string | string[]
   hash: string
 }
@@ -38,7 +50,7 @@ export function trustStorePath(home = process.env.DSH_HOME ?? join(homedir(), '.
 }
 
 /** Pin an approval to this exact value; any edit produces a different hash. */
-export function hashExecution(surface: ExecutionSurface, value: string | string[]): string {
+export function hashExecution(surface: ProjectSurface, value: string | string[]): string {
   return createHash('sha256').update(`${surface}\u0000${JSON.stringify(value)}`).digest('hex')
 }
 
@@ -63,10 +75,10 @@ function writeTrustStore(store: TrustStore, home?: string): void {
   renameSync(temporary, path)
 }
 
-/** Execution surfaces a project config declares, with their hashes. */
+/** Execution and discovery settings a project config declares, with their hashes. */
 export function projectExecution(project: UserConfig): ProjectExecution[] {
   const settings: ProjectExecution[] = []
-  const add = (surface: ExecutionSurface, value: string | string[] | undefined) => {
+  const add = (surface: ProjectSurface, value: string | string[] | undefined) => {
     if (value === undefined || (Array.isArray(value) && !value.length)) return
     settings.push({ surface, value, hash: hashExecution(surface, value) })
   }
@@ -74,6 +86,7 @@ export function projectExecution(project: UserConfig): ProjectExecution[] {
   add('identity.cardCheck.command', project.identity?.cardCheck?.command)
   add('spec.cli', project.spec?.cli)
   add('publish.cli', project.publish?.cli)
+  add('repositoryRoots', project.repositoryRoots)
   return settings
 }
 
@@ -128,6 +141,8 @@ export function revokeExecution(projectRoot: string, home?: string): TrustStore 
 
 /** Human-readable rendering of one declared setting, for listings and warnings. */
 export function describeExecution(setting: ProjectExecution): string {
-  const value = Array.isArray(setting.value) ? setting.value.join(' ') : setting.value
+  const value = setting.surface === 'repositoryRoots' && Array.isArray(setting.value)
+    ? setting.value.join(', ')
+    : Array.isArray(setting.value) ? setting.value.join(' ') : setting.value
   return `${setting.surface}: ${value}`
 }

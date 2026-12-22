@@ -83,7 +83,7 @@ const HELP = `Helios commands:
   /helios preview start <repo>       Start a registered repository (id, name or path) preview
   /helios preview stop <previewId>   Stop a running preview
   /helios preview list               List previews started by this Host
-  /helios trust [--accept|--revoke]  Review the external commands this project's .helios.yml declares; --accept records approval for the exact values, --revoke clears this project's approvals`
+  /helios trust [--accept|--revoke]  Review the external commands, CLIs and discovery roots this project's .helios.yml declares; --accept records approval for the exact values, --revoke clears this project's approvals`
 
 /**
  * Review and record approvals for the external commands a project declares.
@@ -101,8 +101,8 @@ function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, serv
     return {
       kind: 'success',
       text: L(
-        `当前项目没有 .helios.yml：${projectPath}\n没有需要授权的项目级外部命令。`,
-        `This project has no .helios.yml: ${projectPath}\nThere is no project-level external command to approve.`,
+        `当前项目没有 .helios.yml：${projectPath}\n没有需要授权的项目级设置。`,
+        `This project has no .helios.yml: ${projectPath}\nThere is no gated project-level setting to approve.`,
       ),
     }
   }
@@ -113,15 +113,15 @@ function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, serv
     return { kind: 'error', text: `Invalid ${projectPath}: ${error instanceof Error ? error.message : String(error)}` }
   }
   if (!declared.length) {
-    return { kind: 'success', text: L('该项目没有声明任何外部命令或 CLI。', 'This project declares no external command or CLI.') }
+    return { kind: 'success', text: L('该项目没有声明任何需要授权的设置。', 'This project declares no gated setting.') }
   }
   if (flag === '--revoke') {
     revokeExecution(cwd)
     return {
       kind: 'success',
       text: L(
-        `已清除 ${cwd} 的执行授权；这些命令在重新授权前不会再被执行。`,
-        `Cleared the execution approvals for ${cwd}; those commands will not run until approved again.`,
+        `已清除 ${cwd} 的授权；这些设置在重新授权前不会生效。`,
+        `Cleared the approvals for ${cwd}; those settings stay inactive until approved again.`,
       ),
     }
   }
@@ -131,8 +131,8 @@ function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, serv
     return {
       kind: 'success',
       text: L(
-        `已授权 ${cwd} 执行以下项目命令（按当前值锁定，改动后会重新需要授权）：\n${lines}`,
-        `Approved these project commands for ${cwd}, pinned to their current values; editing them requires a new approval:\n${lines}`,
+        `已授权 ${cwd} 使用以下项目设置（按当前值锁定，改动后会重新需要授权）：\n${lines}`,
+        `Approved these project settings for ${cwd}, pinned to their current values; editing them requires a new approval:\n${lines}`,
       ),
     }
   }
@@ -144,10 +144,10 @@ function trustCommand(ctx: Context, agent: Agent, flag: string | undefined, serv
   return {
     kind: 'success',
     text: [
-      L(`项目 ${cwd} 在 .helios.yml 中声明的外部命令：`, `External commands declared by ${cwd} in .helios.yml:`),
+      L(`项目 ${cwd} 在 .helios.yml 中声明的需授权设置：`, `Settings that require approval, declared by ${cwd} in .helios.yml:`),
       ...lines,
       pending.size
-        ? L('待授权的命令当前不会被执行；确认来源可信后运行 /helios trust --accept。', 'Pending commands do not run. Run /helios trust --accept once you trust their source.')
+        ? L('待授权的设置当前不会生效；确认来源可信后运行 /helios trust --accept。', 'Pending settings stay inactive. Run /helios trust --accept once you trust their source.')
         : L('全部已授权。', 'All approved.'),
       ...(overrides.length
         ? [

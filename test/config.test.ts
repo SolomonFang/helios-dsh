@@ -45,6 +45,9 @@ describe('loadResolvedConfig', () => {
   it('merges the global and project files with project values winning', () => {
     writeFileSync(join(home, 'helios.yml'), 'repositoryRoots: [~/code]\nagents:\n  requirements:\n    instructions: global\n')
     writeFileSync(join(project, '.helios.yml'), 'repositoryRoots: [/srv/repos]\nagents:\n  requirements:\n    instructions: project\n')
+    // Project-added roots are gated like a project command; approve them so
+    // this test keeps exercising merge semantics instead of the trust gate.
+    approveExecution(project, projectExecution(readConfig(join(project, '.helios.yml'))))
     const config = loadResolvedConfig(project)
     expect(config.sources).toEqual(['built-in', join(home, 'helios.yml'), join(project, '.helios.yml')])
     expect(config.repositoryRoots).toEqual(['~/code', '/srv/repos'])
@@ -188,6 +191,29 @@ describe('loadResolvedConfig', () => {
     expect(config.context.command).toEqual(['python3', 'lookup.py'])
     expect(config.context.enabled).toBe(true)
     expect(config.untrusted).toEqual([])
+  })
+
+  it('drops project-declared repository roots until they are approved', () => {
+    const extra = join(root, 'extra-repos')
+    writeFileSync(join(project, '.helios.yml'), `repositoryRoots:\n  - ${extra}\n`)
+    const blocked = loadResolvedConfig(project)
+    expect(blocked.repositoryRoots).toEqual([])
+    expect(blocked.untrusted.map(item => item.surface)).toEqual(['repositoryRoots'])
+
+    approveExecution(project, projectExecution(readConfig(join(project, '.helios.yml'))))
+    const approved = loadResolvedConfig(project)
+    expect(approved.repositoryRoots).toEqual([extra])
+    expect(approved.untrusted).toEqual([])
+  })
+
+  it('keeps approved global roots when a project root is rejected', () => {
+    const globalRoot = join(root, 'global-repos')
+    const projectRoot = join(root, 'project-repos')
+    writeFileSync(join(home, 'helios.yml'), `repositoryRoots:\n  - ${globalRoot}\n`)
+    writeFileSync(join(project, '.helios.yml'), `repositoryRoots:\n  - ${projectRoot}\n`)
+    const config = loadResolvedConfig(project)
+    expect(config.repositoryRoots).toEqual([globalRoot])
+    expect(config.untrusted.map(item => item.surface)).toEqual(['repositoryRoots'])
   })
 
   it('trusts an explicitly selected config file', () => {

@@ -263,14 +263,15 @@ function rememberConfig(paths: string[], language: HeliosLanguage, config: Resol
 }
 
 /**
- * Make a project's executable settings inert until the user approves them.
+ * Make a project's executable and discovery settings inert until approved.
  *
  * A repository can ship `.helios.yml`; without this step, cloning it and
- * running Helios would execute whatever script the repository points at. The
- * approval lives in the user's trust store and is pinned to the exact value, so
- * editing the command later needs a new decision rather than inheriting the old
- * one. The affected features are switched off instead of silently falling back
- * to a different program.
+ * running Helios would execute whatever script the repository points at, or
+ * extend discovery into unrelated local repositories. The approval lives in the
+ * user's trust store and is pinned to the exact value, so editing the command or
+ * root list later needs a new decision rather than inheriting the old one. The
+ * affected features are switched off, or the project roots are dropped, instead
+ * of silently falling back to a different program or scope.
  */
 function applyProjectTrust(config: ResolvedConfig, projectRoot: string, declared: ProjectExecution[]): ResolvedConfig {
   if (!declared.length) return config
@@ -290,6 +291,10 @@ function applyProjectTrust(config: ResolvedConfig, projectRoot: string, declared
         break
       case 'publish.cli':
         next = { ...next, publish: { ...next.publish, mode: 'off', cli: 'lark-cli' } }
+        break
+      case 'repositoryRoots':
+        // Untrusted project roots are removed from the merge before this step;
+        // keeping the case here makes the declared setting visible in `untrusted`.
         break
     }
   }
@@ -315,11 +320,18 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
     if (!existsSync(path)) continue
     try {
       const layer = readConfig(path)
+      let merged = layer
       if (!explicitPath && path === projectPath) {
         declared = projectExecution(layer)
         projectOverrides = projectAgentOverrides(layer)
+        const untrusted = untrustedExecution(cwd, declared)
+        if (untrusted.some(setting => setting.surface === 'repositoryRoots')) {
+          // Global roots are already trusted; only the project's additions are
+          // dropped, so a rejected project file cannot widen the scan scope.
+          merged = { ...layer, repositoryRoots: [] }
+        }
       }
-      config = mergeConfig(config, layer)
+      config = mergeConfig(config, merged)
     } catch (error) {
       throw new Error(`Invalid Helios config ${path}: ${error instanceof Error ? error.message : String(error)}`)
     }

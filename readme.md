@@ -48,7 +48,7 @@ dsh plugin --profile web add "$PWD"
 - **需求包读取**：自动读取 PRD、接口文档和嵌入的基础信息表，报出未填写章节与矛盾项。
 - **跨端对照**：任务命中「APP 正常 / 中控不正常」这类信号时，必须对端取证或给出可核验的排除理由，不能只看主仓库就收工。
 - **外部事实注入**：宿主按 `context.command` 代查缺陷/工单/需求卡详情，并把结果注入**每个阶段**的提示词——不需要模型主动去查，也不依赖它会不会查。
-- **执行授权**：项目 `.helios.yml` 可以声明外部命令与 CLI（`context.command`、`identity.cardCheck.command`、`spec.cli`、`publish.cli`），但**声明不等于授权**。这些设置只有在你的用户级信任记录里登记过才会执行，授权按当前值哈希锁定，命令改动后需要重新授权；未授权时对应功能本次不执行，启动检查会列出被忽略的项。用 `/helios trust` 查看、`/helios trust --accept` 授权、`/helios trust --revoke` 撤销。这样克隆一个仓库再跑 Helios，不会执行到仓库作者指定的命令。项目文件覆盖 Agent 提示词或预设（`agents.*.instructions`、`agents.*.preset`）不受这道门禁约束——它们不是可执行命令——但启动检查和 `/helios trust` 会列出涉及的 Agent 与字段，因为这些内容会直接进入有 Shell 权限的子 Agent。
+- **执行授权**：项目 `.helios.yml` 可以声明外部命令、CLI 与仓库扫描根（`context.command`、`identity.cardCheck.command`、`spec.cli`、`publish.cli`、`repositoryRoots`），但**声明不等于授权**。这些设置只有在你的用户级信任记录里登记过才会生效，授权按当前值哈希锁定，命令或根列表改动后需要重新授权；未授权时对应功能本次不执行，未授权的扫描根会被丢弃，启动检查会列出被忽略的项。用 `/helios trust` 查看、`/helios trust --accept` 授权、`/helios trust --revoke` 撤销。这样克隆一个仓库再跑 Helios，不会执行到仓库作者指定的命令，也不会扫描到它声明的额外目录。项目文件覆盖 Agent 提示词或预设（`agents.*.instructions`、`agents.*.preset`）不受这道门禁约束——它们不是可执行命令——但启动检查和 `/helios trust` 会列出涉及的 Agent 与字段，因为这些内容会直接进入有 Shell 权限的子 Agent。
 - **技能目录**：六个预设都挂了本地技能提供方，磁盘上的技能自动进入会话目录，模型用 `skill` 工具按需加载；安装只需放目录，不必改插件。
 - **决策表契约**：规则型需求输出维度与规则，插件枚举缺失组合，并按最近规则给出默认假设。
 - **澄清回写**：澄清的问答直接写进需求产物的「澄清记录」一节。由人结构化选定的条目记为「人的决定」，没人回答的缺口记为「建议默认」，恢复暂停时输入的自由文本按原文保留——宿主只记它确实知道的东西，不会把默认假设写成人的决定。后续阶段读产物就能知道「为什么这么定」，不必回放运行快照，也不依赖模型自己复述。
@@ -111,9 +111,9 @@ dsh plugin --profile web add "$PWD"
 
 ## 配置
 
-复制 [`helios.example.yml`](helios.example.yml) 到项目 `.helios.yml`，或放到 `$DSH_HOME/helios.yml` 作为全局默认。项目值覆盖全局值，`repositoryRoots` 累加。项目层新增的扫描根目前不经过 trust 授权；只对可信仓库使用，并在启动检查里核对实际扫描根与候选仓库。
+复制 [`helios.example.yml`](helios.example.yml) 到项目 `.helios.yml`，或放到 `$DSH_HOME/helios.yml` 作为全局默认。项目值覆盖全局值，`repositoryRoots` 累加；项目层新增的扫描根同样需要 `/helios trust --accept` 授权，未授权时只使用全局根与当前工作区。
 
-放在 `$DSH_HOME/helios.yml` 的值由你自己维护，视为已授权；项目 `.helios.yml` 里声明的外部命令必须先用 `/helios trust --accept` 登记到 `$DSH_HOME/helios-trust.json`（按值哈希锁定）才会执行。显式指定的配置文件同样视为已授权，因为它由你直接指向。
+放在 `$DSH_HOME/helios.yml` 的值由你自己维护，视为已授权；项目 `.helios.yml` 里声明的外部命令与扫描根必须先用 `/helios trust --accept` 登记到 `$DSH_HOME/helios-trust.json`（按值哈希锁定）才会生效。显式指定的配置文件同样视为已授权，因为它由你直接指向。
 
 项目层只开启 `spec` / `publish` 而没有显式写 `cli` 时，内置默认 `lark-cli` 仍会被调用；不要把这两项开在不信任的仓库里。
 

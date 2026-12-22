@@ -95,9 +95,9 @@ A clean repository's worktree is cut from the base branch confirmed at start. No
 
 ## Configuration
 
-Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values win; `repositoryRoots` are additive. Project-added scan roots are not trust-gated yet; review the scanned roots and candidates in preflight.
+Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values win; `repositoryRoots` are additive, and project-added scan roots also need `/helios trust --accept`; until then only global roots and the current workspace are scanned.
 
-Project-declared external commands only run after `/helios trust --accept`. Enabling `spec` / `publish` without an explicit `cli` still invokes the built-in `lark-cli`, so enable those only for trusted repositories.
+Project-declared external commands and discovery roots only apply after `/helios trust --accept`. Enabling `spec` / `publish` without an explicit `cli` still invokes the built-in `lark-cli`, so enable those only for trusted repositories.
 
 ```yaml
 identity:

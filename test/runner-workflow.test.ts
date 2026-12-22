@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { coverageSchema, type RunSnapshot } from '../src/domain.js'
 import { HeliosService, stageArtifactPath } from '../src/runner.js'
 import * as repository from '../src/repository.js'
-import { makeRun, startTestRun } from './helpers.js'
+import { approveProjectConfig, makeRun, startTestRun } from './helpers.js'
 
 type AgentId = 'requirements' | 'design' | 'development' | 'review' | 'testing'
 type Response = Record<string, unknown>
@@ -118,6 +118,11 @@ describe('HeliosService workflow contracts', () => {
       ],
     }
     : {}
+
+  function writeProjectConfig(yaml: string): void {
+    writeFileSync(join(workspace, '.helios.yml'), yaml)
+    approveProjectConfig(workspace)
+  }
 
   function setup(
     responses: Responses,
@@ -260,7 +265,7 @@ describe('HeliosService workflow contracts', () => {
   it('isolates concurrent repository failures', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\n')
     // Git baselines without isolation: both stages then run in their own source
     // directory, which is what the scripted child keys on.
     for (const path of [workspace, sibling]) {
@@ -313,7 +318,7 @@ describe('HeliosService workflow contracts', () => {
   it('does not fan out design to a repository excluded as a baseline', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\n')
     for (const path of [workspace, sibling]) {
       git(path, 'init', '-q', '-b', 'main')
       git(path, 'config', 'user.name', 'Helios Test')
@@ -344,7 +349,7 @@ describe('HeliosService workflow contracts', () => {
   it('pauses instead of falling back to the primary repository when there is no change target', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\n')
     for (const path of [workspace, sibling]) {
       git(path, 'init', '-q', '-b', 'main')
       git(path, 'config', 'user.name', 'Helios Test')
@@ -398,7 +403,7 @@ describe('HeliosService workflow contracts', () => {
       { ...completed(), outcome: 'needs_clarification', summary: '需要确认' },
       completed([criterion('met', ['code'])]),
     ]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'clarify mid batch')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
@@ -432,7 +437,7 @@ describe('HeliosService workflow contracts', () => {
       outcome: 'approved', summary: 'approved', artifact: '# approved',
       acceptanceCriteria: [criterion('met', ['code', 'review'])],
     }]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'tasks without acceptance ids')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
@@ -468,7 +473,7 @@ describe('HeliosService workflow contracts', () => {
     }]
     // The config has to be committed: an uncommitted file would make the
     // workspace dirty and isolation would fall back to the original directory.
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     initRepository()
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'isolated batched development')
@@ -507,7 +512,7 @@ describe('HeliosService workflow contracts', () => {
       outcome: 'approved', summary: 'approved', artifact: '# approved',
       acceptanceCriteria: criteria('met').map(item => ({ ...item, evidence: [...item.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
     }]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses)
     const started = await startTestRun(service!, agent, 'resume a failed batch')
     await waitFor(started.id, run => run.status === 'waiting_approval')
@@ -555,7 +560,7 @@ describe('HeliosService workflow contracts', () => {
         acceptanceCriteria: criteria('met').map(item => ({ ...item, evidence: [...item.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
       },
     ]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses)
     const started = await startTestRun(service!, agent, 'selective batch rework')
     await waitFor(started.id, run => run.status === 'waiting_approval')
@@ -579,7 +584,7 @@ describe('HeliosService workflow contracts', () => {
       outcome: 'approved', summary: 'approved', artifact: '# approved',
       acceptanceCriteria: [criterion('met', ['code', 'review'])],
     }]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'redesign without tasks')
     const firstDesign = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
@@ -619,7 +624,7 @@ describe('HeliosService workflow contracts', () => {
       outcome: 'approved', summary: 'approved', artifact: '# approved',
       acceptanceCriteria: twoCriteria('met').map(criterion => ({ ...criterion, evidence: [...criterion.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
     }]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'batched development')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
@@ -663,7 +668,7 @@ describe('HeliosService workflow contracts', () => {
       completed([twoCriteria('met')[0]!]),
       completed(twoCriteria('met')),
     ]
-    writeFileSync(join(workspace, '.helios.yml'), 'batches:\n  maxTasks: 1\n')
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'out of scope batch')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
@@ -862,7 +867,7 @@ describe('HeliosService workflow contracts', () => {
   it('limits original-workspace consent to paths displayed when the run paused', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\n')
     initRepository()
     initRepository(sibling)
     required = true
@@ -886,7 +891,7 @@ describe('HeliosService workflow contracts', () => {
   it.each([true, false])('validates repository selection from a write-capable requirements stage (retain primary=%s)', async retainPrimary => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\nagents:\n  requirements:\n    preset: helios-development\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\nagents:\n  requirements:\n    preset: helios-development\n')
     initRepository()
     initRepository(sibling)
     required = true
@@ -909,7 +914,7 @@ describe('HeliosService workflow contracts', () => {
   })
 
   it.each([true, false])('checkpoints renamed development by preset only after evidence validation (valid=%s)', async valid => {
-    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+    writeProjectConfig(`workflows:
   renamed:
     entry: requirements
     stages:
@@ -971,7 +976,7 @@ describe('HeliosService workflow contracts', () => {
   })
 
   it('cuts the worktree from the selected base branch and tailors stage prompts by role', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+    writeProjectConfig(`workflows:
   selected:
     entry: requirements
     stages:
@@ -1041,7 +1046,7 @@ describe('HeliosService workflow contracts', () => {
   })
 
   it('uses requirement branch and commit conventions through the final merge', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+    writeProjectConfig(`workflows:
   delivery:
     entry: requirements
     stages:
@@ -1069,7 +1074,7 @@ describe('HeliosService workflow contracts', () => {
   })
 
   it('switches source branches and rebases a completed delivery through the service', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+    writeProjectConfig(`workflows:
   delivery:
     entry: requirements
     stages:
@@ -1167,7 +1172,7 @@ describe('HeliosService workflow contracts', () => {
   it('pauses conflicting custom outcomes and reruns both repositories with feedback', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), `repositoryRoots: [../sibling]
+    writeProjectConfig(`repositoryRoots: [../sibling]
 workflows:
   assess:
     entry: requirements
@@ -1211,7 +1216,7 @@ workflows:
   it('reuses a completed repository when a sibling activation fails', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\n')
     initRepository()
     initRepository(sibling)
     const responses = successfulResponses()
@@ -1234,7 +1239,7 @@ workflows:
   })
 
   it('retries a failed stage after adding one attempt', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+    writeProjectConfig(`workflows:
   assess:
     entry: requirements
     stages:
@@ -1288,7 +1293,7 @@ workflows:
   })
 
   it('blocks review when checks.onMismatch rejects the real diff', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), 'checks:\n  onMismatch: block\n')
+    writeProjectConfig('checks:\n  onMismatch: block\n')
     initRepository()
     const responses = successfulResponses()
     responses.review = [responses.review![1]!]
@@ -1308,7 +1313,7 @@ workflows:
   it('pins separately approved commits for both repositories', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)
-    writeFileSync(join(workspace, '.helios.yml'), 'repositoryRoots: [../sibling]\n')
+    writeProjectConfig('repositoryRoots: [../sibling]\n')
     initRepository()
     initRepository(sibling)
     const responses = successfulResponses()
@@ -1467,7 +1472,7 @@ workflows:
   })
 
   it('resumes a custom workflow whose outcome maps to @pause', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), `workflows:
+    writeProjectConfig(`workflows:
   paused-flow:
     entry: requirements
     stages:
@@ -1496,7 +1501,7 @@ workflows:
   })
 
   it('omits agentPreset for a fork backend and keeps it for spawn', async () => {
-    writeFileSync(join(workspace, '.helios.yml'), `agents:
+    writeProjectConfig(`agents:
   requirements:
     backend: fork
 `)

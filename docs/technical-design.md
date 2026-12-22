@@ -160,7 +160,7 @@ agents:   { <id>: { description, instructions, preset, backend, provider, model,
 workflows:{ <id>: { entry, stages } }
 ```
 
-- 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加。
+- 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
 - 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入，不是配置默认值；配置不能替调用方省略这两个必填项。
 - Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、全局默认交付模式、隔离策略、并发数。

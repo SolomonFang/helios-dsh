@@ -235,7 +235,7 @@ describe('/helios trust', () => {
     expect(result.text).toContain('no .helios.yml')
   })
 
-  it('lists declared commands as pending, then approved, then revoked', async () => {
+  it('lists declared settings as pending, then approved, then revoked', async () => {
     const workdir = project('context:\n  enabled: true\n  command: [python3, lookup.py]\n')
     const { run } = harness(workdir)
 
@@ -244,7 +244,7 @@ describe('/helios trust', () => {
     expect(pending.text).toContain('context.command: python3 lookup.py')
 
     const accepted = await run('/helios trust --accept')
-    expect(accepted.text).toContain('Approved these project commands')
+    expect(accepted.text).toContain('Approved these project settings')
 
     const listed = await run('/helios trust')
     expect(listed.text).toContain('approved')

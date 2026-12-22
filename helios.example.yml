@@ -4,7 +4,8 @@
 # .helios.yml (context.command, identity.cardCheck.command, spec.cli, publish.cli)
 # do not run until a human registers them with /helios trust --accept; the approval
 # is pinned to the exact value, so editing the command requires a new approval.
-# Directories authorized for automatic Git repository discovery; the current workspace is always included.
+# Directories used for automatic Git repository discovery; the current workspace is always included.
+# Global roots are trusted. Roots added by a project file need /helios trust --accept and are ignored until approved.
 # Registered repository descriptions and runtime profiles live in the
 # Helios settings page, not in this file.
 repositoryRoots: []
