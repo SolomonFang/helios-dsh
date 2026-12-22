@@ -4,7 +4,7 @@
 
 Helios 是面向**内部团队、单个操作者驱动多个专业 Agent**的 DeepSeek Harness（DSH）交付插件。它把本团队的需求号/迭代号、飞书 PRD 与接口文档、12 端改动面、任务分解和接口契约回写，与宿主代码强制保证的流程状态机、人工门禁、验收证据和隔离 Worktree 交付组合在一起。
 
-当前处于**内部适用阶段**：统一执行一套团队交付流程，不再维护对外通用档（`minimal`）、`fast`/`strict` 交付模式、展示性泳道或本地预览服务。详细产品审查与取舍见 [PM 审查与内部收敛方案](docs/product-review-internal.md)。
+当前处于**内部适用阶段**：统一执行一套团队交付流程，不再维护对外通用档（`minimal`）、`fast`/`strict` 交付模式、展示性泳道或本地预览服务。维护者技术细节见 [技术设计](docs/technical-design.md)。
 
 运行状态“流程完成”不等于“已验收交付”；结果摘要会单独列出未执行测试、未最终人工验收和隔离变更待应用等缺口。
 
@@ -162,10 +162,6 @@ pnpm check          # typecheck + build + 覆盖率测试 + 索引/打包校验
 
 ## 文档与许可证
 
-- [PM 审查与内部收敛方案](docs/product-review-internal.md)：内部阶段定位、砍掉的范围、替代设计与验收标准
-- [技术设计](docs/technical-design.md)：架构、数据模型、门禁与算法（维护者）
-- [分批执行设计](docs/batched-execution-design.md)：开发阶段分批、检查点提交与断点续跑（维护者）
-- [v2 重设计与分层演进](docs/v2-redesign.md)：分层历史记录（其中 minimal 档与模式相关方案已下线，见文首说明）
-- [能力设计与路线图](docs/plugin-capability-design.md)：历史设计底稿（含未实现的跨机器/并行泳道愿景，非当前承诺）
+- [技术设计](docs/technical-design.md)：唯一的维护者文档，覆盖内部产品边界、架构、策略管线、状态机、门禁、分批执行、配置、隔离交付与安全边界。
 
 许可证：[MIT](LICENSE)。

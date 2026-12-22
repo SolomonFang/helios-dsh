@@ -4,7 +4,7 @@
 
 Helios is the **internal-team, single-operator multi-agent delivery plugin** for DeepSeek Harness (DSH). One operator drives specialist agents for requirements, technical design, development, code review and testing, while host code—not model prompts—owns state transitions, human-only gates, acceptance evidence, rework gaps and isolated Git worktree delivery.
 
-> The plugin is currently in its **internal-use stage** and ships **one team workflow** with internal SOP integration (requirement ids, 6-digit iteration ids, Lark PRD/interface docs, 12-end impact matrix, task breakdown and contract write-back). The former `minimal` profile, `fast`/`strict` delivery modes, display-only lanes and the local preview server have been removed. Full details live in the Chinese documentation: see [readme.md](readme.md) and [docs/product-review-internal.md](docs/product-review-internal.md).
+> The plugin is currently in its **internal-use stage** and ships **one team workflow** with internal SOP integration (requirement ids, 6-digit iteration ids, Lark PRD/interface docs, 12-end impact matrix, task breakdown and contract write-back). The former `minimal` profile, `fast`/`strict` delivery modes, display-only lanes and the local preview server have been removed. Full details live in the Chinese documentation: see [readme.md](readme.md) (user guide) and [docs/technical-design.md](docs/technical-design.md) (maintainer design, including internal scope and non-goals).
 
 ## Install
 
@@ -50,7 +50,7 @@ Targets DSH `>=0.3.0-rc.2 <0.4.0` (Cordis 4.2 / React 19). For offline installs,
 - Legacy YAML `profile` and `lanes` keys are ignored; old snapshots with `mode: fast/strict`, `policyProfile` or `lanes` still load for viewing. Legacy registry `profile.preview` data is preserved on read/save but never executed.
 - Worktrees isolate working trees, **not** the machine. Non-development stages have Shell and network without write/edit tools—read-only is a persona constraint, not an OS boundary. Use the Host filesystem/shell sandbox and approval policy for untrusted repositories or PRDs.
 
-For full configuration tables, security boundaries, troubleshooting and migration notes, read the Chinese documentation: [readme.md](readme.md), [technical design](docs/technical-design.md), and [internal convergence plan](docs/product-review-internal.md).
+For full configuration tables, security boundaries, troubleshooting and migration notes, read [readme.md](readme.md) (Chinese user guide) and [docs/technical-design.md](docs/technical-design.md) (maintainer technical design).
 
 ## Development
 

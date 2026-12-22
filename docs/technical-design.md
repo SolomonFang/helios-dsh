@@ -1,12 +1,15 @@
 # Helios 开发链插件 · 技术设计
 
-> 面向维护者。使用者文档见 [readme.md](../readme.md)，内部阶段定位与收敛取舍见 [product-review-internal.md](./product-review-internal.md)，v2 分层历史见 [v2-redesign.md](./v2-redesign.md)（其中 minimal 档与模式设计已下线）。
+> 面向维护者的唯一技术文档，覆盖内部产品边界、架构、状态机、门禁、分批执行、配置、隔离交付与安全边界。使用者文档见 [readme.md](../readme.md)。
 
 ## 1. 定位与边界
 
 - 运行在 DeepSeek Harness（DSH）Host 侧，流程推进、门禁、审批、持久化全部由插件代码控制，不依赖模型自觉遵守提示词。
 - 模型只负责阶段内的分析、设计与编码；每个阶段是独立的子 Agent 会话，返回结构化输出。
-- 审批、驳回、暂停、恢复、重试、取消、应用、丢弃等控制动作只通过人类 UI 或 Slash Command 触发，模型侧无对应工具。
+- 审批、驳回、暂停、恢复、重试、跳过测试、取消、应用、丢弃等控制动作只通过人类 UI 或 Slash Command 触发，模型侧无对应工具。
+- **内部适用阶段**：面向本团队单个操作者驱动多个专业 Agent，统一执行一套团队 SOP 流程。不再提供 `minimal` 策略档、`fast`/`strict` 交付模式、展示性泳道或本地预览服务；新运行快照恒写 `mode: 'standard'`。
+- 需求迭代号按内部 **6 位数字**校验（`src/identity.ts`）；基线分支必须由显式参数或会话启动参数栏确认，不默认取当前检出分支。
+- **非目标**：不做跨机器多人实时协同与多人审批矩阵，不做生产环境部署，不做模型自动审批或自动跳过人工门禁。
 
 ## 2. 总体架构
 
@@ -29,7 +32,7 @@
 | 隔离 | src/isolation.ts、src/conflicts.ts、src/integration.ts | Worktree、交付分支、冲突指纹与解决校验、apply/rebase/冲突修复/回滚 |
 | 仓库注册 | src/project-schema.ts、src/projects.ts、src/target-setup.ts | 仓库 schema 与目录校验、最近 Git 仓库发现、注册仓库并入发现、忽略文件拷贝与 Worktree 初始化 |
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
-| 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）、会话级交付模式与会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
+| 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）、会话启动参数（`session_start_options`）与会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
 | 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
 | 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、常驻会话启动参数栏（`conversation.input.dock`） |
 
@@ -131,6 +134,7 @@ requirements → design → [人工批准] → development → review → testin
 - 内置需求、设计、开发、评审与测试 Agent 默认超时均为 `1800000ms`（30 分钟，上限配置仍为 `7200000ms`）；冲突修复默认继承开发配置。超时错误会附带实际的阶段错误。
 - 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
+- 范围信息模型保持现状、不做强行合并：`coverage`（12 端矩阵）服务改动面交叉核对与契约冻结，`tasks`（含 `ends`/`repository`）驱动开发分批与返工映射，`repositoryRoles` 决定改动仓/基线仓/排除仓边界。三者职责不同，靠宿主一致性校验对齐而不是合并成一个字段。
 - 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
 - 批准开始先持久化 `publishing`，期间拒绝其他控制动作；回写结果、契约冻结与审批历史同次落库。崩溃遗留的发布状态超时转为可重试失败，重试复用相同契约的幂等读回。
 - 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。追加模式发现旧契约段也会阻止批准，必须显式使用 `update`。
@@ -174,7 +178,7 @@ workflows:{ <id>: { entry, stages } }
 - 这段要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
 - 根 Agent 工具可见性：只有 `currentPreset === 'helios'` 或开启 `autoDispatch` 时才挂载 `helios_start`、`helios_status`、`helios_list`、`helios_artifact`、`helios_git_diff`；普通模式且未开自动派工时根 Agent 没有任何 `helios_*` 工具。阶段子 Agent 的 `helios_git_diff` 仍按 preset/Worktree/target 规则授予。`helios_start` 的 `role`/`base_branch` 参数可选（省略时走上述宿主回退），不再有 `mode` 参数。
 
-## 7.1 阶段提示词设计
+### 7.1 阶段提示词设计
 
 内置阶段提示词集中维护在 `src/prompt-presets.ts` 的 `DEFAULT_AGENT_INSTRUCTIONS`（含中英文 5 个阶段；冲突修复沿用 `DEFAULT_AGENT_INSTRUCTIONS.*.conflictFix`）。原 `LEAN_AGENT_INSTRUCTIONS` 已随 `minimal` 档一起删除。每个阶段采用相同的结构：角色与目标、可执行步骤、Markdown 产物章节、会被宿主校验的结构化字段与边界。提示词要求与宿主证据校验一致的 `acceptanceCriteria` ID 与证据规则。YAML `agents.*.instructions` 是整段替换内置提示词（内置提示词会持续迭代，不建议整段照抄覆盖）；设置页 Agent 页输入框通过 `promptFor` 在内置与 YAML 指令之上追加文本。
 
@@ -182,7 +186,41 @@ workflows:{ <id>: { entry, stages } }
 
 参考的 [microwind/ai-prompt](https://github.com/microwind/ai-prompt) 把这些做法归为角色与目标、清晰步骤、限制输出格式、给出示例或检查清单、分步骤处理复杂任务；内置提示词遵循这些原则，但不改变任何工作流状态或结构化字段的语义。
 
-## 8. 隔离与交付
+## 8. 开发分批执行与选择性返工
+
+分批只改变开发阶段的**调用粒度与归因粒度**，不改变验收标准：验收永远绑定在最终代码树上做一次。实现位于 `src/batches.ts`、`src/core/stage-executor.ts`（`executeRepository` / `runBatches`）与 `src/core/rework.ts`。
+
+### 批次划分（确定性，不依赖模型）
+
+输入是设计批准并冻结的 `run.tasks`（`batches.enabled` 默认 `true`）。只有任务数超过 `batches.maxTasks`（默认 5）且大于 1 批时才真正切分，否则保持单次调用：
+
+1. 按当前仓库过滤任务（单仓保留全部）。
+2. 按 `dependsOn` 拓扑排序；若有环则告警并按给定顺序继续（环通常已在设计任务校验阶段被拦截）。
+3. 按拓扑序贪心装箱到 `maxTasks`；依赖约束保证某任务的批次序号严格大于其前置任务的批次序号。
+4. 超过 `maxBatches`（默认 12）时不再切分，把剩余任务合并进最后一批并在告警中说明。
+5. 没有任务清单（例如显式关闭了设计阶段或自定义流程无设计阶段）时退化为一次调用，不做隐性降级。
+
+### 执行、检查点提交与最终统一验收（方案 P2）
+
+- 每个批次启动一个子 Agent，提示词附带本批任务清单与已完成批次摘要。批次内只做结构化输出解析、本批任务与 AC 归属等**与中间状态无关的结构校验**，不在批次间跑项目测试、改动面核对或原则门禁（中间态天然可能不完整，按批判红只会产生假告警）。
+- 每批完成且返回 `completed` 后，隔离交付调用 `checkpointDelivery` 打一个检查点提交（提交说明带 `(batch i/N)`）；非隔离运行没有 Git 提交，只保留调用边界。
+- 某批返回 `needs_clarification` 时记录该批次为 `clarification` 并停止后续批次；阶段进入暂停/澄清处理。
+- 全部批次结束后合并各批输出（`outcome` 按严格度合并；`acceptanceCriteria` 按 id 取 `unmet` > `pending` > `deferred` > `met`，`not_applicable` 不阻塞；`artifact` 按批次分节拼接；`findings`/`checks` 取并集），随后走一次完整的阶段校验链：证据校验、改动面核对、原则门禁与任务台账。
+- 最终校验额外通过 `staleCodeEvidence` 检查每条 `met` 验收标准中形如仓库内路径的 `code` 证据引用在最终树里是否仍然存在；被后续批次重构删掉的文件记 medium finding，不靠模型自我背书。
+- 批次执行不额外消耗阶段 `maxVisits`；只有整个阶段重跑才增加 `stage.visits`。
+
+### 失败保留与恢复（方案 R1：不隐式回滚）
+
+- 已成功的批次保留各自的检查点提交，失败批次未提交的改动留在工作区，运行转 `paused` 等人处理。插件**从不自动执行 `reset --hard` 回滚批次**——工作区里可能有人刚做的手动修复，回滚入口留给用户显式执行 Git 操作。
+- 卡片列出每批的任务 ID、状态、提交、耗时与复用来源；快照保存在 `stageExecution.batches`（含每批 `output`、`commit`、`promptChars`、`reusedFromAttempt` 等），用于断点复用与观测。
+
+### 断点续跑与按缺口选择性重跑
+
+- **失败/澄清恢复**：已完成批次保存结构化输出，重跑时直接标记 `reused` 并跳过子 Agent 调用，只从失败或未完成批次继续。
+- **评审/测试返工映射**（`src/core/rework.ts` 的 `developmentReworkTaskIds`）：把上一轮 `run.gaps` 的 `source`（`T002` 任务 id 直接命中，`AC-003` 通过 `tasks[].acceptance` 反查，以及未满足的测试验收标准）映射到受影响任务，再取这些任务的**依赖后继闭包**，只重跑受影响批次，其余批次复用旧输出。
+- **安全回退条件**：只有任务计划指纹（`taskPlanHash`）与上一轮一致且仓库代码版本未漂移时才允许复用。缺口无法映射到任务、任务计划变化、代码版本变化或同阶段多仓返回相互冲突的 outcome（`AmbiguousRepositoryOutcomes`）时，退回全量重跑，绝不拿过期结论冒充完成。
+
+## 9. 隔离与交付
 
 - 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；Worktree 从所选 `baseBranch` 的当前提交切出并记录为 `baseHead` / `deliveryBase`，不要求源仓库当前检出该分支。多仓运行时，非同名分支在目标仓不存在时回退到该仓当前检出分支并写入 preflight warning。开发成功后 Host 提交并记录 SHA。
 - 若源仓库检出的是其他分支或分离头，目标记录 `checkedOutBranch`；应用时通过 `git update-ref` 原子快进所选分支引用，当前检出与工作区保持不变，并挡住该分支已在其他 Worktree 检出的情况。工作区与所选分支相同时沿用原快进行为。
@@ -195,18 +233,18 @@ workflows:{ <id>: { entry, stages } }
 - 仓库发现：`helios/discoverRepositories` 是设置页使用的全局 Remote 方法，接收一个显式目录并返回按最新提交排序的 Git 仓库；它不读取已删除的扫描目录输入框，也不把扫描结果自动写入注册表。
 - 目标准备顺序：创建 Worktree → 拷贝显式命名的忽略文件（默认不覆盖已有文件，Git 跟踪文件一律拒绝覆盖）→ 在 Worktree 内执行初始化命令。初始化命令修改跟踪文件时阻塞本次运行，避免把安装产物混入交付；非隔离目标不执行拷贝或初始化。结果写入 `repositoryTargets[].setup` 供审计。
 
-## 9. 安全边界
+## 10. 安全边界
 
 - Worktree 只隔离工作树，不是安全边界；子 Agent 仍可拿到原仓库绝对路径。
 - 需要强隔离时同时启用 Host 的文件系统/Shell 沙箱与审批策略。
-- 注册表中的初始化与预览命令属于用户级执行配置，只能由设置页显式保存，保存时不会执行；首次运行或手动启动预览才会执行。Host 会注入 loopback 的 `HOST` 环境变量，但预览命令自身仍可能绑定其他地址、访问网络或写文件。
+- 注册表中的初始化命令属于用户级执行配置，由设置页显式保存且保存时不执行；只在隔离 Worktree 创建与忽略文件拷贝完成后运行，若修改跟踪文件、移动 HEAD 或切换分支则阻塞本次运行。本地预览子系统已删除，插件不再启动任何本地预览服务器进程。
 - `helios_git_diff` 过滤常见环境变量、凭据、密钥文件（按路径名尽力而为）。
 - 审批与交付动作仅人类可触发；模型无审批/重试工具。
 - PRD、外部事实和上游产物仅以“数据而非指令”的提示词标签注入，这不是提示词注入的系统级防线；不可信内容仍需 Host 沙箱、命令审批与网络策略收口。
 - 测试证据绑定证明指定 Shell 命令在子会话中执行且工具未报错，不独立证明业务语义或每条验收标准均已满足。
 - 新建 Helios 数据目录使用 `0700`，SQLite 数据库文件使用 `0600`（受平台权限语义影响）。删除运行会清空当前 SQLite 快照中的正文数据并删除阶段产物，同时保留最小墓碑防止旧回放恢复；DSH 历史会话日志和 SQLite 物理页不属于插件可保证的安全擦除范围。
 
-## 10. 测试与质量门
+## 11. 测试与质量门
 
 - `pnpm check`：typecheck → build → V8 覆盖率测试与分层阈值 → market 索引校验 → 打包校验。Host、runner/integration/isolation/run-store 和客户端分别设置防回退基线；客户端当前基线不是最终质量目标，后续应优先补真实组件渲染测试。
 - 测试使用 fake subagents、fake CLI、真实 git 临时仓库；覆盖状态机、门禁、契约、覆盖矩阵、回写、隔离与合并恢复。
@@ -215,10 +253,10 @@ workflows:{ <id>: { entry, stages } }
 - `test/client-components.test.tsx` 在 jsdom 中通过真实 React DOM 渲染验证审批命令、失败反馈、设置保存、交付应用/丢弃确认、运行中心筛选/详情/删除、diff 异步加载/重试和确认框焦点行为，不只测试逻辑辅助函数；Windows CI 也执行该文件。
 - `test/tools.test.ts` 直接执行注册后的 `defineTool` 定义，覆盖启动、状态、列表、产物和可见性边界；`helios_git_diff` 使用真实临时 Git 仓库验证返回差异与只读性。
 
-## 11. 已知限制与路线图
+## 12. 已知限制与后续方向
 
 - 接口回写 `update` 为整段替换，依赖文档 round-trip 稳定；读回失败可自动恢复，但进程在写入后崩溃的跨系统补偿未实现，旧段留档可手工回滚。
 - PRD 正文不回写；需求变更只能通过 revision 漂移暂停提示。
 - 需求卡校验不内置任何外部协议，由使用方配置命令。
 - 子会话事件回填使用 `ownEvents()`（dsh-session 标注 deprecated），仅在 activation 起始调用一次：它是唯一能按 fork 种子切分自有事件的公开读取；实时路径全部走 `session/event` 订阅。provider 若在 teardown 阶段失败而没有提交 `turn/end`，仍然只能回退到通用兜底句。
-- 后续方向：token/费用真实计量与预算门禁、PRD 正文写回、写入后崩溃的跨系统补偿。展示性泳道、并行多机协作与本地预览服务已明确移出当前阶段目标。
+- 后续方向（非当前承诺）：基于 DSH 子会话真实 usage 事件的 token/费用归集与运行预算门禁、PRD 正文写回、接口文档写入后 Host 崩溃的跨系统补偿。多人跨机器协同、并行泳道/联调门禁与本地预览服务不属于当前阶段目标。
