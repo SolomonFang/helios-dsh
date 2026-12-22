@@ -44,14 +44,15 @@ export function pauseInterruptedStage(run: RunSnapshot, stageId: string, reason?
     : `Stage ${stageId} was interrupted before its state could advance; resume when ready.`
 }
 
-export async function mapConcurrent<T>(items: T[], limit: number, operation: (item: T, index: number) => Promise<void>): Promise<void> {
+export async function mapConcurrent<T>(items: T[], limit: number, operation: (item: T, index: number) => Promise<void>, signal?: AbortSignal): Promise<void> {
   let nextIndex = 0
   let failure: unknown
   const worker = async () => {
     while (!failure) {
+      if (signal?.aborted) return
       const index = nextIndex++
-      const item = items[index]
-      if (!item) return
+      if (index >= items.length) return
+      const item = items[index]!
       try {
         await operation(item, index)
       } catch (error) {

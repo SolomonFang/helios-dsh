@@ -68,4 +68,40 @@ describe('target preparation profiles', () => {
     expect(cleanup).not.toHaveBeenCalled()
     expect(run.repositoryTargets[0]?.setup?.init?.status).toBe('passed')
   })
+
+  it.each([undefined, 'pending'] as const)('restores the snapshot and clears new targets when the checkpoint save fails (initial delivery state: %s)', async initial => {
+    const source = join(root, 'source-save')
+    mkdirSync(source, { recursive: true })
+    const target = {
+      sourcePath: realpathSync(source),
+      path: join(root, 'worktree-save'),
+      isolated: true,
+      checkpointed: true,
+    }
+    const run = makeRun({
+      baseBranch: 'main',
+      repositoryDiscovery: { roots: [root], complete: true, warnings: [], repositories: [{ name: 'repo', path: source, primary: true }] },
+    })
+    if (initial) run.deliveryState = initial
+    const before = run.repositoryTargets
+    vi.spyOn(revision, 'captureWorkspaceBaseline').mockResolvedValue({ dirty: false, revision: 'base' })
+    vi.spyOn(isolation, 'createRepositoryTarget').mockResolvedValue(target)
+    const cleanup = vi.fn(async () => {})
+    const save = vi.fn(() => { throw new Error('checkpoint save failed') })
+
+    await expect(prepareRunTargets({
+      agent: { session: { id: 'session-save' } } as Agent,
+      run: run as RunSnapshot,
+      canPrepare: () => true,
+      workspace: () => root,
+      isolationEnabled: () => true,
+      isolationRequired: () => false,
+      save,
+      cleanup,
+    }, [source])).rejects.toThrow('checkpoint save failed')
+
+    expect(run.repositoryTargets).toBe(before)
+    expect(run.deliveryState).toBe(initial)
+    expect(cleanup).toHaveBeenCalledWith([target])
+  })
 })

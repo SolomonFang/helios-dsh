@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -70,6 +70,13 @@ describe('worktree isolation', () => {
     expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('v1\n')
     expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v1\n')
     await removeRepositoryTargets([target])
+  })
+
+  it('removes a checkpointed worktree idempotently after a partial discard', async () => {
+    const target = await createRepositoryTarget(repo, 'run-idempotent', 0, true)
+    await removeRepositoryTargets([target])
+    expect(existsSync(target.path)).toBe(false)
+    await expect(removeRepositoryTargets([target])).resolves.toBeUndefined()
   })
 
   it('uses the requirement id and preserves an existing delivery branch', async () => {

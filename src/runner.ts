@@ -857,19 +857,39 @@ export class HeliosService extends TypertRemoteService {
       this.fixes.set(run.id, controller)
       const timer = setTimeout(() => controller.abort(), timeout)
       timer.unref()
-      void this.finishConflictFix(agent, run, controller, timer)
+      void this.finishConflictFix(agent, run, controller, timer, timeout)
       return run
     })
   }
 
-  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout): Promise<void> {
+  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout, timeout: number): Promise<void> {
     let resolution: FixResolution
+    let onAbort: (() => void) | undefined
     try {
-      resolution = await resolveConflictWithAgent(run, this.integrationDeps(agent, run), { signal: controller.signal })
+      // Providers are not required to settle when their signal aborts. Race the
+      // timeout so one unresponsive child cannot keep `fixes` occupied and block
+      // every later abort/rebase/merge with `operationInProgress`.
+      const aborted = new Promise<FixResolution>(resolve => {
+        onAbort = () => resolve({
+          status: 'failed',
+          error: `The conflict fix did not settle within ${timeout}ms; cancel the edit and retry.`,
+        })
+        if (controller.signal.aborted) onAbort()
+        else controller.signal.addEventListener('abort', onAbort, { once: true })
+      })
+      resolution = await Promise.race([
+        resolveConflictWithAgent(run, this.integrationDeps(agent, run), { signal: controller.signal })
+          .catch(error => ({ status: 'failed' as const, error: error instanceof Error ? error.message : String(error) })),
+        aborted,
+      ])
+      if (controller.signal.aborted && resolution.status === 'failed') {
+        this.ctx.logger.warn('Helios conflict fix aborted after %dms: %s', timeout, resolution.error ?? 'no error')
+      }
     } catch (error) {
       resolution = { status: 'failed', error: error instanceof Error ? error.message : String(error) }
     } finally {
       clearTimeout(timer)
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort)
       this.fixes.delete(run.id)
     }
     if (this.stopping) return
@@ -961,6 +981,13 @@ export class HeliosService extends TypertRemoteService {
       if (run.deliveryState === 'pending') throw new Error('Apply or discard the isolated changes before deleting this run.')
       if (run.integration?.rollback && (!run.integration.rollback.complete || run.integration.rollback.errors.length)) {
         throw new Error('Recover the incomplete delivery rollback before deleting this run.')
+      }
+      try {
+        // Idempotent: worktrees already removed by apply/discard are skipped,
+        // while a cleanup that failed during apply is retried here.
+        await removeRepositoryTargets(run.repositoryTargets)
+      } catch (error) {
+        throw new Error(`Cannot delete this run because its isolated worktrees could not be removed: ${error instanceof Error ? error.message : String(error)}`)
       }
       run.deletedAt = new Date().toISOString()
       this.store.save(agent, run)
@@ -1331,7 +1358,7 @@ export class HeliosService extends TypertRemoteService {
       if (await returnToDevelopment()) return false
       await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
         await this.executeRepository(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
-      })
+      }, entry.controller.signal)
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
       const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions, this.language())
@@ -1471,6 +1498,9 @@ export class HeliosService extends TypertRemoteService {
     const agent = entry.parent
     const definition = run.workflow.stages[stageId]
     if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
+    // A pause/cancel can land while another worker is waiting on the queue.
+    // Never start a child or write another progress row after that.
+    entry.controller.signal.throwIfAborted()
     const previousRepository = previousExecution?.repositoryExecutions.find(item => item.sourcePath === target.sourcePath)
     const conflictingOutcomes = previousExecution?.error?.startsWith('Repositories returned conflicting outcomes:') ?? false
     const resumeCompleted = previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'

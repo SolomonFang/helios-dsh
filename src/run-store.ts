@@ -494,18 +494,27 @@ export class RunStore {
       if (oldest === undefined || oldest === sessionId) break
       this.sessions.delete(oldest)
     }
+    const persistRecovered = (candidate: RunSnapshot): void => {
+      try {
+        this.upsert(candidate, null, null)
+      } catch (error) {
+        // A concurrent writer can advance one row between the load and this
+        // write. That must not make every command in the session fail.
+        console.warn('helios: could not recover a run during session load:', error)
+      }
+    }
     for (const [id, run] of runs) {
       const record = stored.get(id)
       // Never touch a run that a live process still owns, including this one:
       // reloading an evicted session must not pause its own active work.
       if (imported.has(id)) {
         if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
-        this.upsert(run, null, null)
+        persistRecovered(run)
       }
       if (run.status !== 'running' && run.status !== 'queued') continue
       if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
       this.interruptRun(run)
-      this.upsert(run, null, null)
+      persistRecovered(run)
     }
   }
 

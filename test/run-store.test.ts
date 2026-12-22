@@ -6,7 +6,7 @@ import { SessionId, SessionLogOffset, buildSessionHeader, checkSessionLog } from
 import { ArraySessionData, type SessionDataService } from '@deepseek-ai/dsh-session-data'
 import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RunConflictError, RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
 import { makeExecution, makeRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
@@ -103,6 +103,31 @@ describe('ownerIsAlive', () => {
 })
 
 describe('RunStore optimistic concurrency', () => {
+  it('keeps session load working when one recovery write conflicts', async () => {
+    const path = tempDatabase()
+    const run = makeRun({ status: 'running' })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    const writer = new RunStore(path)
+    await writer.ensureLoaded(agent)
+    writer.save(agent, run)
+    writer.close()
+
+    const reader = new RunStore(path)
+    // Skip the global recovery pass so this exercises the per-session load path.
+    ;(reader as unknown as { recovered: boolean }).recovered = true
+    vi.spyOn(reader as unknown as { upsert: () => void }, 'upsert').mockImplementation(() => {
+      throw new RunConflictError(run.id)
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(reader.ensureLoaded(agent)).resolves.toBeUndefined()
+      expect(warn).toHaveBeenCalledWith('helios: could not recover a run during session load:', expect.any(RunConflictError))
+    } finally {
+      warn.mockRestore()
+      reader.close()
+    }
+  })
+
   it('rejects a stale writer and reloads the newer snapshot', async () => {
     const path = tempDatabase()
     const run = makeRun({ status: 'completed', currentStage: 'testing' })

@@ -104,12 +104,23 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
   }
   delete run.isolationBlockId
   delete run.isolationBlockedPaths
+  const previousTargets = run.repositoryTargets
+  const previousDeliveryState = run.deliveryState
   for (const target of targets) prepared.set(target.sourcePath, target)
   run.repositoryTargets = paths.map(path => prepared.get(path)!)
   if (targets.some(target => target.isolated)) run.deliveryState = 'pending'
   const warnings = targets.flatMap(target => target.warning ? [target.warning] : [])
   if (run.preflight && warnings.length) run.preflight.warnings = [...new Set([...run.preflight.warnings, ...warnings])]
+  try {
+    context.save()
+  } catch (error) {
+    // Keep the in-memory snapshot consistent with the failed write so a retry
+    // does not reuse worktrees that the outer finally is about to remove.
+    run.repositoryTargets = previousTargets
+    if (previousDeliveryState === undefined) delete run.deliveryState
+    else run.deliveryState = previousDeliveryState
+    throw error
+  }
   targets.length = 0
-  context.save()
   return true
 }

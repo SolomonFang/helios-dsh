@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs'
-import { copyFile, lstat, mkdir, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
@@ -1086,9 +1086,18 @@ export async function removeRepositoryTargets(targets: RepositoryTarget[], optio
     if (target.checkpointed) {
       // Git verifies registration. Never recursively remove a recorded path on failure.
       try {
+        const registered = await worktreeRegistered(target)
+        if (registered === false) {
+          await git(target.sourcePath, ['worktree', 'prune']).catch(() => {})
+          continue
+        }
         if (options.applied) await assertDeliveryCheckpoint(target)
         await git(target.sourcePath, ['worktree', 'remove', ...(options.applied ? [] : ['--force']), target.path])
-      } catch (error) { errors.push(String(error)) }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!/is not a working tree|not a valid directory|No such file or directory/i.test(message)) errors.push(String(error))
+        await git(target.sourcePath, ['worktree', 'prune']).catch(() => {})
+      }
       continue // Retain the delivery branch as a durable local ref.
     }
     await git(target.sourcePath, ['worktree', 'remove', '--force', target.path]).catch(() => {})
@@ -1104,4 +1113,32 @@ export async function removeRepositoryTargets(targets: RepositoryTarget[], optio
     }
   }
   if (errors.length) throw new Error(`Some worktrees could not be removed: ${errors.join('; ')}`)
+}
+
+/** Canonical comparison path for a worktree recorded by Git. */
+async function canonicalPath(path: string): Promise<string> {
+  try {
+    return await realpath(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+/**
+ * Whether Git still lists this worktree.
+ *
+ * `undefined` means the listing itself failed; the caller then attempts removal
+ * and treats a "not a working tree" error as success. A false result makes
+ * `removeRepositoryTargets` idempotent after a partial discard: retrying must
+ * not fail on worktrees an earlier attempt already removed.
+ */
+async function worktreeRegistered(target: RepositoryTarget): Promise<boolean | undefined> {
+  const listed = await gitResult(target.sourcePath, ['worktree', 'list', '--porcelain'])
+  if (!listed.ok) return undefined
+  const expected = await canonicalPath(target.path)
+  for (const line of listed.stdout.split('\n')) {
+    if (!line.startsWith('worktree ')) continue
+    if (await canonicalPath(line.slice('worktree '.length).trim()) === expected) return true
+  }
+  return false
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { runSnapshotSchema, stageOutputSchema, type RunSnapshot } from '../src/domain.js'
 import { pauseInterruptedStage } from '../src/runner.js'
+import { mapConcurrent } from '../src/workflow-helpers.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 /**
@@ -50,4 +51,25 @@ describe('pauseInterruptedStage', () => {
     expect(run.status).toBe('paused')
     expect(run.error).toBe('Stage development was interrupted before its state could advance; resume when ready.')
   })
+})
+
+describe('mapConcurrent interruption', () => {
+  it('stops dispatching new items once the signal is aborted', async () => {
+    const controller = new AbortController()
+    const seen: number[] = []
+    await mapConcurrent([1, 2, 3, 4], 2, async item => {
+      seen.push(item)
+      if (item === 1) controller.abort()
+      await Promise.resolve()
+    }, controller.signal)
+    expect(seen.length).toBeLessThan(4)
+    expect(seen).toEqual([1])
+  })
+
+  it('does not skip falsy items', async () => {
+    const seen: number[] = []
+    await mapConcurrent([0, 1], 1, async item => { seen.push(item) })
+    expect(seen).toEqual([0, 1])
+  })
+
 })
