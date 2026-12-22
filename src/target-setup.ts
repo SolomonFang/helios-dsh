@@ -9,6 +9,7 @@ import { safeRelativePath } from './paths.js'
 import type { RepositoryCommand, RepositoryCopyRule, RepositoryProfile } from './project-schema.js'
 import { runGitResult } from './git.js'
 import { isSensitivePath } from './revision.js'
+import { redactSecrets } from './redact.js'
 
 const execute = promisify(execFile)
 
@@ -195,17 +196,6 @@ function clip(value: string, limit = 12000): string {
   return `${value.slice(0, Math.max(0, limit - suffix.length))}${suffix}`
 }
 
-function redact(text: string, env: Record<string, string> | undefined): string {
-  if (!env) return text
-  let redacted = text
-  for (const [key, value] of Object.entries(env)) {
-    if (!/(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key)/i.test(key)) continue
-    if (value.length < 4) continue
-    redacted = redacted.replaceAll(value, '***')
-  }
-  return redacted
-}
-
 function commandFor(spec: RepositoryCommand): { file: string; args: string[] } {
   const [file, ...args] = spec.command
   if (!file) throw new Error('初始化命令不能为空。')
@@ -235,7 +225,7 @@ async function runInitialization(
       windowsHide: true,
       env: { ...process.env, ...(spec.env ?? {}) },
     })
-    const text = redact(clip([output.stdout, output.stderr].filter(Boolean).join('\n')), spec.env)
+    const text = redactSecrets(clip([output.stdout, output.stderr].filter(Boolean).join('\n')), spec.env)
     result.init = {
       command: [...spec.command],
       status: 'passed',
@@ -244,7 +234,7 @@ async function runInitialization(
     }
   } catch (error) {
     const failure = error as { stdout?: string; stderr?: string; message?: string; killed?: boolean }
-    const text = redact(clip([failure.stdout ?? '', failure.stderr ?? '', failure.message ?? ''].filter(Boolean).join('\n')), spec.env)
+    const text = redactSecrets(clip([failure.stdout ?? '', failure.stderr ?? '', failure.message ?? ''].filter(Boolean).join('\n')), spec.env)
     result.init = {
       command: [...spec.command],
       status: 'failed',

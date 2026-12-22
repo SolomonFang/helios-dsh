@@ -42,6 +42,25 @@ export interface CoverageEvaluation {
   findings: CoverageFinding[]
 }
 
+export interface RepositoryCoverageInput {
+  sourcePath: string
+  output?: { coverage?: Coverage | undefined } | undefined
+}
+
+/** Required ends a single repository's own design output did not account for. */
+export function repositoryCoverageGaps(
+  executions: ReadonlyArray<RepositoryCoverageInput>,
+  language: 'zh' | 'en' = 'zh',
+): Array<{ sourcePath: string; missing: string[] }> {
+  const gaps: Array<{ sourcePath: string; missing: string[] }> = []
+  for (const execution of executions) {
+    if (!execution.output) continue
+    const missing = evaluateCoverage(execution.output.coverage ?? { cells: [] }, language).missing
+    if (missing.length) gaps.push({ sourcePath: execution.sourcePath, missing })
+  }
+  return gaps
+}
+
 export function endLabel(end: string, language: 'zh' | 'en'): string {
   const label = END_LABELS[end]
   return label ? label[language] : end

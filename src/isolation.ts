@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { chmodSync, constants, createReadStream, existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -28,11 +28,17 @@ function combinedOutput(...parts: Array<string | undefined>): string {
 let noHooksPath: string | undefined
 function hooksPathConfig(): string {
   if (!noHooksPath) {
-    const directory = join(tmpdir(), 'helios-no-hooks')
+    let directory: string
     try {
-      mkdirSync(directory, { recursive: true })
+      // A shared, predictable directory under /tmp could be pre-created by
+      // another local user with executable hooks. Use a private 0700 directory
+      // so the path cannot be prepared before Helios runs.
+      directory = mkdtempSync(join(tmpdir(), 'helios-no-hooks-'))
+      chmodSync(directory, 0o700)
     } catch {
-      // A nonexistent hooks directory also disables hooks; keep the path stable.
+      // A unique nonexistent path also disables hooks without trusting a
+      // predictable directory another user may have created.
+      directory = join(tmpdir(), `helios-no-hooks-${process.pid}-${Math.random().toString(36).slice(2)}`)
     }
     noHooksPath = directory.replaceAll('\\', '/')
   }

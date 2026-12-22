@@ -111,8 +111,16 @@ function commandOf(text: string, existing: RepositoryCommand | RepositoryPreview
   }
 }
 
-function previewOf(text: string, readyUrl: string, existing: RepositoryPreview | undefined): RepositoryPreview | undefined {
-  const command = commandOf(text, existing, 'repository')
+function previewOf(text: string, readyUrl: string, existing: RepositoryPreview | undefined, preservedCommand?: string[]): RepositoryPreview | undefined {
+  const command = preservedCommand
+    ? {
+      command: [...preservedCommand],
+      cwd: 'repository' as const,
+      timeoutMs: existing?.timeoutMs ?? 600_000,
+      ...(existing?.env ? { env: existing.env } : {}),
+      shell: existing?.shell ?? false,
+    }
+    : commandOf(text, existing, 'repository')
   if (!command) return undefined
   return {
     ...command,
@@ -225,7 +233,9 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
   const [kind, setKind] = useState<'git' | 'folder'>('git')
   const [copyText, setCopyText] = useState('')
   const [initText, setInitText] = useState('')
+  const [initOriginal, setInitOriginal] = useState('')
   const [previewText, setPreviewText] = useState('')
+  const [previewOriginal, setPreviewOriginal] = useState('')
   const [readyUrl, setReadyUrl] = useState('')
   const [mode, setMode] = useState<'discover' | 'manual'>('discover')
   const [discoveryRoot, setDiscoveryRoot] = useState('')
@@ -265,8 +275,12 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
     setTags(repository.tags.join(', '))
     setKind(repository.kind)
     setCopyText(repository.profile.copyIgnored.map(rule => rule.pattern).join(', '))
-    setInitText(repository.profile.init?.command.join(' ') ?? '')
-    setPreviewText(repository.profile.preview?.command.join(' ') ?? '')
+    const initTextValue = repository.profile.init?.command.join(' ') ?? ''
+    const previewTextValue = repository.profile.preview?.command.join(' ') ?? ''
+    setInitText(initTextValue)
+    setInitOriginal(initTextValue)
+    setPreviewText(previewTextValue)
+    setPreviewOriginal(previewTextValue)
     setReadyUrl(repository.profile.preview?.readyUrl ?? '')
     setMode(discoverRepositories ? nextMode : 'manual')
     setDiscovered([])
@@ -292,8 +306,17 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
       setNotice({ text: t('settings.repositories.pathInvalid'), error: true })
       return
     }
-    const init = commandOf(initText, draft.profile.init, 'worktree')
-    const preview = previewOf(previewText, readyUrl, draft.profile.preview)
+    // Reusing the stored argv when the visible text was not edited keeps a
+    // quoted or Windows-path command from being re-split by the text field.
+    const init = initText === initOriginal
+      ? draft.profile.init
+      : commandOf(initText, draft.profile.init, 'worktree')
+    const preview = previewOf(
+      previewText,
+      readyUrl,
+      draft.profile.preview,
+      previewText === previewOriginal ? draft.profile.preview?.command : undefined,
+    )
     update(upsertRepository(registry, {
       ...draft,
       name: name.trim(),

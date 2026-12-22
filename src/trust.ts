@@ -84,8 +84,13 @@ export function projectExecution(project: UserConfig): ProjectExecution[] {
   }
   add('context.command', project.context?.command)
   add('identity.cardCheck.command', project.identity?.cardCheck?.command)
-  add('spec.cli', project.spec?.cli)
-  add('publish.cli', project.publish?.cli)
+  // Enabling a feature that runs a built-in default CLI is itself a project
+  // decision to execute it. Without this, `spec: {enabled: true}` would run
+  // `lark-cli` while declaring nothing the trust store can see.
+  if (project.spec?.cli !== undefined) add('spec.cli', project.spec.cli)
+  else if (project.spec?.enabled === true) add('spec.cli', 'lark-cli')
+  if (project.publish?.cli !== undefined) add('publish.cli', project.publish.cli)
+  else if (project.publish?.mode === 'append' || project.publish?.mode === 'update') add('publish.cli', 'lark-cli')
   add('repositoryRoots', project.repositoryRoots)
   return settings
 }

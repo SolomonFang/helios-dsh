@@ -185,6 +185,32 @@ describe('loadResolvedConfig', () => {
     expect(approved.untrusted).toEqual([])
   })
 
+  it('gates the built-in CLI when a project only enables requirement reading', () => {
+    writeFileSync(join(project, '.helios.yml'), 'spec:\n  enabled: true\n')
+    const blocked = loadResolvedConfig(project)
+    expect(blocked.spec.enabled).toBe(false)
+    expect(blocked.untrusted.map(item => item.surface)).toEqual(['spec.cli'])
+
+    approveExecution(project, projectExecution(readConfig(join(project, '.helios.yml'))))
+    const approved = loadResolvedConfig(project)
+    expect(approved.spec.enabled).toBe(true)
+    expect(approved.spec.cli).toBe('lark-cli')
+    expect(approved.untrusted).toEqual([])
+  })
+
+  it('gates the built-in CLI when a project only enables interface publishing', () => {
+    writeFileSync(join(project, '.helios.yml'), 'publish:\n  mode: append\n')
+    const blocked = loadResolvedConfig(project)
+    expect(blocked.publish.mode).toBe('off')
+    expect(blocked.untrusted.map(item => item.surface)).toEqual(['publish.cli'])
+
+    approveExecution(project, projectExecution(readConfig(join(project, '.helios.yml'))))
+    const approved = loadResolvedConfig(project)
+    expect(approved.publish.mode).toBe('append')
+    expect(approved.publish.cli).toBe('lark-cli')
+    expect(approved.untrusted).toEqual([])
+  })
+
   it('treats the user-level global config as already approved', () => {
     writeFileSync(join(home, 'helios.yml'), 'context:\n  enabled: true\n  command: [python3, lookup.py]\n')
     const config = loadResolvedConfig(project)

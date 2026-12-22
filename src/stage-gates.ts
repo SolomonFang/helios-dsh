@@ -5,8 +5,8 @@ import { buildQualityChecklist, openChecklistItems } from './checklist.js'
 import { buildClarifications } from './clarify.js'
 import { checkDesignConsistency } from './consistency.js'
 import { evaluateContract } from './contract.js'
-import { evaluateCoverage } from './coverage.js'
-import type { AgentDefinition, ResolvedConfig, RunSnapshot } from './domain.js'
+import { evaluateCoverage, repositoryCoverageGaps } from './coverage.js'
+import type { AgentDefinition, RepositoryExecution, ResolvedConfig, RunSnapshot } from './domain.js'
 import { acceptanceBaseline, changeRepositoryPaths, requirementsOutput } from './evidence.js'
 import { buildLanePlan } from './lanes.js'
 import { buildGapLedger } from './gaps.js'
@@ -22,7 +22,14 @@ export interface StageGateContext {
   refreshChanges: () => Promise<void>
 }
 
-export async function enforceDesignGates(agent: Agent, run: RunSnapshot, designLike: boolean, aggregated: AggregatedStageOutput, context: StageGateContext): Promise<void> {
+export async function enforceDesignGates(
+  agent: Agent,
+  run: RunSnapshot,
+  designLike: boolean,
+  aggregated: AggregatedStageOutput,
+  context: StageGateContext,
+  repositoryExecutions: ReadonlyArray<RepositoryExecution> = [],
+): Promise<void> {
   if (designLike && run.spec) {
     if (!aggregated.output.coverage) {
       throw new Error('Design must return coverage.cells so every required end is accounted for.')
@@ -34,6 +41,16 @@ export async function enforceDesignGates(agent: Agent, run: RunSnapshot, designL
     }
     if (evaluation.missing.length) {
       throw new Error('Coverage matrix is missing required ends: ' + evaluation.missing.join(', '))
+    }
+    const repositoryGaps = repositoryCoverageGaps(repositoryExecutions, context.language)
+    if (repositoryGaps.length) {
+      const details: string[] = []
+      for (const gap of repositoryGaps) details.push(`${gap.sourcePath}: ${gap.missing.join(', ')}`)
+      const detail = details.join('; ')
+      throw new Error(pick(context.language,
+        `改动面矩阵必须逐仓覆盖全部必需端，以下仓库缺失：${detail}`,
+        `The coverage matrix must cover every required end per repository; missing: ${detail}`,
+      ))
     }
     if (aggregated.output.coverage) {
       run.coverage = aggregated.output.coverage

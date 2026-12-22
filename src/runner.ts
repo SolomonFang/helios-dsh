@@ -1363,7 +1363,7 @@ export class HeliosService extends TypertRemoteService {
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
       const aggregated = aggregateRepositoryOutputs(execution.repositoryExecutions, this.language())
       flagUnverifiedCrossEnd(run, stageId, profile, aggregated)
-      await this.enforceDesignGates(agent, run, designLike, aggregated)
+      await this.enforceDesignGates(agent, run, designLike, aggregated, execution.repositoryExecutions)
       await this.enforceReviewCrossCheck(agent, run, stageId, profile, aggregated)
       this.enforceContractGate(run, stageId, profile, aggregated)
       await this.enforceRequirementsChecklist(agent, run, stageId, profile, aggregated)
@@ -1440,8 +1440,14 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
-  private async enforceDesignGates(agent: Agent, run: RunSnapshot, designLike: boolean, aggregated: AggregatedStageOutput): Promise<void> {
-    return enforceDesignGates(agent, run, designLike, aggregated, this.stageGateContext(agent, run))
+  private async enforceDesignGates(
+    agent: Agent,
+    run: RunSnapshot,
+    designLike: boolean,
+    aggregated: AggregatedStageOutput,
+    repositoryExecutions: ReadonlyArray<RepositoryExecution> = [],
+  ): Promise<void> {
+    return enforceDesignGates(agent, run, designLike, aggregated, this.stageGateContext(agent, run), repositoryExecutions)
   }
 
   private async enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput): Promise<void> {

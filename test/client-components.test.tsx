@@ -160,7 +160,7 @@ describe('run card DOM interactions', () => {
   })
 })
 
-function settingsHarness() {
+function settingsHarness(overrides: Partial<HeliosSettingsValue> = {}) {
   const value: HeliosSettingsValue = {
     autoDispatch: false,
     defaultMode: 'standard',
@@ -181,6 +181,7 @@ function settingsHarness() {
     developmentEnabled: undefined,
     reviewEnabled: undefined,
     testingEnabled: undefined,
+    ...overrides,
   }
   const snapshot = { status: 'ready', writable: true, value }
   const form = {
@@ -228,6 +229,36 @@ describe('settings DOM interactions', () => {
     await change(prompt, 'Preserve every acceptance criterion')
     await click(button(t('settings.prompts.save')))
     expect(mutate).toHaveBeenCalledWith([{ op: 'set', path: ['requirementsPrompt'], value: 'Preserve every acceptance criterion' }])
+  })
+
+  it('preserves a quoted repository command when the editor text is unchanged', async () => {
+    const projectRegistry = JSON.stringify({
+      version: 2,
+      repositories: [{
+        id: 'repo-quoted',
+        name: 'order-api',
+        path: '/work/order-api',
+        kind: 'git',
+        description: '',
+        tags: [],
+        profile: {
+          copyIgnored: [],
+          init: { command: ['sh', '-c', 'npm ci && npm run build'], cwd: 'worktree', timeoutMs: 600_000, shell: false },
+        },
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
+    })
+    const { form, set } = settingsHarness({ projectRegistry })
+    await render(createElement(HeliosSettings, { form, t }))
+    await click(button(t('settings.tabs.repositories')))
+    await click(button(t('settings.repositories.edit')))
+    await click(button(t('settings.repositories.apply')))
+    await click(button(t('settings.repositories.save')))
+
+    const saved = (set as unknown as { mock: { calls: Array<[string, string]> } }).mock.calls.find(([field]) => field === 'projectRegistry')
+    expect(saved?.[1]).toContain('"sh",')
+    expect(saved?.[1]).toContain('"npm ci && npm run build"')
   })
 
   it('discovers a recent Git repository and uses it in the editor', async () => {

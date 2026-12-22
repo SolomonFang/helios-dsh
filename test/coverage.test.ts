@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { aggregateRepositoryOutputs } from '../src/aggregate.js'
-import { END_LABELS, REQUIRED_ENDS, endLabel, evaluateCoverage } from '../src/coverage.js'
+import { END_LABELS, REQUIRED_ENDS, endLabel, evaluateCoverage, repositoryCoverageGaps } from '../src/coverage.js'
 import { coverageSchema, stageOutputSchema } from '../src/domain.js'
 
 const cell = (end: string, decision: 'change' | 'no-change' | 'not-applicable' = 'no-change', reason = '不涉及') => ({ end, decision, reason })
@@ -62,6 +62,15 @@ describe('coverage evaluation', () => {
 })
 
 describe('coverage aggregation', () => {
+  it('reports required ends missing from one repository even when another covers them', () => {
+    const full = { sourcePath: '/front', output: { coverage: complete() } }
+    const partial = { sourcePath: '/back', output: { coverage: coverageSchema.parse({ cells: [cell('service')] }) } }
+    expect(repositoryCoverageGaps([full, partial])).toEqual([{
+      sourcePath: '/back',
+      missing: REQUIRED_ENDS.filter(end => end !== 'service'),
+    }])
+  })
+
   it('tags cells with their repository and dedupes per repository', () => {
     const execution = (sourcePath: string, coverage: ReturnType<typeof complete>) => ({
       sourcePath,

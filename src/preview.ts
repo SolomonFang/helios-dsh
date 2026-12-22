@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import type { RepositoryPreview, RepositoryRecord } from './project-schema.js'
 import { runGitResult } from './git.js'
+import { secretValues } from './redact.js'
 
 export type PreviewStatus = 'starting' | 'running' | 'stopped' | 'exited' | 'failed'
 
@@ -48,13 +49,6 @@ function appendLog(entry: PreviewEntry, chunk: Buffer | string): void {
   if (entry.lines.length > maxLogLines) entry.lines.splice(0, entry.lines.length - maxLogLines)
   const joined = entry.lines.join('\n')
   entry.snapshot.logs = joined.length > maxLogChars ? joined.slice(-maxLogChars) : joined
-}
-
-function secretValues(env: Record<string, string> | undefined): string[] {
-  if (!env) return []
-  return Object.entries(env)
-    .filter(([key, value]) => /(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key)/i.test(key) && value.length >= 4)
-    .map(([, value]) => value)
 }
 
 function freePort(): Promise<number> {
@@ -129,7 +123,7 @@ export class PreviewManager {
       child,
       lines: [],
       stopping: false,
-      redactions: secretValues(spec.env),
+      redactions: secretValues({ ...process.env, ...(spec.env ?? {}) }),
       snapshot: {
         id,
         repositoryId: repository.id,
