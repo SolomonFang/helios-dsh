@@ -3,9 +3,9 @@ import { createElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -37,6 +37,13 @@ interface HeliosRemote {
 }
 
 export const inject = ['slots', 'uiConversation', 'uiWorkspace', 'remote', 'remote.commands', 'remote.directoryPicker', 'configForms', 'locale']
+
+interface HeliosHeroOptionsProps {
+  sessionId: string
+  useSessions: (selector: (snapshot: any) => any) => any
+  useSessionRetainInfo: (selector: (info: any) => any) => any
+  t: HeliosTranslate
+}
 
 function unwrap<T>(result: RemoteResult<T>): T {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
@@ -94,7 +101,7 @@ export function apply(ctx: Context): void {
       id: 'helios-delivery-mode',
       order: 10,
       locale: HELIOS_LOCALE,
-    }, props => createElement(HeliosSessionMode, {
+    }, (props: HeliosHeroOptionsProps) => createElement(HeliosSessionMode, {
       ...props,
       load: loadSessionMode,
       save: saveSessionMode,
@@ -209,18 +216,18 @@ export function apply(ctx: Context): void {
     name: 'conversation.chat.node',
     key: 'helios-run',
     locale: HELIOS_LOCALE,
-  }, props => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...props, execute, loadFileDiff }))))
+  }, (props: ChatNodeViewProps<'helios-run'>) => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...props, execute, loadFileDiff, t: props.t as unknown as HeliosTranslate & ChatNodeViewProps<'helios-run'>['t'] }))))
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'helios-runs',
     locale: HELIOS_LOCALE,
     label: () => t('nav.runCenter'),
-  }, props => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t }))))
+  }, (props: ConvViewProps & { sessionId: string; t: HeliosTranslate }) => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t }))))
   ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'helios',
     order: 50,
     locale: HELIOS_LOCALE,
     label: () => t('nav.settings'),
-  }, props => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t, pickDirectory, discoverRepositories })))), 'helios: settings')
+  }, (props: PropsRuntime<'settings.section'> & { t: HeliosTranslate }) => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t, pickDirectory, discoverRepositories })))), 'helios: settings')
 }
