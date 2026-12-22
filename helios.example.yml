@@ -43,6 +43,8 @@ identity:
 # Read the requirement package: PRD, interface document and embedded metadata.
 spec:
   enabled: false
+  # Enabling spec/publish in a project also gates the built-in lark-cli until
+  # /helios trust --accept records approval for the effective values.
   cli: lark-cli
   timeoutMs: 45000
   # block: stop the run when the PRD cannot be read; warn: record a warning.

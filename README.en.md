@@ -97,7 +97,7 @@ A clean repository's worktree is cut from the base branch confirmed at start. No
 
 Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$DSH_HOME/helios.yml`. Project values win; `repositoryRoots` are additive, and project-added scan roots also need `/helios trust --accept`; until then only global roots and the current workspace are scanned.
 
-Project-declared external commands and discovery roots only apply after `/helios trust --accept`. Enabling `spec` / `publish` without an explicit `cli` still invokes the built-in `lark-cli`, so enable those only for trusted repositories.
+Project-declared external commands and discovery roots only apply after `/helios trust --accept`. Enabling `spec` / `publish` without an explicit `cli` also gates the built-in `lark-cli`; until approved those features stay off instead of silently running the default CLI.
 
 ```yaml
 identity:
@@ -186,6 +186,8 @@ See the [technical design](docs/technical-design.md) for schemas and gate rules.
 Worktrees isolate the working tree, **not** the machine. Child agents still receive the original repository path. Requirements, design and review have no `write` / `edit` tools, but they do have Shell and network access; their read-only persona is not an OS boundary because Shell can still modify files. Use the Host filesystem/shell sandbox and approval policy for strong isolation. `helios_git_diff` filters common environment, credential and key files; withheld sensitive content blocks a complete-review result.
 
 PRD text, external facts and upstream artifacts are labeled as data rather than instructions, but that label is not a prompt-injection security boundary. Shell-evidence binding proves that a command ran without a tool-reported error. Check output comes from bounded host-captured text with a SHA-256 of the full result rather than model-written claims; it still does not independently prove business behavior or every acceptance criterion.
+
+Git commands in isolated runs disable hooks, and the temporary hooks directory is private to each process. Init and preview child output is redacted by secret-like keys from both the Host and the profile environment; path-based credentials still rely on the sandbox and permission boundary.
 
 Helios artifact directories use `0700` and the SQLite database uses `0600` where platform permissions permit; isolated Git worktrees are created by Git, so their mode follows `$DSH_HOME` and the umask. Deleting a run clears content from the current SQLite snapshot and removes stage artifacts while retaining a minimal tombstone against replay resurrection. Historical Host session-log events and physical SQLite pages are not guaranteed to be securely erased.
 

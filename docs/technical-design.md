@@ -142,7 +142,7 @@ requirements → design → [人工批准] → development → review → testin
 ## 6. 关键算法
 
 - 决策表：维度笛卡尔积 + 规则覆盖集合求差；`undefinedCells` 回写快照。
-- 覆盖矩阵：按 `end + repository` 去重，按端判断完整性；聚合时补仓库字段。
+- 覆盖矩阵：按 `end + repository` 去重，按端判断完整性；聚合时补仓库字段，并逐仓校验每个仓库自己的 12 个必需端，某个仓库漏端不能由另一个仓库补齐。
 - glob：`**`、`*`、`?`，大小写不敏感，POSIX 分隔符。
 - 回写：从文档中提取 Helios 标记段（到下一个二级标题），比较 hash；`update` 模式用 `str_replace` 替换整段，读回要求段唯一、hash 最新、接口路径齐全。追加或替换后的读回失败会用精确段落 `str_replace` 恢复写前快照，再次读回比对；恢复结果与 revision 写入 `publish.rollback`，恢复失败必须人工处理。
 - 需求包：标题层级切分章节、父标题不算空栏；模板接口文档以占位符 `/api/xxxxxxx` 判空。
@@ -160,7 +160,7 @@ agents:   { <id>: { description, instructions, preset, backend, provider, model,
 workflows:{ <id>: { entry, stages } }
 ```
 
-- 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。
+- 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。项目只开启 `spec` 或 `publish` 而未显式写 `cli` 时，生效的内置默认 CLI 同样作为项目声明参与授权。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
 - 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入，不是配置默认值；配置不能替调用方省略这两个必填项。
 - Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、全局默认交付模式、隔离策略、并发数。
