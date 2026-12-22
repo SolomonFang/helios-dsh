@@ -1,6 +1,7 @@
 # Helios 插件能力设计底稿 v0.4
 
 > 状态：历史设计底稿 v0.4（其中的需求/契约/改动面取舍已大部分落地）；当前实现的技术细节见 [technical-design.md](./technical-design.md)，v2 分层与策略管线演进见 [v2-redesign.md](./v2-redesign.md)  
+> **2026-12-22 内部收敛说明**：本文是早期多人/多泳道愿景底稿；跨机器协同、并行泳道、联调门禁与泳道负责人展示均未实现或已下线，本地预览亦已移除。当前内部单操作者范围见 [product-review-internal.md](./product-review-internal.md)。
 > 维护说明：下表落点中的 `src/runner.ts` 是底稿成文时的归属；后续重构已把 intake 预检拆到 `src/intake/run-intake.ts` 与 `src/policy/intake-hooks.ts`、阶段执行拆到 `src/core/stage-executor.ts`、门禁顺序拆到 `src/policy/delivery-gates.ts`，查阅当前代码请以上述两个设计文档的模块表为准。  
 > 输入案例：er-1002【260100】【APP】示例功能显示优化（PRD rev 1）
 > 需求号：er-1002　迭代号：260100　平台：APP

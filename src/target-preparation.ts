@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { RepositoryTarget, RunSnapshot } from './domain.js'
-import type { HeliosLanguage } from './language.js'
+import { pick, type HeliosLanguage } from './language.js'
 import type { RepositoryProfile } from './project-schema.js'
 import { deliveryRequirementId } from './delivery.js'
-import { createRepositoryTarget, removeRepositoryTargets } from './isolation.js'
+import { createRepositoryTarget, localBranchHead, removeRepositoryTargets } from './isolation.js'
+import { runGitResult } from './git.js'
 import { prepareRepositoryTarget } from './target-setup.js'
 import { normalizeRepositoryPath, pathCovers } from './repository.js'
 import { captureWorkspaceBaseline } from './revision.js'
@@ -89,9 +90,22 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
       return false
     }
   }
+  const branchWarnings: string[] = []
   for (const sourcePath of paths) {
     if (prepared.has(sourcePath)) continue
-    const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), run.baseBranch)
+    let targetBranch = run.baseBranch
+    if (run.baseBranch && !(await localBranchHead(sourcePath, run.baseBranch))) {
+      const current = await runGitResult(sourcePath, ['symbolic-ref', '--short', '-q', 'HEAD'])
+      const checkout = current.ok ? current.stdout.trim() : ''
+      if (checkout) {
+        targetBranch = checkout
+        branchWarnings.push(pick(context.language?.() ?? 'zh',
+          `仓库 ${sourcePath} 不存在本地分支 ${run.baseBranch}，已改用该仓当前分支 ${checkout} 切出基线。`,
+          `Repository ${sourcePath} has no local branch ${run.baseBranch}; using its checked-out branch ${checkout} as the baseline instead.`,
+        ))
+      }
+    }
+    const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), targetBranch)
     targets.push(target)
     const profile = context.profileFor?.(sourcePath)
     if (profile && (profile.copyIgnored.length || profile.init)) {
@@ -109,7 +123,7 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
   for (const target of targets) prepared.set(target.sourcePath, target)
   run.repositoryTargets = paths.map(path => prepared.get(path)!)
   if (targets.some(target => target.isolated)) run.deliveryState = 'pending'
-  const warnings = targets.flatMap(target => target.warning ? [target.warning] : [])
+  const warnings = [...branchWarnings, ...targets.flatMap(target => target.warning ? [target.warning] : [])]
   if (run.preflight && warnings.length) run.preflight.warnings = [...new Set([...run.preflight.warnings, ...warnings])]
   try {
     context.save()

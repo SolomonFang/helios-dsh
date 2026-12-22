@@ -1,6 +1,7 @@
 # Helios v2 重新设计：通用流程内核 + 可插拔交付策略
 
-> 状态：方向已定，第一步分层已落地（向后兼容，默认行为不变）。
+> **2026-12-22 更新**：进入内部适用阶段后，`profile: minimal` 极简档、`fast/strict` 交付模式与展示性泳道均已下线；当前统一执行单一团队流程。本文 4.1–4.2 与第 5 节中关于 minimal 档的描述仅作历史演进记录，当前实现以 [product-review-internal.md](./product-review-internal.md) 与 [technical-design.md](./technical-design.md) 为准。
+> 状态：历史演进记录（第一步分层已落地；minimal 档与模式矩阵后续已下线）。
 > 面向维护者与二次开发者；当前运行细节见 [technical-design.md](./technical-design.md)。
 
 ## 1. 对 v1 的判断

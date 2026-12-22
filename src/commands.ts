@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { readConfig } from './config.js'
 import { buildDeliverySummary, renderAgents, renderRun, renderRunList, renderWorkflows, runCenterItem } from './format.js'
-import { deliveryModeSchema, type DeliveryMode, type RunStatus } from './domain.js'
+import { deliveryModeSchema, type RunStatus } from './domain.js'
 import { pick } from './language.js'
 import type { RunQuery } from './run-store.js'
 import { sessionCwd, type HeliosService } from './runner.js'
@@ -51,8 +51,8 @@ function tokenize(input: string): string[] {
 }
 
 const HELP = `Helios commands:
-  /helios run --role <role> --branch <branch> [--mode <mode>] [--workflow <id>] <task>
-                                     Start a run; role is frontend, backend, or fullstack and branch is the local base branch
+  /helios run [--role <role>] [--branch <branch>] [--workflow <id>] <task>
+                                     Start a run; role (frontend/backend/fullstack) and branch fall back to the session start bar or default role
   /helios status [runId]             Show the latest or selected run
   /helios runs                       List runs in this session
   /helios runs --all [--attention]   List runs across sessions
@@ -80,9 +80,6 @@ const HELP = `Helios commands:
   /helios workflows                  List effective workflows
   /helios artifact [stage]           Print the latest stage artifact
   /helios summary [runId]            Print the run result summary
-  /helios preview start <repo>       Start a registered repository (id, name or path) preview
-  /helios preview stop <previewId>   Stop a running preview
-  /helios preview list               List previews started by this Host
   /helios trust [--accept|--revoke]  Review the external commands, CLIs and discovery roots this project's .helios.yml declares; --accept records approval for the exact values, --revoke clears this project's approvals`
 
 /**
@@ -164,7 +161,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
   ctx.commands.register({
     name: 'helios',
     description: 'Run and control configurable multi-agent delivery workflows',
-    input: { hint: 'run --role <frontend|backend|fullstack> --branch <branch> <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | skip | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary | preview start|stop|list' },
+    input: { hint: 'run [--role <frontend|backend|fullstack>] [--branch <branch>] <task> | runs --all | attention | inspect <runId> | approve | clarify | retry | skip | cancel | delete | apply | discard | rebase [branch...] | merge | fix | abort | revalidate | branches | changes | summary | trust' },
     recordInput: false,
     async handler({ agent, rawInput }): Promise<CommandResult> {
       try {
@@ -178,7 +175,6 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             return { kind: 'success', text: HELP }
           case 'run': {
             let workflow = 'default'
-            let mode: DeliveryMode | undefined
             let role: string | undefined
             let branch: string | undefined
             let task = remainder
@@ -188,9 +184,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
               if (option[1] === 'workflow') {
                 workflow = option[2] ?? ''
               } else if (option[1] === 'mode') {
-                const parsed = deliveryModeSchema.safeParse(option[2])
-                if (!parsed.success) throw new Error('Mode must be fast, standard, or strict.')
-                mode = parsed.data
+                if (option[2] !== 'standard') throw new Error('Delivery modes fast/strict have been removed; Helios now runs one team workflow. Omit --mode.')
               } else if (option[1] === 'role') {
                 role = option[2] ?? ''
               } else {
@@ -198,10 +192,7 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
               }
               task = task.slice(option[0].length)
             }
-            if (!role || !branch) {
-              throw new Error('Usage: /helios run --role <frontend|backend|fullstack> --branch <local-branch> [--mode fast|standard|strict] [--workflow <id>] <task>')
-            }
-            const run = await service.start(agent, task, workflow, mode, { role, baseBranch: branch })
+            const run = await service.start(agent, task, workflow, { ...(role ? { role } : {}), ...(branch ? { baseBranch: branch } : {}) })
             return { kind: 'success', text: `Started Helios run.\n${renderRun(run)}\nUse /helios status to follow progress.` }
           }
           case 'status':
@@ -312,38 +303,6 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
             const run = await service.get(agent, rest[0])
             if (run.status !== 'completed') return { kind: 'error', text: `Run ${run.id} is ${run.status}; the run result summary is available after completion.` }
             return { kind: 'success', text: buildDeliverySummary(run, service.language()) }
-          }
-          case 'preview': {
-            const [previewAction, id] = rest
-            if (previewAction === 'start') {
-              if (!id) throw new Error('Usage: /helios preview start <repo>')
-              const preview = await service.previewStart(agent, id)
-              return {
-                kind: 'success',
-                text: [
-                  `Preview ${preview.id}: ${preview.status}`,
-                  preview.url ? `URL: ${preview.url}` : '',
-                  preview.warning ?? '',
-                  preview.error ?? '',
-                  preview.logs ? `Logs:\n${preview.logs}` : '',
-                ].filter(Boolean).join('\n'),
-              }
-            }
-            if (previewAction === 'stop') {
-              if (!id) throw new Error('Usage: /helios preview stop <previewId>')
-              const preview = service.previewStop(agent, id)
-              return { kind: 'success', text: `Preview ${preview.id}: ${preview.status}` }
-            }
-            if (previewAction === 'list' || previewAction === undefined) {
-              const previews = service.previewList(agent)
-              return {
-                kind: 'success',
-                text: previews.length
-                  ? previews.map(preview => `${preview.id}  ${preview.status}  ${preview.url ?? '(no URL)'}  ${preview.command.join(' ')}`).join('\n')
-                  : 'No Helios previews.',
-              }
-            }
-            throw new Error('Usage: /helios preview <start|stop|list> [id]')
           }
           case 'trust':
             return trustCommand(ctx, agent, rest[0], service)

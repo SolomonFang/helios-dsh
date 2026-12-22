@@ -2,7 +2,7 @@ import { AfterSidebarOpen } from './sidebar-diff.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
 import { commandWithRunId, type runCenterItem } from '../format.js'
-import { actionLabel, formatDateTime, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
+import { actionLabel, formatDateTime, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
@@ -148,7 +148,6 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [iterationId, setIterationId] = useState('')
   const [search, setSearch] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
-  const [mode, setMode] = useState<DeliveryMode | ''>('')
   const [status, setStatus] = useState<RunStatus | ''>('')
   const [notificationState, setNotificationState] = useState<NotificationPermission>(() => typeof Notification === 'undefined' ? 'denied' : Notification.permission)
   const [requestingNotification, setRequestingNotification] = useState(false)
@@ -197,14 +196,13 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setIterationId('')
     setSearch('')
     setSearchQuery('')
-    setMode('')
     setStatus('')
   }, [sessionId, store])
 
   useEffect(() => {
     setLoading(true)
     setError('')
-  }, [attention, iterationId, mode, repository, requirementId, searchQuery, sessionId, status, workspace])
+  }, [attention, iterationId, repository, requirementId, searchQuery, sessionId, status, workspace])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearchQuery(search), 250)
@@ -224,14 +222,13 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (attention) query.attention = true
     if (workspace) query.workspace = workspace
     if (repository) query.repository = repository
-    if (mode) query.mode = mode
     if (status) query.status = status
     if (requirementId.trim()) query.requirementId = requirementId.trim()
     if (iterationId.trim()) query.iterationId = iterationId.trim()
     if (searchQuery.trim()) query.search = searchQuery.trim()
     const openId = detailId
     const openSeq = inspectSeq.current
-    const hasFilters = Boolean(attention || workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
+    const hasFilters = Boolean(attention || workspace || repository || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
     const [catalogResult, listResult, detailResult] = await Promise.allSettled([
       loadCatalog(current),
       hasFilters ? driver.query(sessionId, query, false) : Promise.resolve(undefined),
@@ -273,7 +270,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       }
     }
     return listResult.status === 'fulfilled' && Boolean(catalogRuns)
-  }, [attention, detailId, driver, iterationId, loadCatalog, mode, notificationState, openDetail, repository, requirementId, searchQuery, sessionId, status, t, workspace])
+  }, [attention, detailId, driver, iterationId, loadCatalog, notificationState, openDetail, repository, requirementId, searchQuery, sessionId, status, t, workspace])
 
   useEffect(() => {
     let disposed = false
@@ -479,10 +476,9 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setIterationId('')
     setSearch('')
     setSearchQuery('')
-    setMode('')
     setStatus('')
   }
-  const hasFilters = attention || Boolean(workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
+  const hasFilters = attention || Boolean(workspace || repository || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
   const runsByColumn = useMemo(() => {
     const groups = Object.fromEntries(runCenterColumnIds.map(column => [column, [] as CenterItem[]])) as Record<RunCenterColumnId, CenterItem[]>
     for (const run of runs) groups[runCenterColumn(run)].push(run)
@@ -533,9 +529,6 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
         </select>
         <select aria-label={t('center.filters.repository')} value={repository} onChange={event => setRepository(event.target.value)}>
           <option value="">{t('center.filters.repositoryAll')}</option>{repositories.map(value => <option key={value} value={value}>{value}</option>)}
-        </select>
-        <select aria-label={t('center.filters.mode')} value={mode} onChange={event => setMode(event.target.value as DeliveryMode | '')}>
-          <option value="">{t('center.filters.modeAll')}</option><option value="fast">{modeLabel(t, 'fast')}</option><option value="standard">{modeLabel(t, 'standard')}</option><option value="strict">{modeLabel(t, 'strict')}</option>
         </select>
         {hasFilters ? <button type="button" className="helios-run-center-clear-filters" onClick={clearFilters}><Icon name="x" size={13} />{t('center.actions.clearFilters')}</button> : null}
       </section>
@@ -614,7 +607,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
                       <div className="helios-run-center-card-context">
                         {run.requirementId ? <span>{run.requirementId}</span> : null}
                         {run.iterationId ? <span>{t('center.item.iteration', { id: run.iterationId })}</span> : null}
-                        <span>{stageLabel(t, run.currentStage)}</span><span>{modeLabel(t, run.mode)}</span>
+                        <span>{stageLabel(t, run.currentStage)}</span>
                       </div>
                       {run.summary ? <p className="helios-run-center-card-summary">{run.summary}</p> : null}
                       {showError ? <p className="helios-run-center-card-error">{run.error}</p> : null}

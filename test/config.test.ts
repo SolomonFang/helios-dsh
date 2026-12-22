@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_INSTRUCTIONS } from '../src/prompt-presets.js'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -54,9 +55,9 @@ describe('loadResolvedConfig', () => {
     expect(config.agents.requirements?.instructions).toBe('project')
     expect(config.agents.requirements?.preset).toBe('helios-requirements')
     expect(config.agents.requirements?.backend).toBe('spawn')
-    expect(config.agents.requirements?.timeoutMs).toBe(7200000)
+    expect(config.agents.requirements?.timeoutMs).toBe(1800000)
     for (const id of ['requirements', 'design', 'development', 'review', 'testing'] as const) {
-      expect(config.agents[id]?.timeoutMs).toBe(7200000)
+      expect(config.agents[id]?.timeoutMs).toBe(1800000)
     }
   })
 
@@ -108,15 +109,10 @@ describe('loadResolvedConfig', () => {
     expect(config.workflows.default?.stages.testing?.approval).toBe(true)
     expect(config.workflows.default?.stages.testing?.freshStages).toEqual(['review'])
     expect(config.agents.design?.preset).toBe('helios-design')
-    expect(config.agents.development?.timeoutMs).toBe(7200000)
-    expect(config.agents.design?.timeoutMs).toBe(7200000)
-    expect(config.agents.design?.instructions).toContain('优先复用项目现有模块')
-    expect(config.agents.design?.instructions).toContain('不要重新返回 contract')
-    expect(config.agents.requirements?.instructions).toContain('repositoryPaths')
-    expect(config.agents.requirements?.instructions).toContain('改动仓库')
-    expect(config.agents.requirements?.instructions).toContain('repositoryExclusions')
-    expect(config.agents.requirements?.instructions).toContain('repositoryRoles')
-    expect(config.agents.requirements?.instructions).toContain('repositoryComparisons')
+    expect(config.agents.development?.timeoutMs).toBe(1800000)
+    expect(config.agents.design?.timeoutMs).toBe(1800000)
+    expect(config.agents.design?.instructions).toBe(DEFAULT_AGENT_INSTRUCTIONS.zh.design)
+    expect(config.agents.requirements?.instructions).toBe(DEFAULT_AGENT_INSTRUCTIONS.zh.requirements)
     expect(config.checks.onMismatch).toBe('warn')
     expect(config.checks.consistency).toEqual({ enabled: true, onFinding: 'warn', requireTasks: false })
     expect(config.checks.checklist).toEqual({ enabled: true, maxItems: 20 })
@@ -317,7 +313,7 @@ describe('resolveConflictFixAgent', () => {
     expect(profile).toMatchObject({
       preset: 'helios-development',
       backend: 'spawn',
-      timeoutMs: 7200000,
+      timeoutMs: 1800000,
       description: '冲突修复：在隔离 Worktree 内解决变基冲突',
     })
     expect(profile?.provider).toBeUndefined()

@@ -96,7 +96,29 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "release $tag already exists"
           else
-            gh release create "$tag" --generate-notes --title "$tag" --target main
+            notes="$RUNNER_TEMP/helios-release-notes.md"
+            {
+              echo "## $tag"
+              echo
+              echo "Internal multi-agent delivery plugin for DeepSeek Harness (\`engines.dsh: >=0.3.0-rc.2 <0.4.0\`)."
+              echo
+              echo "Install or upgrade: \`dsh plugin --profile web add helios-dsh@$version\`"
+              echo
+              echo "### Conventional commits in this release"
+              echo
+              prev="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"
+              if [ -n "$prev" ]; then
+                entries="$(git log "$prev..$tag" --format='%s' | grep -E '^(feat|fix|refactor|perf|docs|chore|test|build|ci)(\([^)]+\))?: .+' || true)"
+              else
+                entries="$(git log -1 --format='%s' "$tag" | grep -E '^(feat|fix|refactor|perf|docs|chore|test|build|ci)(\([^)]+\))?: .+' || true)"
+              fi
+              if [ -n "$entries" ]; then
+                printf '%s\n' "$entries" | sed 's/^/- /'
+              else
+                echo "- Internal maintenance and workflow updates; see commit history for full detail."
+              fi
+            } > "$notes"
+            gh release create "$tag" --notes-file "$notes" --title "$tag" --target main
           fi
 
       - name: Summary

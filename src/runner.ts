@@ -9,20 +9,18 @@ import { stageArtifactDirectory, writeRunContextArtifact, writeStageArtifact } f
 import { changeRepositoryPaths, validateEvidence } from './evidence.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
-export { workflowForMode } from './workflow-mode.js'
-import { applyProfileBaseline, loadResolvedConfig } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, DeliveryMode, ConfigProfile, RepositoryTarget, RunSnapshot, StageExecution } from './domain.js'
+import { loadResolvedConfig } from './config.js'
+import { userRoleSchema, workflowDefinitionSchema, RepositoryTarget, RunSnapshot, StageExecution, UserRole } from './domain.js'
 import { RunCenterItem } from './format.js'
 import { RequirementIdentityInput } from './identity.js'
 import { runGitResult } from './git.js'
 import { normalizeUserRole } from './roles.js'
 import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage, runStageKind } from './stage-kind.js'
 import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
-import { discoverRecentRepositories, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
+import { discoverRecentRepositories, findRepositoryRecord } from './projects.js'
 import { parseProjectRegistry, ProjectRegistry, RecentRepository } from './project-schema.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
-import { PreviewManager, PreviewSnapshot } from './preview.js'
 import { reconcileInterruptedIntegration, refreshChanges, IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, RunQuery } from './run-store.js'
@@ -57,9 +55,8 @@ export interface HeliosRuntimeOptions {
   repositoryRoots?: () => string[]
   promptFor?: (agentId: string) => string
   enabledFor?: (stageId: string) => boolean | undefined
-  defaultMode?: () => DeliveryMode
-  /** Optional UI-level override for policy baseline; undefined follows YAML profile. */
-  profile?: () => ConfigProfile | undefined
+  /** Profile-level default operator role; session or per-run input still wins. */
+  defaultRole?: () => UserRole | undefined
   isolationEnabled?: () => boolean
   isolationRequired?: () => boolean
   projectRegistry?: () => string
@@ -144,7 +141,6 @@ export class HeliosService extends TypertRemoteService {
   private readonly executor: StageExecutor
   private readonly preflights = new Map<string, { run: RunSnapshot; done: Promise<void> }>()
   private readonly preflightDone = new Set<string>()
-  private readonly previews = new PreviewManager()
   private readonly gates: readonly PolicyGate[]
   private readonly intakeHooks: readonly IntakeHook[]
   private readonly beforeStageHooks: readonly BeforeStageHook[]
@@ -183,7 +179,6 @@ export class HeliosService extends TypertRemoteService {
       this.delivery.close()
       this.preflights.clear()
       this.preflightDone.clear()
-      this.previews.stopAll()
       this.store.close()
     })
   }
@@ -192,23 +187,43 @@ export class HeliosService extends TypertRemoteService {
     return this.options.language?.() ?? 'zh'
   }
 
-  /**
-   * The delivery mode selected for this session, with the global default used
-   * only when the session has no explicit choice.
-   */
-  sessionDeliveryMode(agent: Agent): { selected: DeliveryMode | null; defaultMode: DeliveryMode } {
+  /** Start inputs selected for this session plus the profile's default role. */
+  sessionStartOptions(agent: Agent): { role: UserRole | null; baseBranch: string | null; defaultRole: UserRole | null } {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios session settings.')
+    const saved = this.store.sessionStartOptions(String(agent.session.id))
     return {
-      selected: this.store.sessionDeliveryMode(String(agent.session.id)) ?? null,
-      defaultMode: this.options.defaultMode?.() ?? 'standard',
+      role: saved.role ?? null,
+      baseBranch: saved.baseBranch ?? null,
+      defaultRole: this.options.defaultRole?.() ?? null,
     }
   }
 
-  /** Save or clear the current session's delivery mode. */
-  setSessionDeliveryMode(agent: Agent, mode: DeliveryMode | null): { selected: DeliveryMode | null; defaultMode: DeliveryMode } {
+  /** Save or clear role / base branch remembered for this session. */
+  setSessionStartOptions(agent: Agent, patch: { role?: UserRole | null; baseBranch?: string | null }): { role: UserRole | null; baseBranch: string | null; defaultRole: UserRole | null } {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios session settings.')
-    this.store.setSessionDeliveryMode(String(agent.session.id), mode === null ? null : deliveryModeSchema.parse(mode))
-    return this.sessionDeliveryMode(agent)
+    const clean: { role?: UserRole | null; baseBranch?: string | null } = {}
+    if (patch.role !== undefined) clean.role = patch.role === null ? null : userRoleSchema.parse(patch.role)
+    if (patch.baseBranch !== undefined) {
+      const branch = patch.baseBranch === null ? '' : patch.baseBranch.trim()
+      clean.baseBranch = branch ? (normalizeBaseBranch(branch) ?? null) : null
+      if (branch && !clean.baseBranch) throw new Error(`Invalid base branch: ${patch.baseBranch}`)
+    }
+    this.store.setSessionStartOptions(String(agent.session.id), clean)
+    return this.sessionStartOptions(agent)
+  }
+
+  /** Local branches of the session workspace for the pre-start branch picker. */
+  async workspaceBranches(agent: Agent): Promise<{ currentBranch: string | null; branches: string[] }> {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios session settings.')
+    const workspace = sessionCwd(this.ctx, agent)
+    const [current, list] = await Promise.all([
+      runGitResult(workspace, ['symbolic-ref', '--short', '-q', 'HEAD']),
+      runGitResult(workspace, ['for-each-ref', 'refs/heads', '--format=%(refname:short)', '--count=500']),
+    ])
+    const branches = [...new Set(list.ok ? list.stdout.split('\n').map(line => line.trim()).filter(Boolean) : [])]
+      .sort((left, right) => left.localeCompare(right))
+    const currentBranch = current.ok && current.stdout.trim() ? current.stdout.trim() : null
+    return { currentBranch, branches }
   }
 
   /** The workspace captured by a run, or the session's current directory for host-level operations. */
@@ -240,9 +255,7 @@ export class HeliosService extends TypertRemoteService {
   /** Resolve configuration from the run workspace, or the session's current directory. */
   config(agent: Agent, workspace: string = sessionCwd(this.ctx, agent)) {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios configuration.')
-    const yamlConfig = structuredClone(loadResolvedConfig(workspace, this.options.configPath, this.language()))
-    const selectedProfile = this.options.profile?.()
-    const resolved = selectedProfile ? applyProfileBaseline(yamlConfig, selectedProfile, { preserveIntegrations: selectedProfile === 'team' }) : yamlConfig
+    const resolved = structuredClone(loadResolvedConfig(workspace, this.options.configPath, this.language()))
     resolved.repositoryRoots.push(...(this.options.repositoryRoots?.() ?? []))
     for (const [id, definition] of Object.entries(resolved.agents)) {
       const prompt = this.options.promptFor?.(id).trim()
@@ -261,17 +274,19 @@ export class HeliosService extends TypertRemoteService {
     return resolved
   }
 
-  async start(agent: Agent, task: string, workflowId = 'default', mode?: DeliveryMode, intake?: StartRunInput): Promise<RunSnapshot> {
+  async start(agent: Agent, task: string, workflowId = 'default', intake?: StartRunInput): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot start another Helios workflow.')
       if (!task.trim()) throw new Error('Task must not be empty.')
       if (task.length > 100000) throw new Error('Task exceeds 100,000 characters.')
       const language = this.language()
-      const rawRole = typeof intake?.role === 'string' ? intake.role.trim() : ''
+      const sessionId = String(agent.session.id)
+      const saved = this.store.sessionStartOptions(sessionId)
+      const rawRole = (typeof intake?.role === 'string' && intake.role.trim()) || saved.role || this.options.defaultRole?.() || ''
       if (!rawRole) {
         throw new Error(pick(language,
-          '进入 Helios 开发链前必须确认当前用户角色（前端 frontend、后端 backend、全栈 fullstack）。请先询问用户，不要自行假定。',
-          'Confirm the current user role (frontend, backend or fullstack) before starting the Helios delivery chain. Ask the user; never assume it.',
+          '进入 Helios 开发链前必须确认当前用户角色（前端 frontend、后端 backend、全栈 fullstack）。可在输入框上方的启动参数栏选择，或在设置中配置默认角色。',
+          'Confirm the current user role (frontend, backend or fullstack) before starting. Pick it in the session start bar above the composer or configure a default role in Settings.',
         ))
       }
       const role = normalizeUserRole(rawRole)
@@ -281,11 +296,11 @@ export class HeliosService extends TypertRemoteService {
           `Invalid user role: ${rawRole}. Use frontend, backend or fullstack.`,
         ))
       }
-      const rawBranch = typeof intake?.baseBranch === 'string' ? intake.baseBranch.trim() : ''
+      const rawBranch = (typeof intake?.baseBranch === 'string' && intake.baseBranch.trim()) || saved.baseBranch || ''
       if (!rawBranch) {
         throw new Error(pick(language,
-          '进入 Helios 开发链前必须确认本次基于哪个分支开发（base_branch）。请先询问用户，不要默认当前分支。',
-          'Confirm which branch this run should be based on (base_branch) before starting the Helios delivery chain. Ask the user; never assume the current branch.',
+          '进入 Helios 开发链前必须确认本次基于哪个分支开发（base_branch）。请在输入框上方的启动参数栏选择分支，或先询问用户；不要自行默认当前分支。',
+          'Confirm which branch this run is based on (base_branch) in the session start bar above the composer, or ask the user; never assume the current branch.',
         ))
       }
       const baseBranch = normalizeBaseBranch(rawBranch)
@@ -294,13 +309,6 @@ export class HeliosService extends TypertRemoteService {
           `无效的基线分支名：${rawBranch}。请提供本地分支名，例如 main 或 release/260100。`,
           `Invalid base branch name: ${rawBranch}. Supply a local branch name such as main or release/260100.`,
         ))
-      }
-      const sessionMode = workflowId === 'default' && currentPreset(this.ctx, agent) === 'helios'
-        ? this.store.sessionDeliveryMode(String(agent.session.id))
-        : undefined
-      const selectedMode = deliveryModeSchema.parse(mode ?? sessionMode ?? (workflowId === 'default' ? this.options.defaultMode?.() ?? 'standard' : 'standard'))
-      if (workflowId !== 'default' && mode && mode !== 'standard') {
-        throw new Error('Fast and strict modes are only available with the default workflow; custom workflows keep their configured transitions.')
       }
       await this.store.ensureLoaded(agent)
       const duplicate = this.store.list(String(agent.session.id)).find(run =>
@@ -335,8 +343,6 @@ export class HeliosService extends TypertRemoteService {
         baseBranch,
         workspace,
         workflowId,
-        selectedMode,
-        enabledFor: this.options.enabledFor,
         hooks: this.intakeHooks,
         intake,
         config,
@@ -349,8 +355,7 @@ export class HeliosService extends TypertRemoteService {
         id: randomUUID(),
         sessionId: String(agent.session.id),
         workflowId,
-        mode: selectedMode,
-        ...(config.profile === 'minimal' ? { policyProfile: 'minimal' } : {}),
+        mode: 'standard',
         task: task.trim(),
         role,
         baseBranch,
@@ -385,6 +390,7 @@ export class HeliosService extends TypertRemoteService {
       }
       this.parents.set(run.id, agent)
       this.store.save(agent, run)
+      this.store.setSessionStartOptions(sessionId, { role, baseBranch })
       void this.ensurePreflight(agent, run).catch(error => this.ctx.logger.warn('Helios preflight failed: %o', error))
       this.drive(agent, run)
       return run
@@ -515,30 +521,6 @@ export class HeliosService extends TypertRemoteService {
   async attentionCount(agent: Agent): Promise<number> {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
     return this.store.attentionCount()
-  }
-
-  async previewStart(agent: Agent, repositoryId: string): Promise<PreviewSnapshot> {
-    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
-    const registry = this.projectRegistry().registry
-    const repository = registry.repositories.find(item => item.id === repositoryId)
-      ?? registry.repositories.find(item => item.name === repositoryId)
-      ?? findRepositoryRecord(registry, repositoryId)
-    if (!repository) throw new Error(`Unknown registered repository: ${repositoryId}`)
-    const inspected = await inspectRepositoryLocation(repository.path, this.workspaceFor(agent))
-    if (!inspected.available) throw new Error(inspected.warning ?? `Repository is unavailable: ${repository.path}`)
-    return this.previews.start({ ...repository, path: inspected.path })
-  }
-
-  previewStop(agent: Agent, previewId: string): PreviewSnapshot {
-    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
-    const stopped = this.previews.stop(previewId)
-    if (!stopped) throw new Error(`Unknown preview: ${previewId}`)
-    return stopped
-  }
-
-  previewList(agent: Agent, repositoryId?: string): PreviewSnapshot[] {
-    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios previews.')
-    return this.previews.list(repositoryId)
   }
 
   /** Discover recently changed Git repositories under a directory chosen in Settings. */

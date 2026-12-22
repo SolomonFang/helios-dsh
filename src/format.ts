@@ -6,6 +6,7 @@ import { pick, type HeliosLanguage } from './language.js'
 import { summariseGaps } from './gaps.js'
 import { roleLabel } from './roles.js'
 import { acceptanceGaps, isTestingStageId, verificationPlan, verificationResult } from './verification.js'
+import { runStageKind } from './stage-kind.js'
 
 export function formatAcceptanceCriterion(criterion: AcceptanceCriterion, language: HeliosLanguage = 'zh'): string {
   const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
@@ -54,6 +55,7 @@ export function runCenterItem(run: RunSnapshot) {
     task: run.task,
     status: run.status,
     currentStage: run.currentStage,
+    currentStageKind: runStageKind(run, run.currentStage) ?? null,
     workflowId: run.workflowId,
     mode: run.mode,
     workspace: run.preflight?.workspace ?? '',
@@ -196,10 +198,6 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     ...(run.contractFreeze ? [L(
       `- 冻结契约：${run.contractFreeze.hash.slice(0, 8)}（${run.contractFreeze.endpoints.length} 个接口，文档 revision ${run.contractFreeze.revision || '-'}）`,
       `- Frozen contract: ${run.contractFreeze.hash.slice(0, 8)} (${run.contractFreeze.endpoints.length} endpoints, document revision ${run.contractFreeze.revision || '-'})`,
-    )] : []),
-    ...(run.lanes?.lanes.length ? [L(
-      `- 泳道：${run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? '(' + lane.owner + ')' : ''} ${lane.ends.join('/')}`).join('；')}`,
-      `- Lanes: ${run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? '(' + lane.owner + ')' : ''} ${lane.ends.join('/')}`).join('; ')}`,
     )] : []),
     ...(run.specDrift ? [L(
       `- PRD 变更：revision ${run.specDrift.from} → ${run.specDrift.to}（${run.specDrift.detectedAt}）`,

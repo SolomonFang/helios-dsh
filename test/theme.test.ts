@@ -6,7 +6,7 @@ import { runCardStyles } from '../src/client/styles/run-card.js'
 import { runCenterDetailStyles } from '../src/client/styles/run-center-detail.js'
 import { runCenterListStyles } from '../src/client/styles/run-center-list.js'
 import { settingsStyles } from '../src/client/styles/settings.js'
-import { sessionModeStyles } from '../src/client/styles/session-mode.js'
+import { sessionInputStyles } from '../src/client/styles/session-inputs.js'
 
 describe('themed control styles', () => {
   it('keeps each surface style in its own module', () => {
@@ -19,10 +19,10 @@ describe('themed control styles', () => {
     expect(deliveryStyles).toContain('.helios-integration-notice {')
   })
 
-  it('keeps the session delivery mode selector borderless and content-sized', () => {
-    expect(sessionModeStyles).toMatch(/\.helios-session-mode-select\s*\{[^}]*border:\s*0;/s)
-    expect(sessionModeStyles).toMatch(/\.helios-session-mode-select\s*\{[^}]*field-sizing:\s*content;/s)
-    expect(sessionModeStyles).not.toMatch(/\.helios-session-mode-select\s*\{[^}]*border:\s*1px/s)
+  it('keeps the session start bar compact and wraps on narrow widths', () => {
+    expect(sessionInputStyles).toMatch(/\.helios-start-bar\s*\{[^}]*flex-wrap:\s*wrap;/s)
+    expect(sessionInputStyles).toContain('.helios-start-select {')
+    expect(sessionInputStyles).toContain('.helios-start-attention {')
   })
 
   it('makes the sidebar diff a bounded flex scroll area', () => {

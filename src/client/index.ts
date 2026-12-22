@@ -4,35 +4,36 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { runSnapshotSchema, type DeliveryMode, type RunSnapshot } from '../domain.js'
+import { runSnapshotSchema, type RunSnapshot } from '../domain.js'
 import type { RecentRepository } from '../project-schema.js'
 import heliosRemoteContribution from '../remote.js'
 import { setActiveLocale, type HeliosTranslate } from './copy.js'
 import { dictionaries, HELIOS_LOCALE } from './locales/index.js'
 import { HeliosRunCard, runNodeDefinition, type RunCommandExecutor } from './run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
-import { HeliosSessionMode, type SessionDeliveryModeState } from './session-mode.js'
+import { HeliosSessionInputs, type SessionInputsProps, type SessionStartOptionsPatch, type SessionStartOptionsState, type WorkspaceBranchesState } from './session-inputs.js'
 import { ensureThemedControlStyles } from './theme.js'
 import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
 
 export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
 export { HeliosSettings } from './settings.js'
-export { HeliosSessionMode, type SessionDeliveryModeState } from './session-mode.js'
+export { HeliosSessionInputs, type SessionStartOptionsPatch, type SessionStartOptionsState, type WorkspaceBranchesState } from './session-inputs.js'
 
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
   inspectRun(agentId: SessionId, runId: string): Promise<RemoteResult<RunSnapshot>>
   fileDiff(agentId: SessionId, query: { runId: string; sourcePath: string; path: string }): Promise<RemoteResult<string>>
   attentionCount(agentId: SessionId): Promise<RemoteResult<number>>
-  sessionDeliveryMode(agentId: SessionId): Promise<RemoteResult<SessionDeliveryModeState>>
-  setSessionDeliveryMode(agentId: SessionId, mode: DeliveryMode | null): Promise<RemoteResult<SessionDeliveryModeState>>
+  sessionStartOptions(agentId: SessionId): Promise<RemoteResult<SessionStartOptionsState>>
+  setSessionStartOptions(agentId: SessionId, patch: SessionStartOptionsPatch): Promise<RemoteResult<SessionStartOptionsState>>
+  workspaceBranches(agentId: SessionId): Promise<RemoteResult<WorkspaceBranchesState>>
   discoverRepositories(query: { root: string }): Promise<RemoteResult<{ repositories: RecentRepository[]; warnings: string[] }>>
 }
 
@@ -86,28 +87,35 @@ export function apply(ctx: Context): void {
   ctx.inject(['remote.helios'], scope => {
     const remote = (scope.remote as unknown as { helios: HeliosRemote }).helios
     heliosRemote = remote
-    const loadSessionMode = async (sessionId: string): Promise<SessionDeliveryModeState> =>
-      unwrap(await remote.sessionDeliveryMode(sessionId as SessionId))
-    const saveSessionMode = async (sessionId: string, mode: DeliveryMode | null): Promise<SessionDeliveryModeState> =>
-      unwrap(await remote.setSessionDeliveryMode(sessionId as SessionId, mode))
-    const settingsForm = ctx.configForms.get<HeliosSettingsValue>('helios')
-    const subscribeDefaultMode = (listener: () => void): (() => void) => settingsForm.subscribe(listener)
-    const readDefaultMode = (): DeliveryMode | undefined => {
-      const snapshot = settingsForm.getSnapshot()
-      return snapshot.status === 'ready' && snapshot.value ? snapshot.value.defaultMode : undefined
-    }
-    scope.slots.inject('conversation.hero.options', () => scope.slots.register({
-      name: 'conversation.hero.options',
-      id: 'helios-delivery-mode',
+    const loadStartOptions = async (sessionId: string): Promise<SessionStartOptionsState> =>
+      unwrap(await remote.sessionStartOptions(sessionId as SessionId))
+    const saveStartOptions = async (sessionId: string, patch: SessionStartOptionsPatch): Promise<SessionStartOptionsState> =>
+      unwrap(await remote.setSessionStartOptions(sessionId as SessionId, patch))
+    const loadBranches = async (sessionId: string): Promise<WorkspaceBranchesState> =>
+      unwrap(await remote.workspaceBranches(sessionId as SessionId))
+    scope.slots.inject('conversation.input.dock', () => scope.slots.register({
+      name: 'conversation.input.dock',
+      id: 'helios-session-inputs',
       order: 10,
       locale: HELIOS_LOCALE,
-    }, (props: HeliosHeroOptionsProps) => createElement(HeliosSessionMode, {
-      ...props,
-      load: loadSessionMode,
-      save: saveSessionMode,
-      subscribeDefaultMode,
-      readDefaultMode,
-    })))
+    }, (props) => {
+      const runtime = props as unknown as {
+        sessionId?: string
+        session?: { readonly id?: unknown }
+        useSessions?: SessionInputsProps['useSessions']
+        t?: HeliosTranslate
+      }
+      const sessionId = String(runtime.sessionId ?? runtime.session?.id ?? '')
+      return createElement(HeliosSessionInputs, {
+        sessionId,
+        ...(runtime.useSessions ? { useSessions: runtime.useSessions } : {}),
+        load: loadStartOptions,
+        save: saveStartOptions,
+        branches: loadBranches,
+        attentionCount: async (id: string) => unwrap(await remote.attentionCount(id as SessionId)),
+        t: runtime.t ?? t,
+      })
+    }))
   })
   const workspaceNavigation = ctx.get('uiWorkspace') as { openSession?: (sessionId: SessionId) => void } | undefined
   // The Session header's utilities slot only receives standard Session props;

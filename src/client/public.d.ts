@@ -58,8 +58,7 @@ export declare function RunCenterView(props: {
 export interface HeliosSettingsValue {
   autoDispatch: boolean
   language: 'auto' | 'zh' | 'en'
-  defaultMode: 'fast' | 'standard' | 'strict'
-  profile?: 'yaml' | 'minimal' | 'team'
+  defaultRole?: 'frontend' | 'backend' | 'fullstack' | ''
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
@@ -85,20 +84,25 @@ export declare function HeliosSettings(props: {
   discoverRepositories?: ((root: string) => Promise<{ repositories: RecentRepository[]; warnings: string[] }>) | undefined
 }): ReactElement | null
 
-/** Session-scoped delivery mode persisted by the Host; null selects the global default. */
-export interface SessionDeliveryModeState {
-  selected: 'fast' | 'standard' | 'strict' | null
-  defaultMode: 'fast' | 'standard' | 'strict'
+/** Session start options persisted by the Host; role falls back to defaultRole when null. */
+export interface SessionStartOptionsState {
+  role: 'frontend' | 'backend' | 'fullstack' | null
+  baseBranch: string | null
+  defaultRole: 'frontend' | 'backend' | 'fullstack' | null
 }
 
-/** Session-scoped delivery mode selector shown on the New Session row. */
-export declare function HeliosSessionMode(props: {
+export interface SessionStartOptionsPatch {
+  role?: 'frontend' | 'backend' | 'fullstack' | null
+  baseBranch?: string | null
+}
+
+/** Session start inputs bar rendered above the composer for Helios sessions. */
+export declare function HeliosSessionInputs(props: {
   sessionId: string
-  useSessions: unknown
-  useSessionRetainInfo: unknown
-  load: (sessionId: string) => Promise<SessionDeliveryModeState>
-  save: (sessionId: string, mode: 'fast' | 'standard' | 'strict' | null) => Promise<SessionDeliveryModeState>
-  subscribeDefaultMode: (listener: () => void) => () => void
-  readDefaultMode: () => 'fast' | 'standard' | 'strict' | undefined
+  useSessions?: unknown
+  load: (sessionId: string) => Promise<SessionStartOptionsState>
+  save: (sessionId: string, patch: SessionStartOptionsPatch) => Promise<SessionStartOptionsState>
+  branches: (sessionId: string) => Promise<{ currentBranch: string | null; branches: string[] }>
+  attentionCount: (sessionId: string) => Promise<number>
   t: Translate
 }): ReactElement | null

@@ -6,6 +6,7 @@ export type RunCenterAttentionKind = 'approval' | 'apply' | 'retry' | 'clarifica
 export interface RunCenterState {
   status: RunSnapshot['status']
   currentStage?: string | undefined
+  currentStageKind?: string | null | undefined
   deliveryState?: RunSnapshot['deliveryState']
   error?: string | undefined
   attentionKind?: RunCenterAttentionKind | undefined
@@ -17,6 +18,14 @@ export type RunCenterColumnId = typeof runCenterColumnIds[number]
 export function runCenterColumn(run: RunCenterState): RunCenterColumnId {
   if (run.status === 'cancelled') return 'cancelled'
   if (run.status === 'completed') return 'done'
+  switch (run.currentStageKind) {
+    case 'requirements': return 'analysis'
+    case 'design': return 'design'
+    case 'development': return 'coding'
+    case 'review':
+    case 'testing': return 'review'
+    default: break
+  }
   const stage = run.currentStage ?? 'requirements'
   if (stage === 'design' || /design/i.test(stage)) return 'design'
   if (stage === 'development' || /develop|coding|implementation/i.test(stage)) return 'coding'

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 import { runSnapshotSchema } from './domain.js'
 import { recentRepositorySchema } from './project-schema.js'
+import { stageKindSchema } from './stage-kind.js'
 
 const runStatuses = ['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as const
 const deliveryStates = ['pending', 'applied', 'discarded'] as const
@@ -9,9 +10,19 @@ const attentionKinds = ['approval', 'apply', 'retry', 'clarification', 'paused']
 
 const agentId = () => z.string()
 const deliveryMode = () => z.enum(['fast', 'standard', 'strict'])
-const sessionDeliveryMode = () => z.object({
-  selected: deliveryMode().nullable(),
-  defaultMode: deliveryMode(),
+const userRole = () => z.enum(['frontend', 'backend', 'fullstack'])
+const sessionStartOptionsState = () => z.object({
+  role: userRole().nullable(),
+  baseBranch: z.string().nullable(),
+  defaultRole: userRole().nullable(),
+})
+const sessionStartOptionsPatch = () => z.object({
+  role: userRole().nullable().optional(),
+  baseBranch: z.string().max(200).nullable().optional(),
+})
+const workspaceBranchesState = () => z.object({
+  currentBranch: z.string().nullable(),
+  branches: z.array(z.string()),
 })
 const query = () => z.object({
   status: z.enum(runStatuses).optional(),
@@ -30,6 +41,7 @@ const runCenterItem = () => z.object({
   task: z.string(),
   status: z.enum(runStatuses),
   currentStage: z.string(),
+  currentStageKind: stageKindSchema.nullable(),
   workflowId: z.string(),
   mode: z.enum(['fast', 'standard', 'strict']),
   workspace: z.string(),
@@ -136,7 +148,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#AttentionCount', create: count },
     },
-    'helios/sessionDeliveryMode': {
+    'helios/sessionStartOptions': {
       service: 'helios',
       invocation: { kind: 'direct' },
       scope: { context: 'agent', wire: 'agentId' },
@@ -150,9 +162,9 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
           strictCodec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
         },
       ],
-      result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionDeliveryMode', create: sessionDeliveryMode },
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsState', create: sessionStartOptionsState },
     },
-    'helios/setSessionDeliveryMode': {
+    'helios/setSessionStartOptions': {
       service: 'helios',
       invocation: { kind: 'direct' },
       scope: { context: 'agent', wire: 'agentId' },
@@ -166,13 +178,29 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
           strictCodec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
         },
         {
-          name: 'mode',
+          name: 'patch',
           source: 'json',
-          codec: { mode: 'strict', typeSymbol: 'helios-dsh#DeliveryMode|null', create: () => deliveryMode().nullable() },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#DeliveryMode|null', create: () => deliveryMode().nullable() },
+          codec: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsPatch', create: sessionStartOptionsPatch },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsPatch', create: sessionStartOptionsPatch },
         },
       ],
-      result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionDeliveryMode', create: sessionDeliveryMode },
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsState', create: sessionStartOptionsState },
+    },
+    'helios/workspaceBranches': {
+      service: 'helios',
+      invocation: { kind: 'direct' },
+      scope: { context: 'agent', wire: 'agentId' },
+      parameters: [
+        {
+          name: 'agent',
+          wire: 'agentId',
+          source: 'lookup',
+          lookup: 'agent',
+          codec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+          strictCodec: { mode: 'strict', typeSymbol: '@deepseek-ai/dsh-session/types#SessionId', create: agentId },
+        },
+      ],
+      result: { mode: 'strict', typeSymbol: 'helios-dsh#WorkspaceBranchesState', create: workspaceBranchesState },
     },
     'helios/discoverRepositories': {
       service: 'helios',

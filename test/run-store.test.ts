@@ -296,45 +296,47 @@ describe('RunStore schema upgrades', () => {
   })
 })
 
-describe('RunStore session delivery modes', () => {
-  it('persists independent session overrides and clears them without a global change', () => {
+describe('RunStore session start options', () => {
+  it('persists per-session role and base branch and merges partial updates', () => {
     const path = tempDatabase()
     const first = new RunStore(path)
-    first.setSessionDeliveryMode('session-a', 'fast')
-    first.setSessionDeliveryMode('session-b', 'strict')
-    expect(first.sessionDeliveryMode('session-a')).toBe('fast')
-    expect(first.sessionDeliveryMode('session-b')).toBe('strict')
-    expect(first.sessionDeliveryMode('missing')).toBeUndefined()
+    first.setSessionStartOptions('session-a', { role: 'frontend', baseBranch: 'release/260100' })
+    first.setSessionStartOptions('session-b', { role: 'backend' })
+    first.setSessionStartOptions('session-a', { role: 'fullstack' })
+    expect(first.sessionStartOptions('session-a')).toEqual({ role: 'fullstack', baseBranch: 'release/260100' })
+    expect(first.sessionStartOptions('session-b')).toEqual({ role: 'backend' })
+    expect(first.sessionStartOptions('missing')).toEqual({})
     first.close()
 
     const reopened = new RunStore(path)
     try {
-      expect(reopened.sessionDeliveryMode('session-a')).toBe('fast')
-      reopened.setSessionDeliveryMode('session-b', null)
-      expect(reopened.sessionDeliveryMode('session-b')).toBeUndefined()
-      expect(reopened.sessionDeliveryMode('session-a')).toBe('fast')
-      reopened.setSessionDeliveryMode('session-a', 'standard')
-      expect(reopened.sessionDeliveryMode('session-a')).toBe('standard')
+      expect(reopened.sessionStartOptions('session-a')).toEqual({ role: 'fullstack', baseBranch: 'release/260100' })
+      reopened.setSessionStartOptions('session-a', { role: null })
+      expect(reopened.sessionStartOptions('session-a')).toEqual({ baseBranch: 'release/260100' })
+      reopened.setSessionStartOptions('session-a', { baseBranch: null })
+      expect(reopened.sessionStartOptions('session-a')).toEqual({})
+      reopened.setSessionStartOptions('session-a', { role: null, baseBranch: null })
+      expect(reopened.sessionStartOptions('session-a')).toEqual({})
     } finally {
       reopened.close()
     }
   })
 
-  it('treats an invalid stored value as following the global default', () => {
+  it('ignores an invalid stored role value while keeping the saved branch', () => {
     const path = tempDatabase()
     const store = new RunStore(path)
-    store.setSessionDeliveryMode('session-a', 'fast')
+    store.setSessionStartOptions('session-a', { role: 'frontend', baseBranch: 'main' })
     store.close()
     const database = new DatabaseSync(path)
     try {
       database.exec('PRAGMA ignore_check_constraints = ON')
-      database.prepare('UPDATE session_delivery_modes SET mode = ? WHERE session_id = ?').run('turbo', 'session-a')
+      database.prepare('UPDATE session_start_options SET role = ? WHERE session_id = ?').run('turbo', 'session-a')
     } finally {
       database.close()
     }
     const reopened = new RunStore(path)
     try {
-      expect(reopened.sessionDeliveryMode('session-a')).toBeUndefined()
+      expect(reopened.sessionStartOptions('session-a')).toEqual({ baseBranch: 'main' })
     } finally {
       reopened.close()
     }

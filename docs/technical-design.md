@@ -1,6 +1,6 @@
 # Helios 开发链插件 · 技术设计
 
-> 面向维护者。使用者文档见 [readme.md](../readme.md)，能力路线与设计取舍见 [plugin-capability-design.md](./plugin-capability-design.md)，v2 分层方向与落地进度见 [v2-redesign.md](./v2-redesign.md)。
+> 面向维护者。使用者文档见 [readme.md](../readme.md)，内部阶段定位与收敛取舍见 [product-review-internal.md](./product-review-internal.md)，v2 分层历史见 [v2-redesign.md](./v2-redesign.md)（其中 minimal 档与模式设计已下线）。
 
 ## 1. 定位与边界
 
@@ -18,20 +18,20 @@
 | 交付操作 | src/delivery/delivery-operations.ts | `DeliveryOperations`：apply/rebase/merge/discard/revalidate/分支刷新与冲突修复子 Agent 生命周期；由 `HeliosService` 委托调用 |
 | 门禁管线 | src/core/gate-pipeline.ts、src/policy/delivery-gates.ts | `PolicyGate` 接口与顺序执行器；`defaultDeliveryGates()` 提供默认 7 项交付门禁，可通过 `HeliosRuntimeOptions.gates` 组合或替换 |
 | 策略钩子管线 | src/intake/hooks.ts、src/policy/intake-hooks.ts、src/policy/before-stage-hooks.ts | 启动 intake 钩子（`IntakeHook`：默认需求身份/需求包/外部事实，`HeliosRuntimeOptions.intakeHooks` 可替换或置 `[]` 跳过全部外部查询）与阶段前检查钩子（`BeforeStageHook`：默认 PRD revision 监听，`beforeStageHooks` 可替换或置 `[]`） |
-| 编排辅助 | src/prompt.ts（`minimal` 快照带 `policyProfile: 'minimal'`，不注入 `roleGuidance`）、src/prompt-presets.ts（`DEFAULT_AGENT_INSTRUCTIONS` 与 `LEAN_AGENT_INSTRUCTIONS`）、src/roles.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建与内置提示词预设、角色规范化与分工指引、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
-| 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
+| 编排辅助 | src/prompt.ts、src/prompt-presets.ts（`DEFAULT_AGENT_INSTRUCTIONS`）、src/roles.ts、src/evidence.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建与内置提示词预设、角色规范化与分工指引、验收证据校验、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
+| 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵（及旧快照泳道兼容 schema）、发布记录 |
 | 身份 | src/identity.ts、src/identity-git.ts | 标题解析与旧快照的分支候选、祖先校验辅助 |
 | 需求包 | src/spec.ts、src/card-check.ts、src/intake/run-intake.ts | 文档/表格读取、章节与空栏、外部需求卡命令；`run-intake.ts` 负责 intake 辅助函数、启动告警与流程/Agent 解析、后台仓库/Git 基线预检；外部查询通过 `src/intake/hooks.ts` 管线执行。自定义管线省略 `external-context` 时，阶段内旧快照补查逻辑也不会再执行 `context.command` |
 | 契约 | src/contract.ts、src/clarify.ts | 决策表完备性、未定义组合、默认假设 |
-| 设计 | src/coverage.ts、src/lanes.ts | 改动面矩阵、泳道计划、契约冻结 |
+| 设计 | src/coverage.ts | 改动面矩阵、契约冻结 |
 | 评审 | src/checks.ts、src/glob.ts | 改动面与 diff 交叉核对 |
 | 回写 | src/publish.ts | 接口契约渲染、追加/原地替换、读回校验 |
 | 隔离 | src/isolation.ts、src/conflicts.ts、src/integration.ts | Worktree、交付分支、冲突指纹与解决校验、apply/rebase/冲突修复/回滚 |
-| 仓库注册 | src/project-schema.ts、src/projects.ts、src/target-setup.ts、src/preview.ts | 仓库 schema 与目录校验、最近 Git 仓库发现、注册仓库并入发现、忽略文件拷贝与初始化、本地预览进程生命周期 |
+| 仓库注册 | src/project-schema.ts、src/projects.ts、src/target-setup.ts | 仓库 schema 与目录校验、最近 Git 仓库发现、注册仓库并入发现、忽略文件拷贝与 Worktree 初始化 |
 | 变更 | src/changes.ts、src/revision.ts | 差异清单、版本指纹、证据新鲜度 |
 | 存储 | src/run-store.ts、src/run-projection.ts、src/records.ts | SQLite 运行快照（版本化乐观并发写）、会话级交付模式与会话卡片回放；投影模块负责卡片裁剪与删除脱敏 |
 | 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
-| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、新建任务的会话交付模式选择 |
+| 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、常驻会话启动参数栏（`conversation.input.dock`） |
 
 子 Agent 由 `src/core/stage-executor.ts` 的 `StageExecutor` 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
 
@@ -62,15 +62,15 @@ requirements → design → [人工批准] → development → review → testin
 
 | 字段 | 说明 |
 |---|---|
-| id / sessionId / workflowId / mode / task | 运行标识与冻结的流程快照 |
-| policyProfile | 可选；`minimal` 策略基线启动的运行记录 `'minimal'`，其余（含旧快照）缺省；决定阶段提示词是否跳过角色范围注入 |
+| id / sessionId / workflowId / mode / task | 运行标识与冻结的流程快照；新运行 `mode` 恒为 `standard`（`fast`/`strict` 仅为历史快照保留枚举） |
+| policyProfile | 仅历史快照可选字段；`minimal` 策略档已下线，新运行不写入，提示词装配不再读取 |
 | role / baseBranch | 启动前由用户确认的当前用户角色（frontend/backend/fullstack）与开发基线分支；旧快照可以缺省 |
 | status / currentStage | `queued/running/waiting_approval/paused/completed/cancelled/failed` |
 | identity | 需求号、迭代号、平台、基线分支、需求卡核验结果 |
 | spec | 需求包：资源三态、章节、空栏、元数据、决策表数量、findings |
 | specDrift | PRD revision 漂移记录（from/to/detectedAt） |
 | coverage | 设计输出的 12 端改动面（按仓库合并） |
-| lanes | 由改动面推导的泳道（仓库 + 端 + 负责人） |
+| lanes | 仅历史快照可选字段；泳道生成与展示已下线 |
 | contractFreeze | 批准设计时冻结的接口契约 hash、接口清单、文档 revision |
 | publish | 接口文档回写记录：状态、revision、hash、旧段、读回问题 |
 | clarifications | 决策表缺口的默认假设（问题、选项、默认值） |
@@ -84,7 +84,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### G0 身份与需求卡
 
-- 角色与基线分支（必填）：主 AI 调用 `helios_start`、用户执行 `/helios run` 前必须确认当前用户角色（`frontend` 前端 / `backend` 后端 / `fullstack` 全栈）和 `base_branch`；缺失或无效直接拒绝创建运行，不提供默认值。角色归一化后写入 `run.role`；当 `run.policyProfile !== 'minimal'` 时按角色和阶段把不同任务范围（`roleGuidance`）注入阶段子 Agent 提示词，`minimal` 快照跳过该注入。冲突修复提示词不注入 `roleConflictGuidance`（该函数仅为保留导出）。
+- 角色与基线分支解析：主 AI 调用 `helios_start`、用户执行 `/helios run` 时可显式传 `role` 与 `base_branch`，也可省略走宿主回退。角色按「显式参数 > 会话启动参数栏（`session_start_options` 表）> Profile `defaultRole`」解析；基线分支按「显式参数 > 会话启动参数栏」解析，不默认当前检出分支。仍缺失或非法时拒绝创建运行并给出具体缺失项。启动成功后把本次 `role` 与 `baseBranch` 回写 `session_start_options` 供本会话后续运行复用。角色归一化后写入 `run.role`，各阶段按角色注入 `roleGuidance`（冲突修复提示词不注入）。
 - 基线分支校验：主仓库是 Git 仓库时，`base_branch` 必须是本地存在且有提交的分支；需求阶段选定改动仓库后，每个目标仓库在切 Worktree 前再次校验该分支。非 Git 目录保留原有回退告警；关闭隔离或工作区脏且当前检出不是所选分支时拒绝准备目标。
 - 主 AI 建卡前分析需求并提取结构化字段 `requirement_id` / `iteration_id` / `requirement_title` / `platform`，通过 `helios_start` 传入；Host 校验三者（需求号、迭代号、标题）完整且合法，拒绝半套字段并规范化。
 - 文本标题解析（可配置正则，必须有 `req`/`iter` 命名分组）只在调用方未提供结构化身份字段时作为直接命令/历史记录兜底；身份缺失时按 `identity.require` 决定是否阻塞。
@@ -128,10 +128,9 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 设计门禁
 
-- 内置需求、设计、开发、评审与测试 Agent 默认超时均为 `7200000ms`（2 小时）；冲突修复默认继承开发配置。超时错误会附带实际的阶段错误，避免只看到 timeout。
+- 内置需求、设计、开发、评审与测试 Agent 默认超时均为 `1800000ms`（30 分钟，上限配置仍为 `7200000ms`）；冲突修复默认继承开发配置。超时错误会附带实际的阶段错误。
 - 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
-- 泳道由有改动的仓库分组推导，负责人按端优先、仓库路径兜底。
 - 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
 - 批准开始先持久化 `publishing`，期间拒绝其他控制动作；回写结果、契约冻结与审批历史同次落库。崩溃遗留的发布状态超时转为可重试失败，重试复用相同契约的幂等读回。
 - 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。追加模式发现旧契约段也会阻止批准，必须显式使用 `update`。
@@ -161,7 +160,6 @@ repositoryRoots: []
 identity: { require, titlePattern, branchPatterns, baseline, cardCheck }  # branchPatterns/baseline 仅兼容旧快照
 spec:     { enabled, cli, timeoutMs, onUnreadable, maxChars, watchRevision }
 publish:  { mode, cli, timeoutMs }
-lanes:    { owners }
 checks:   { enabled, onMismatch, endPatterns }
 agents:   { <id>: { description, instructions, preset, backend, provider, model, reasoningEffort, maxTokens, timeoutMs } }
 workflows:{ <id>: { entry, stages } }
@@ -169,15 +167,16 @@ workflows:{ <id>: { entry, stages } }
 
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。项目只开启 `spec` 或 `publish` 而未显式写 `cli` 时，生效的内置默认 CLI 同样作为项目声明参与授权。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
-- 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入，不是配置默认值；配置不能替调用方省略这两个必填项。
-- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、全局默认交付模式、隔离策略、并发数。
-- 会话级交付模式保存在同一 SQLite 的 `session_delivery_modes` 表，按 `session_id` 唯一；UI 可选择快速、标准、严格或清除选择（跟随全局默认）。当前 preset 为 `helios` 且启动 `default` 流程时，模式取值顺序是显式 `mode`、当前会话选择、Profile 的 `defaultMode`；其他 preset 和自定义流程仍按原规则。`run.mode` 在启动时冻结，修改当前会话选择只影响之后启动的运行。
-- 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`）。该段规定中文技术写作要求，由 DSH 的全局系统提示层自动传给主 Agent、阶段子 Agent 与冲突修复子 Agent；它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
-- 这段全局要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`；项目指令与全局要求同时生效。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
+- 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入。角色可通过 Profile 设置 `defaultRole`（默认未设置）提供默认值，基线分支不提供配置默认值；两者都可通过会话启动参数栏预选并持久化在 `session_start_options` 表。
+- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认操作者角色、隔离策略、并发数（`profile` 与 `defaultMode` 字段仅为已存配置兼容保留 schema 占位，代码不读取）。
+- 会话启动参数保存在同一 SQLite 的 `session_start_options` 表，按 `session_id` 唯一；前端常驻组件 `HeliosSessionInputs` 挂在 `conversation.input.dock` 插槽，仅 preset 为 `helios` 时显示，并展示跨会话待人工处理数。远程方法为 `sessionStartOptions` / `setSessionStartOptions` / `workspaceBranches`（替代已删除的 `sessionDeliveryMode` / `setSessionDeliveryMode`）。旧的 `session_delivery_modes` 表不再读写。
+- 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`），`text` 为动态函数：仅当会话 preset 为 `helios`/`helios-*`、根会话 preset 为 `helios`（覆盖自定义 preset 的阶段子 Agent）或会话 cwd 位于 `$DSH_HOME/helios-worktrees` 下时返回校准文本，其余返回空串（DSH 对新空串段不会提交准入），不再污染非 Helios 普通会话。它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
+- 这段要求只补充通用的中文表达质量，不替代项目指令。各预设仍挂载 `@deepseek-ai/dsh-agent-instructions`，由它加载项目中的 `AGENTS.md`、`CLAUDE.md`、`AGENTS.local.md` 与 `CLAUDE.local.md`。修改 `agents.*.instructions` 只替换 Helios 的阶段任务提示词，不影响项目指令的加载。
+- 根 Agent 工具可见性：只有 `currentPreset === 'helios'` 或开启 `autoDispatch` 时才挂载 `helios_start`、`helios_status`、`helios_list`、`helios_artifact`、`helios_git_diff`；普通模式且未开自动派工时根 Agent 没有任何 `helios_*` 工具。阶段子 Agent 的 `helios_git_diff` 仍按 preset/Worktree/target 规则授予。`helios_start` 的 `role`/`base_branch` 参数可选（省略时走上述宿主回退），不再有 `mode` 参数。
 
 ## 7.1 阶段提示词设计
 
-内置阶段提示词集中维护在 `src/prompt-presets.ts`，分 `DEFAULT_AGENT_INSTRUCTIONS`（团队版，默认）和 `LEAN_AGENT_INSTRUCTIONS`（极简版）两套，均含中英文 5 个阶段；冲突修复沿用 `DEFAULT_AGENT_INSTRUCTIONS.*.conflictFix`。`profile` 切换时只替换仍等于内置默认版本的提示词，自定义提示词不动（详见 [v2-redesign.md](./v2-redesign.md) 4.1–4.2）。每个阶段采用相同的结构：先说明角色与目标，再给出可执行的工作步骤，随后给出建议的 Markdown 产物章节，单独列出会被宿主校验的结构化字段与边界。两套版本都要求与宿主证据校验一致的 `acceptanceCriteria` ID 与证据规则，差别在于极简版不要求 `contract`、`coverage`、接口回写或需求号标题格式。冲突修复阶段没有结构化输出，只约定边界与逐文件说明格式。
+内置阶段提示词集中维护在 `src/prompt-presets.ts` 的 `DEFAULT_AGENT_INSTRUCTIONS`（含中英文 5 个阶段；冲突修复沿用 `DEFAULT_AGENT_INSTRUCTIONS.*.conflictFix`）。原 `LEAN_AGENT_INSTRUCTIONS` 已随 `minimal` 档一起删除。每个阶段采用相同的结构：角色与目标、可执行步骤、Markdown 产物章节、会被宿主校验的结构化字段与边界。提示词要求与宿主证据校验一致的 `acceptanceCriteria` ID 与证据规则。YAML `agents.*.instructions` 是整段替换内置提示词（内置提示词会持续迭代，不建议整段照抄覆盖）；设置页 Agent 页输入框通过 `promptFor` 在内置与 YAML 指令之上追加文本。
 
 `src/prompt.ts` 在装配阶段提示词时保留原始任务、外部事实、验收标准基线、反馈和上游交接内容，并在末尾追加共享自检。上游产物只把最近一次可执行的交接（例如退回开发的评审结论）以有界节选注入，并附上本次需要处理的 findings 和失败/警告检查；其他产物只列 outcome、摘要和完整产物路径，供模型按需读取。PRD、接口文档与外部事实由 `src/artifacts.ts` 写入统一上下文文件，后续阶段只注入节选和路径。已通过或跳过的检查不再进入提示词，后续阶段只需返回验收标准 ID，文本由宿主按基线补回。自检要求模型优先处理最新反馈、覆盖阶段要求的全部产物章节，并且只写实际读取、编辑或执行得到的证据。评审复核上一轮缺口时保持未解决项 ID 稳定。提示词只负责表达要求；阶段推进、审批、证据校验与交付仍由宿主门禁强制执行。
 
@@ -185,17 +184,16 @@ workflows:{ <id>: { entry, stages } }
 
 ## 8. 隔离与交付
 
-- 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；Worktree 从所选 `baseBranch` 的当前提交切出并记录为 `baseHead` / `deliveryBase`，不要求源仓库当前检出该分支。开发成功后 Host 提交并记录 SHA。
+- 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；Worktree 从所选 `baseBranch` 的当前提交切出并记录为 `baseHead` / `deliveryBase`，不要求源仓库当前检出该分支。多仓运行时，非同名分支在目标仓不存在时回退到该仓当前检出分支并写入 preflight warning。开发成功后 Host 提交并记录 SHA。
 - 若源仓库检出的是其他分支或分离头，目标记录 `checkedOutBranch`；应用时通过 `git update-ref` 原子快进所选分支引用，当前检出与工作区保持不变，并挡住该分支已在其他 Worktree 检出的情况。工作区与所选分支相同时沿用原快进行为。
 - 评审与测试记录各自检查的版本；最终验收要求版本仍然新鲜。
 - 应用：源仓库版本仍与启动基线一致、所选分支未移动且工作区干净时，应用交付；任一漂移会阻止应用。回滚按同一判定恢复原分支引用或工作区。
 - 基线前进 / 切换目标分支：可基于源仓库当前分支或所选本地分支变基已批准的交付提交；补丁内容不变时审批记录自动重新锚定到新提交，冲突解决改变内容时需人工确认变基结果后才能应用。冲突修复 Agent 同时支持旧版未 checkpoint 交付和 checkpoint 交付的变基冲突。
 - 回滚：写前记录恢复点，合并失败可回滚；丢弃 Worktree 不影响已创建的交付提交。
 - 非 Git 或脏仓库回退原工作区时仍保留风险提示；若所选基线分支与当前检出不同，关闭隔离或工作区脏会阻止准备目标，而不是在错误分支继续。
-- 仓库注册表：设置页以仓库为注册单位，不再有项目层级；维护路径、说明/标签、忽略文件规则、初始化命令和预览命令，保存在 Profile 的 Helios 配置中。添加仓库时可以从选定目录扫描最近提交的 Git 仓库，也可以手动填写路径。注册仓库会并入自动发现，即使路径不在 `repositoryRoots` 内；说明和标签只进入需求阶段候选列表，作为定位数据而非任务指令。
+- 仓库注册表：设置页以仓库为注册单位，维护路径、说明/标签、忽略文件规则与初始化命令，保存在 Profile 的 Helios 配置中。本地预览子系统（`PreviewManager`、`helios_preview` 工具、`/helios preview`、注册表预览表单）已整体删除；旧注册表 JSON 的 `profile.preview` 仅做 schema 兼容读取且永不执行。添加仓库时可以从选定目录扫描最近提交的 Git 仓库，也可以手动填写路径。注册仓库会并入自动发现，即使路径不在 `repositoryRoots` 内；说明和标签只进入需求阶段候选列表，作为定位数据而非任务指令。
 - 仓库发现：`helios/discoverRepositories` 是设置页使用的全局 Remote 方法，接收一个显式目录并返回按最新提交排序的 Git 仓库；它不读取已删除的扫描目录输入框，也不把扫描结果自动写入注册表。
 - 目标准备顺序：创建 Worktree → 拷贝显式命名的忽略文件（默认不覆盖已有文件，Git 跟踪文件一律拒绝覆盖）→ 在 Worktree 内执行初始化命令。初始化命令修改跟踪文件时阻塞本次运行，避免把安装产物混入交付；非隔离目标不执行拷贝或初始化。结果写入 `repositoryTargets[].setup` 供审计。
-- 预览：`helios_preview` 工具与 `/helios preview` 命令按注册仓库的预览命令启动本地进程，Host 分配端口、注入 `PORT`/`HOST=127.0.0.1`、轮询就绪 URL 并保留有限日志；停止时终止进程组。预览针对注册仓库源路径运行，不自动使用隔离 Worktree，也不等于生产部署；Host 正常卸载会停止预览，异常退出可能留下需要手动清理的子进程。
 
 ## 9. 安全边界
 
@@ -219,9 +217,8 @@ workflows:{ <id>: { entry, stages } }
 
 ## 11. 已知限制与路线图
 
-- 泳道目前只做计划与可见性，执行仍是单宿主顺序；并行调度与联调门禁未实现。
 - 接口回写 `update` 为整段替换，依赖文档 round-trip 稳定；读回失败可自动恢复，但进程在写入后崩溃的跨系统补偿未实现，旧段留档可手工回滚。
 - PRD 正文不回写；需求变更只能通过 revision 漂移暂停提示。
 - 需求卡校验不内置任何外部协议，由使用方配置命令。
 - 子会话事件回填使用 `ownEvents()`（dsh-session 标注 deprecated），仅在 activation 起始调用一次：它是唯一能按 fork 种子切分自有事件的公开读取；实时路径全部走 `session/event` 订阅。provider 若在 teardown 阶段失败而没有提交 `turn/end`，仍然只能回退到通用兜底句。
-- 后续方向：并行泳道、联调门禁、PRD 正文写回、写入后崩溃的跨系统补偿。
+- 后续方向：token/费用真实计量与预算门禁、PRD 正文写回、写入后崩溃的跨系统补偿。展示性泳道、并行多机协作与本地预览服务已明确移出当前阶段目标。

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checksConfigSchema, contextConfigSchema, batchesConfigSchema, identityConfigSchema, lanesConfigSchema, principlesConfigSchema, publishConfigSchema, specConfigSchema, workflowDefinitionSchema, workflowStageOverrideSchema } from '../src/domain.js'
+import { checksConfigSchema, contextConfigSchema, batchesConfigSchema, identityConfigSchema, principlesConfigSchema, publishConfigSchema, specConfigSchema, workflowDefinitionSchema, workflowStageOverrideSchema } from '../src/domain.js'
 import {
   isDeliveryCheckStage,
   isDesignStage,
@@ -67,7 +67,6 @@ describe('stage kind', () => {
       identity: identityConfigSchema.parse({}),
       context: contextConfigSchema.parse({}),
       batches: batchesConfigSchema.parse({}),
-      lanes: lanesConfigSchema.parse({}),
       principles: principlesConfigSchema.parse({}),
       publish: publishConfigSchema.parse({}),
       spec: specConfigSchema.parse({}),

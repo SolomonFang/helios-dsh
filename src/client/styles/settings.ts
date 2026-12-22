@@ -92,51 +92,6 @@ export const settingsStyles = `
   cursor: default;
   opacity: .6;
 }
-.helios-mode-options {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.helios-mode-option {
-  position: relative;
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  padding: 10px;
-  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
-  font-size: 12px;
-  line-height: 1.55;
-  cursor: pointer;
-  transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease;
-}
-.helios-mode-option input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-.helios-mode-option:has(input:focus-visible) {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--helios-business-text, var(--dsw-alias-state-business-primary)));
-  outline-offset: 3px;
-}
-.helios-mode-option:has(input:disabled) {
-  cursor: default;
-  opacity: .6;
-}
-.helios-mode-option strong {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-.helios-mode-option[data-selected='true'] {
-  border-color: color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 35%, transparent);
-  background: color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 6%, transparent);
-}
-.helios-mode-option[data-selected='true'] strong {
-  color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
-}
 .helios-workflow-list {
   display: grid;
   gap: 9px;

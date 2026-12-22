@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Helios delivery chain",
-    "description": "Runs requirements, design, development, review and testing as staged subagents with human approval gates, acceptance evidence, isolated Git worktrees and a cross-session run center. Start it by giving the main agent a substantial delivery task, or use /helios run. Settings live under Settings → Helios delivery chain. Extra stages spend additional model requests and may run shell commands or edit code in an isolated worktree; disabling the plugin stops auto-dispatch, the run card and the run center."
+    "description": "Internal team software delivery chain: one operator drives requirements, design, development, review and testing agents, with host-enforced human gates, acceptance evidence, rework gap tracking and isolated Git worktree delivery. Confirm role and base branch in the start bar above the composer, or use /helios run. Auto-dispatch is off by default. Extra stages spend model requests and run shell commands; workflow completion is not acceptance."
   }
 }

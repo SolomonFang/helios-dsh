@@ -307,12 +307,6 @@ const PreflightSection = memo(function PreflightSection({ run, t }: { run: RunSn
             {run.spec.blankSections.length ? <div className="helios-path">{run.spec.blankSections.join(t('card.listSeparator'))}</div> : null}
           </div>
         ) : null}
-        {run.lanes?.lanes.length ? (
-          <div>
-            <strong>{t('card.preflight.lanes')}</strong>
-            <div>{run.lanes.lanes.map(lane => `${lane.id}${lane.owner ? `(${lane.owner})` : ''} ${lane.ends.join('/')}`).join(' · ')}</div>
-          </div>
-        ) : null}
         {run.identity ? (
           <div>
             <strong>{t('card.preflight.identity')}</strong>
@@ -851,12 +845,15 @@ const ApprovalNotice = memo(function ApprovalNotice({ run, currentDefinition, cu
   const revisionsDiffer = new Set(knownRevisions).size > 1
   const deferredCriteria = (currentOutput?.acceptanceCriteria ?? []).filter(criterion => criterion.status === 'deferred')
   const openChecklist = (run.qualityChecklist ?? []).filter(item => item.status === 'open')
+  const highFindings = (currentOutput?.findings ?? []).filter(item => typeof item !== 'string' && (item.severity === 'critical' || item.severity === 'high'))
 
   return (
     <section className="helios-notice" style={{ display: 'block', borderColor: tone(theme.warning, 25), background: `linear-gradient(120deg, ${tone(theme.warning, 10)}, ${tone(theme.warning, 4)})`, color: theme.secondary }}>
       <div className="helios-icon-label" style={{ color: theme.warning, fontWeight: 650 }}><Icon name="alert" size={16} />{t('card.approval.title')} · {stageLabel(t, run.currentStage)}</div>
       <div style={{ marginTop: 5, paddingLeft: 25 }}>{t('card.approval.basis', { outcome: currentOutput ? outcomeText(t, currentOutput.outcome) : t('card.approval.noOutcome') })}</div>
       {deferredCriteria.length ? <div style={{ marginTop: 3, paddingLeft: 25, color: theme.warning }}>{t('card.approval.deferred', { criteria: deferredCriteria.map(criterion => criterion.id).join(t('card.listSeparator')) })}</div> : null}
+      {highFindings.length ? <div style={{ marginTop: 3, paddingLeft: 25, color: theme.error }}>{t('card.approval.highFindings', { count: highFindings.length })}</div> : null}
+      {run.gaps?.length ? <div style={{ marginTop: 3, paddingLeft: 25, color: theme.warning }}>{t('card.approval.openGaps', { count: run.gaps.length })}</div> : null}
       {openChecklist.length ? (
         <details className="helios-details" style={{ marginTop: 6, marginLeft: 25 }}>
           <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.checklist.title', { count: openChecklist.length })}</summary>
@@ -935,7 +932,6 @@ interface ActionBarProps {
   confirmingCancel: boolean
   approvalLabel: string
   requiresFeedback: boolean
-  approvalBasisVisible: boolean
   onSend: (command: string) => void
   onCancelRequest: () => void
   onCancelConfirm: () => void
@@ -943,7 +939,7 @@ interface ActionBarProps {
   t: HeliosTranslate
 }
 
-const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, approvalBasisVisible, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
+const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCancel, approvalLabel, requiresFeedback, onSend, onCancelRequest, onCancelConfirm, onCancelDismiss, t }: ActionBarProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const skipRef = useRef<HTMLButtonElement>(null)
   const [confirmingSkip, setConfirmingSkip] = useState(false)
@@ -990,8 +986,8 @@ const ActionBar = memo(function ActionBar({ run, busy, feedback, confirmingCance
   return (
     <div className="helios-action-bar">
       {run.status === 'waiting_approval' ? <>
-        <button type="button" style={buttonStyle('primary', busy || publishing || !approvalBasisVisible)} disabled={busy || publishing || !approvalBasisVisible} title={!approvalBasisVisible ? t('card.action.reviewLatestRequired') : undefined} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
-        <button type="button" style={buttonStyle('secondary', busy || publishing || !approvalBasisVisible || !feedback.trim())} disabled={busy || publishing || !approvalBasisVisible || !feedback.trim()} title={!approvalBasisVisible ? t('card.action.reviewLatestRequired') : !feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
+        <button type="button" style={buttonStyle('primary', busy || publishing)} disabled={busy || publishing} onClick={() => onSend(buildCommand('approve', feedback))}><Icon name="check" size={15} />{approvalLabel}</button>
+        <button type="button" style={buttonStyle('secondary', busy || publishing || !feedback.trim())} disabled={busy || publishing || !feedback.trim()} title={!feedback.trim() ? t('card.action.rejectFeedbackRequired') : undefined} onClick={() => onSend(buildCommand('reject', feedback))}><Icon name="refresh" size={14} />{t('card.action.rejectRework')}</button>
       </> : null}
       {run.status === 'running' ? <button type="button" style={buttonStyle('secondary', busy)} disabled={busy} onClick={() => onSend('/helios pause')}><Icon name="pause" size={14} />{actionLabel(t, 'pause')}</button> : null}
       {run.status === 'paused' && !isolationBlocked(run) ? <button type="button" style={buttonStyle('primary', busy || (requiresFeedback && !feedback.trim()))} disabled={busy || (requiresFeedback && !feedback.trim())} onClick={() => onSend(buildCommand('resume', feedback))}><Icon name="play" size={14} />{run.error ? t('card.action.retryContinue') : requiresFeedback ? t('card.action.submitContinue') : actionLabel(t, 'resume')}</button> : null}
@@ -1333,7 +1329,6 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, initialFeedba
         confirmingCancel={confirmingCancel}
         approvalLabel={approvalLabel}
         requiresFeedback={needsClarification}
-        approvalBasisVisible={isApprovalBasisVisible}
         onSend={command => void send(command)}
         onCancelRequest={handleCancelRequest}
         onCancelConfirm={handleCancelConfirm}

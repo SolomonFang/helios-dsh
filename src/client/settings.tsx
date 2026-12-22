@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { DeliveryMode } from '../domain.js'
 import type { RecentRepository } from '../project-schema.js'
-import { modeLabel, type HeliosTranslate } from './copy.js'
+import type { HeliosTranslate } from './copy.js'
 import { Icon } from './icons.js'
 import { ProjectRegistryEditor } from './project-registry.js'
 import { theme, tone } from './theme.js'
@@ -10,8 +9,7 @@ import { sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settin
 
 export interface HeliosSettingsValue {
   autoDispatch: boolean
-  defaultMode: DeliveryMode
-  profile?: 'yaml' | 'minimal' | 'team'
+  defaultRole?: 'frontend' | 'backend' | 'fullstack' | ''
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
@@ -39,8 +37,7 @@ type PromptAgent = typeof promptAgents[number]
 
 const promptField = (id: PromptAgent) => id === 'conflict-fix' ? 'conflictFixPrompt' : `${id}Prompt` as const
 
-const deliveryModes = ['fast', 'standard', 'strict'] as const
-const profileOptions = ['yaml', 'minimal', 'team'] as const
+const defaultRoles = ['', 'frontend', 'backend', 'fullstack'] as const
 
 const settingsTabs = ['guide', 'workflow', 'repositories', 'agents'] as const
 type SettingsTab = typeof settingsTabs[number]
@@ -115,8 +112,6 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   const [notice, setNotice] = useState<Notice>({ text: '', error: false, tab: 'hero' })
   const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : 'guide')
   const tabIdPrefix = useId()
-  const modeGroupName = `${tabIdPrefix}-delivery-mode`
-  const profileGroupName = `${tabIdPrefix}-policy-profile`
 
   useEffect(() => {
     if (!snapshot.value || draftValidated) return
@@ -385,51 +380,28 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
               {t('settings.workflow.description')}
             </p>
           </div>
-          <div className="helios-mode-panel" style={{ ...panelStyle, display: 'grid', gap: 12 }}>
-            <div>
-              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.profile.title')}</h4>
-              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.6 }}>{t('settings.profile.description')}</div>
+          <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+            <div style={{ flex: 1, minWidth: 240 }}>
+              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.defaultRole.title')}</h4>
+              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.defaultRole.description')}</div>
             </div>
-            <div className="helios-mode-options" role="radiogroup" aria-label={t('settings.profile.title')}>
-              {profileOptions.map(id => (
-                <label key={id} className="helios-mode-option" data-selected={(value.profile ?? 'yaml') === id}>
-                  <input
-                    type="radio"
-                    name={profileGroupName}
-                    value={id}
-                    checked={(value.profile ?? 'yaml') === id}
-                    disabled={!snapshot.writable || savingFields.has('profile')}
-                    onChange={() => void saveField('profile', id)}
-                  />
-                  <strong>{t(`settings.profile.${id}.label`)}</strong>
-                  <span>{t(`settings.profile.${id}.description`)}</span>
-                </label>
+            <select
+              aria-label={t('settings.defaultRole.aria')}
+              value={value.defaultRole ?? ''}
+              disabled={!snapshot.writable || savingFields.has('defaultRole')}
+              onChange={event => {
+                const selected = event.currentTarget.value
+                void saveField('defaultRole', selected || null)
+              }}
+              style={{ minHeight: 38, minWidth: 180, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}
+            >
+              {defaultRoles.map(id => (
+                <option key={id} value={id}>
+                  {id === '' ? t('settings.defaultRole.unset') : t(`settings.defaultRole.${id}`)}
+                </option>
               ))}
-            </div>
-            {savingFields.has('profile') ? <span role="status" className="helios-icon-label" style={{ justifyContent: 'flex-end', color: theme.tertiary, fontSize: 11 }}><span className="helios-spinner" />{t('settings.profile.saving')}</span> : null}
-          </div>
-          <div className="helios-mode-panel" style={{ ...panelStyle, display: 'grid', gap: 12 }}>
-            <div>
-              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.deliveryMode.title')}</h4>
-              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.6 }}>{t('settings.deliveryMode.description')}</div>
-            </div>
-            <div className="helios-mode-options" role="radiogroup" aria-label={t('settings.deliveryMode.title')}>
-              {deliveryModes.map(id => (
-                <label key={id} className="helios-mode-option" data-selected={(value.defaultMode ?? 'standard') === id}>
-                  <input
-                    type="radio"
-                    name={modeGroupName}
-                    value={id}
-                    checked={(value.defaultMode ?? 'standard') === id}
-                    disabled={!snapshot.writable || savingFields.has('defaultMode')}
-                    onChange={() => void saveField('defaultMode', id)}
-                  />
-                  <strong>{t('settings.deliveryMode.option', { mode: modeLabel(t, id) })}</strong>
-                  <span>{t(`settings.deliveryMode.${id}.description`)}</span>
-                </label>
-              ))}
-            </div>
-            {savingFields.has('defaultMode') ? <span role="status" className="helios-icon-label" style={{ justifyContent: 'flex-end', color: theme.tertiary, fontSize: 11 }}><span className="helios-spinner" />{t('settings.deliveryMode.saving')}</span> : null}
+            </select>
+            {savingFields.has('defaultRole') ? <span role="status" className="helios-icon-label" style={{ width: '100%', justifyContent: 'flex-end', color: theme.tertiary, fontSize: 11 }}><span className="helios-spinner" />{t('settings.defaultRole.saving')}</span> : null}
           </div>
           <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
             <div style={{ flex: 1, minWidth: 240 }}>

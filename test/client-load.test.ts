@@ -36,11 +36,12 @@ function makeContext() {
     listAllRunItems: async () => ({ ok: true, value: [] }),
     inspectRun: async () => ({ ok: true, value: {} }),
     attentionCount: async () => ({ ok: true, value: 0 }),
-    sessionDeliveryMode: async () => ({ ok: true, value: { selected: null, defaultMode: 'standard' } }),
-    setSessionDeliveryMode: async (_sessionId: string, mode: string | null) => ({
+    sessionStartOptions: async () => ({ ok: true, value: { role: null, baseBranch: null, defaultRole: null } }),
+    setSessionStartOptions: async (_sessionId: string, patch: unknown) => ({
       ok: true,
-      value: { selected: mode, defaultMode: 'standard' },
+      value: { role: null, baseBranch: null, defaultRole: null, ...(patch as object) },
     }),
+    workspaceBranches: async () => ({ ok: true, value: { currentBranch: 'main', branches: ['main'] } }),
     discoverRepositories: async () => ({ ok: true, value: { repositories: [], warnings: [] } }),
   }
   const remote = {
@@ -134,12 +135,12 @@ describe('client entry', () => {
     expect(slots).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'conversation.chat.node', key: 'helios-run', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.view', id: 'helios-runs', locale: 'helios' }),
-      expect.objectContaining({ name: 'conversation.hero.options', id: 'helios-delivery-mode', locale: 'helios' }),
+      expect.objectContaining({ name: 'conversation.input.dock', id: 'helios-session-inputs', locale: 'helios' }),
       expect.objectContaining({ name: 'settings.section', id: 'helios', locale: 'helios' }),
     ]))
     // The header utilities slot does not receive navigation actions from the
     // host; the run center stays reachable through its view tab instead.
     expect(slots.some(slot => slot.name === 'conversation.session.header.utilities')).toBe(false)
-    expect(slots.some(slot => slot.name === 'conversation.input.right' && slot.id === 'helios-delivery-mode')).toBe(false)
+    expect(slots.some(slot => slot.name === 'conversation.hero.options')).toBe(false)
   })
 })

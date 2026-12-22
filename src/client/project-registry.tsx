@@ -3,7 +3,6 @@ import type {
   RecentRepository,
   RepositoryCommand,
   RepositoryCopyRule,
-  RepositoryPreview,
   RepositoryRecord,
   RepositoryRegistry,
 } from '../project-schema.js'
@@ -99,33 +98,15 @@ function copyRules(text: string, existing: RepositoryCopyRule[]): RepositoryCopy
   return copyPatterns(text).map(pattern => existing.find(rule => rule.pattern === pattern) ?? { pattern, required: false, mode: 'missing' })
 }
 
-function commandOf(text: string, existing: RepositoryCommand | RepositoryPreview | undefined, cwd: 'worktree' | 'repository'): RepositoryCommand | undefined {
+function commandOf(text: string, existing: RepositoryCommand | undefined): RepositoryCommand | undefined {
   const command = splitCommand(text)
   if (!command.length) return undefined
   return {
     command,
-    cwd,
+    cwd: 'worktree',
     timeoutMs: existing?.timeoutMs ?? 600_000,
     ...(existing?.env ? { env: existing.env } : {}),
     shell: existing?.shell ?? false,
-  }
-}
-
-function previewOf(text: string, readyUrl: string, existing: RepositoryPreview | undefined, preservedCommand?: string[]): RepositoryPreview | undefined {
-  const command = preservedCommand
-    ? {
-      command: [...preservedCommand],
-      cwd: 'repository' as const,
-      timeoutMs: existing?.timeoutMs ?? 600_000,
-      ...(existing?.env ? { env: existing.env } : {}),
-      shell: existing?.shell ?? false,
-    }
-    : commandOf(text, existing, 'repository')
-  if (!command) return undefined
-  return {
-    ...command,
-    ...(readyUrl.trim() ? { readyUrl: readyUrl.trim() } : {}),
-    readyTimeoutMs: existing?.readyTimeoutMs ?? 120_000,
   }
 }
 
@@ -234,9 +215,6 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
   const [copyText, setCopyText] = useState('')
   const [initText, setInitText] = useState('')
   const [initOriginal, setInitOriginal] = useState('')
-  const [previewText, setPreviewText] = useState('')
-  const [previewOriginal, setPreviewOriginal] = useState('')
-  const [readyUrl, setReadyUrl] = useState('')
   const [mode, setMode] = useState<'discover' | 'manual'>('discover')
   const [discoveryRoot, setDiscoveryRoot] = useState('')
   const [discovered, setDiscovered] = useState<RecentRepository[]>([])
@@ -276,12 +254,8 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
     setKind(repository.kind)
     setCopyText(repository.profile.copyIgnored.map(rule => rule.pattern).join(', '))
     const initTextValue = repository.profile.init?.command.join(' ') ?? ''
-    const previewTextValue = repository.profile.preview?.command.join(' ') ?? ''
     setInitText(initTextValue)
     setInitOriginal(initTextValue)
-    setPreviewText(previewTextValue)
-    setPreviewOriginal(previewTextValue)
-    setReadyUrl(repository.profile.preview?.readyUrl ?? '')
     setMode(discoverRepositories ? nextMode : 'manual')
     setDiscovered([])
     setDiscoveryWarnings([])
@@ -310,13 +284,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
     // quoted or Windows-path command from being re-split by the text field.
     const init = initText === initOriginal
       ? draft.profile.init
-      : commandOf(initText, draft.profile.init, 'worktree')
-    const preview = previewOf(
-      previewText,
-      readyUrl,
-      draft.profile.preview,
-      previewText === previewOriginal ? draft.profile.preview?.command : undefined,
-    )
+      : commandOf(initText, draft.profile.init)
     update(upsertRepository(registry, {
       ...draft,
       name: name.trim(),
@@ -327,7 +295,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
       profile: {
         copyIgnored: copyRules(copyText, draft.profile.copyIgnored),
         ...(init ? { init } : {}),
-        ...(preview ? { preview } : {}),
+        ...(draft.profile.preview ? { preview: draft.profile.preview } : {}),
       },
       updatedAt: now(),
     }))
@@ -422,7 +390,6 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
     const parts = [
       repository.profile.copyIgnored.length ? t('settings.repositories.copyCount', { count: repository.profile.copyIgnored.length }) : '',
       repository.profile.init ? t('settings.repositories.initConfigured') : '',
-      repository.profile.preview ? t('settings.repositories.previewConfigured') : '',
     ].filter(Boolean)
     return parts.length ? parts.join(t('card.listSeparator')) : t('settings.repositories.noProfile')
   }
@@ -505,11 +472,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
           </div>
           <label style={labelStyle()}>{t('settings.repositories.description')}<textarea aria-label={t('settings.repositories.description')} maxLength={2000} rows={2} style={fieldStyle()} placeholder={t('settings.repositories.descriptionPlaceholder')} value={description} onChange={event => setDescription(event.currentTarget.value)} /></label>
           <label style={labelStyle()}>{t('settings.repositories.copyIgnored')}<input aria-label={t('settings.repositories.copyIgnored')} maxLength={50000} style={fieldStyle()} placeholder=".env.local, config/*.local.yml" value={copyText} onChange={event => setCopyText(event.currentTarget.value)} /></label>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 9 }}>
-            <label style={labelStyle()}>{t('settings.repositories.init')}<input aria-label={t('settings.repositories.init')} maxLength={25000} style={fieldStyle()} placeholder="npm ci" value={initText} onChange={event => setInitText(event.currentTarget.value)} /></label>
-            <label style={labelStyle()}>{t('settings.repositories.preview')}<input aria-label={t('settings.repositories.preview')} maxLength={25000} style={fieldStyle()} placeholder="npm run dev" value={previewText} onChange={event => setPreviewText(event.currentTarget.value)} /></label>
-          </div>
-          <label style={labelStyle()}>{t('settings.repositories.readyUrl')}<input aria-label={t('settings.repositories.readyUrl')} maxLength={1000} style={fieldStyle()} placeholder="http://127.0.0.1:{port}/" value={readyUrl} onChange={event => setReadyUrl(event.currentTarget.value)} /></label>
+          <label style={labelStyle()}>{t('settings.repositories.init')}<input aria-label={t('settings.repositories.init')} maxLength={25000} style={fieldStyle()} placeholder="npm ci" value={initText} onChange={event => setInitText(event.currentTarget.value)} /></label>
           <div style={{ color: theme.tertiary, fontSize: 10, lineHeight: 1.6 }}>{t('settings.repositories.commandHint')}</div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
             <button type="button" style={actionButton()} onClick={() => setDraft(undefined)}>{t('settings.repositories.cancel')}</button>

@@ -11,7 +11,6 @@ export function invalidRepositoryRoots(value: string): string[] {
 export type GuideCheckState = 'ready' | 'check-yaml' | 'attention'
 
 export function settingsGuideState(value: {
-  defaultMode: 'fast' | 'standard' | 'strict'
   testingEnabled: boolean | null | undefined
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
@@ -19,7 +18,7 @@ export function settingsGuideState(value: {
   return {
     quality: value.testingEnabled === false
       ? 'attention'
-      : value.defaultMode === 'standard' && value.testingEnabled == null ? 'check-yaml' : 'ready',
+      : value.testingEnabled == null ? 'check-yaml' : 'ready',
     isolation: value.worktreeIsolation && value.requireWorktreeIsolation ? 'ready' : 'attention',
   }
 }

@@ -11,7 +11,6 @@ import {
   checksConfigSchema,
   contextConfigSchema,
   batchesConfigSchema,
-  lanesConfigSchema,
   principlesConfigSchema,
   publishConfigSchema,
   specConfigSchema,
@@ -23,38 +22,40 @@ import {
   type WorkflowDefinition,
   type WorkflowStage,
 } from './domain.js'
-import { DEFAULT_AGENT_INSTRUCTIONS, LEAN_AGENT_INSTRUCTIONS } from './prompt-presets.js'
+import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
 import { projectAgentOverrides, projectExecution, trustStorePath, untrustedExecution, type ProjectExecution } from './trust.js'
+
+export const DEFAULT_STAGE_TIMEOUT_MS = 1800000
 
 const defaultAgents: Record<string, AgentDefinition> = {
   requirements: agentDefinitionSchema.parse({
     description: '需求分析：范围、约束、验收标准、风险和待确认问题',
     preset: 'helios-requirements',
-    timeoutMs: 7200000,
+    timeoutMs: DEFAULT_STAGE_TIMEOUT_MS,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.requirements,
   }),
   design: agentDefinitionSchema.parse({
     description: '技术设计：基于仓库现状给出实现方案、影响范围和验证策略',
     preset: 'helios-design',
-    timeoutMs: 7200000,
+    timeoutMs: DEFAULT_STAGE_TIMEOUT_MS,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.design,
   }),
   development: agentDefinitionSchema.parse({
     description: '代码开发：实现设计并补充必要测试',
     preset: 'helios-development',
-    timeoutMs: 7200000,
+    timeoutMs: DEFAULT_STAGE_TIMEOUT_MS,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.development,
   }),
   review: agentDefinitionSchema.parse({
     description: '代码评审：检查当前改动的正确性、回归风险和测试覆盖',
     preset: 'helios-review',
-    timeoutMs: 7200000,
+    timeoutMs: DEFAULT_STAGE_TIMEOUT_MS,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.review,
   }),
   testing: agentDefinitionSchema.parse({
     description: '测试验证：识别并执行项目相关检查，报告真实结果',
     preset: 'helios-testing',
-    timeoutMs: 7200000,
+    timeoutMs: DEFAULT_STAGE_TIMEOUT_MS,
     instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.testing,
   }),
   // Conflict fix is not a workflow stage: it is spawned on demand inside an
@@ -156,45 +157,8 @@ const defaultWorkflow: WorkflowDefinition = {
   },
 }
 
-/**
- * Switch policy toggles to the chosen profile's baseline and swap stage
- * instructions that are still built-in defaults (user-customized prompts are
- * untouched). Preserves configured CLI paths, end patterns, rules and commands.
- * Explicit fields in the same layer still win because they merge afterwards.
- */
-export function applyProfileBaseline(base: ResolvedConfig, profile: ResolvedConfig['profile'], options?: { preserveIntegrations?: boolean }): ResolvedConfig {
-  const minimal = profile === 'minimal'
-  const agents = { ...base.agents }
-  for (const id of ['requirements', 'design', 'development', 'review', 'testing'] as const) {
-    const existing = agents[id]
-    if (!existing) continue
-    const lang = existing.instructions === DEFAULT_AGENT_INSTRUCTIONS.zh[id] || existing.instructions === LEAN_AGENT_INSTRUCTIONS.zh[id]
-      ? 'zh'
-      : existing.instructions === DEFAULT_AGENT_INSTRUCTIONS.en[id] || existing.instructions === LEAN_AGENT_INSTRUCTIONS.en[id]
-        ? 'en'
-        : undefined
-    if (lang) agents[id] = { ...existing, instructions: (minimal ? LEAN_AGENT_INSTRUCTIONS : DEFAULT_AGENT_INSTRUCTIONS)[lang][id] }
-  }
-  const preserve = options?.preserveIntegrations === true
-  return {
-    ...base,
-    profile,
-    agents,
-    checks: {
-      ...base.checks,
-      enabled: !minimal,
-      consistency: { ...base.checks.consistency, enabled: !minimal },
-      checklist: { ...base.checks.checklist, enabled: !minimal },
-    },
-    publish: preserve ? base.publish : { ...base.publish, mode: minimal ? 'off' : 'preview' },
-    spec: preserve ? base.spec : minimal ? { ...base.spec, enabled: false, watchRevision: false } : { ...base.spec, enabled: false, watchRevision: true },
-    context: preserve ? base.context : { ...base.context, enabled: false },
-    identity: preserve ? base.identity : { ...base.identity, cardCheck: { ...base.identity.cardCheck, enabled: false } },
-  }
-}
-
 function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: string[] }): ResolvedConfig {
-  const policyBase = override.profile ? applyProfileBaseline(base, override.profile) : base
+  const policyBase = base
   const agents = { ...policyBase.agents }
   for (const [id, value] of Object.entries(override.agents)) {
     agents[id] = agentDefinitionSchema.parse({ description: '', ...agents[id], ...value })
@@ -223,7 +187,6 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     }
   }
   return {
-    profile: override.profile ?? base.profile,
     checks: checksConfigSchema.parse({
       ...policyBase.checks,
       ...(override.checks ?? {}),
@@ -231,7 +194,6 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
       consistency: { ...policyBase.checks.consistency, ...(override.checks?.consistency ?? {}) },
       checklist: { ...policyBase.checks.checklist, ...(override.checks?.checklist ?? {}) },
     }),
-    lanes: lanesConfigSchema.parse({ owners: { ...base.lanes.owners, ...(override.lanes?.owners ?? {}) } }),
     batches: batchesConfigSchema.parse({ ...base.batches, ...(override.batches ?? {}) }),
     principles: principlesConfigSchema.parse({
       ...base.principles,
@@ -265,7 +227,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { profile: 'team', checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
+  return { checks: checksConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()

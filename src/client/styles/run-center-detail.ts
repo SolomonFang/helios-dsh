@@ -637,8 +637,7 @@ export const runCenterDetailStyles = `
     transform: translateY(-1px);
   }
   .helios-themed .helios-workflow-item:hover,
-  .helios-themed .helios-agent-details:hover,
-  .helios-themed .helios-mode-option:hover {
+  .helios-themed .helios-agent-details:hover {
     border-color: var(--dsw-alias-border-l3) !important;
     box-shadow: 0 5px 18px color-mix(in srgb, black 5%, transparent);
   }
@@ -755,9 +754,6 @@ export const runCenterDetailStyles = `
   }
   .helios-tab {
     font-size: 12px;
-  }
-  .helios-mode-options {
-    grid-template-columns: 1fr;
   }
   .helios-workflow-item {
     align-items: flex-start !important;

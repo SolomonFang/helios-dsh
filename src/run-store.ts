@@ -4,13 +4,19 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { deliveryModeSchema, runSnapshotSchema, type DeliveryMode, type RunSnapshot, type RunStatus } from './domain.js'
+import { runSnapshotSchema, userRoleSchema, type DeliveryMode, type RunSnapshot, type RunStatus, type UserRole } from './domain.js'
 import { attentionKindOf, type RunCenterItem } from './format.js'
 import { hostAppendPluginRecord } from './host-session.js'
 import { RUN_RECORD, runRecordOf } from './records.js'
 import { cardRecordOf, tombstoneOf } from './run-projection.js'
 import { parseRequirementIdentity } from './identity.js'
+import { stageKindOf } from './stage-kind.js'
+import type { StageKind } from './stage-kind.js'
 export { cardRecordOf } from './run-projection.js'
+
+function validStageKind(value: unknown): StageKind | undefined {
+  return value === 'requirements' || value === 'design' || value === 'development' || value === 'review' || value === 'testing' ? value : undefined
+}
 
 export interface RunQuery {
   status?: RunStatus
@@ -98,6 +104,7 @@ interface RunCenterRow {
   task: string
   status: string
   current_stage: string
+  current_stage_kind?: string | null
   workflow_id: string
   mode: string
   workspace: string
@@ -175,9 +182,10 @@ export class RunStore {
         PRIMARY KEY (run_id, source_path)
       );
       CREATE INDEX IF NOT EXISTS run_repositories_path_idx ON run_repositories(source_path, run_id);
-      CREATE TABLE IF NOT EXISTS session_delivery_modes (
+      CREATE TABLE IF NOT EXISTS session_start_options (
         session_id TEXT PRIMARY KEY,
-        mode TEXT NOT NULL CHECK (mode IN ('fast', 'standard', 'strict')),
+        role TEXT CHECK (role IS NULL OR role IN ('frontend', 'backend', 'fullstack')),
+        base_branch TEXT,
         updated_at TEXT NOT NULL
       );
     `)
@@ -406,27 +414,32 @@ export class RunStore {
     this.sessions.set(sessionId, runs)
   }
 
-  /** A delivery mode selected only for one session, or undefined when it follows the global default. */
-  sessionDeliveryMode(sessionId: string): DeliveryMode | undefined {
+  /** Start inputs remembered for one session (role and confirmed base branch). */
+  sessionStartOptions(sessionId: string): { role?: UserRole; baseBranch?: string } {
     const row = this.ensureOpen()
-      .prepare('SELECT mode FROM session_delivery_modes WHERE session_id = ?')
-      .get(sessionId) as { mode?: unknown } | undefined
-    const parsed = deliveryModeSchema.safeParse(row?.mode)
-    return parsed.success ? parsed.data : undefined
+      .prepare('SELECT role, base_branch FROM session_start_options WHERE session_id = ?')
+      .get(sessionId) as { role?: unknown; base_branch?: unknown } | undefined
+    const role = userRoleSchema.safeParse(row?.role)
+    return {
+      ...(role.success ? { role: role.data } : {}),
+      ...(typeof row?.base_branch === 'string' && row.base_branch.trim() ? { baseBranch: row.base_branch } : {}),
+    }
   }
 
-  /** Persist or clear one session's delivery mode without changing the global default. */
-  setSessionDeliveryMode(sessionId: string, mode: DeliveryMode | null): void {
-    const database = this.ensureOpen()
-    if (mode === null) {
-      database.prepare('DELETE FROM session_delivery_modes WHERE session_id = ?').run(sessionId)
+  /** Merge start options for one session; `null` clears a field while `undefined` leaves it unchanged. */
+  setSessionStartOptions(sessionId: string, patch: { role?: UserRole | null; baseBranch?: string | null }): void {
+    const current = this.sessionStartOptions(sessionId)
+    const role = patch.role === undefined ? current.role : (patch.role ?? undefined)
+    const baseBranch = patch.baseBranch === undefined ? current.baseBranch : (patch.baseBranch?.trim() || undefined)
+    if (!role && !baseBranch) {
+      this.ensureOpen().prepare('DELETE FROM session_start_options WHERE session_id = ?').run(sessionId)
       return
     }
-    database.prepare(`
-      INSERT INTO session_delivery_modes (session_id, mode, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(session_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at
-    `).run(sessionId, deliveryModeSchema.parse(mode), new Date().toISOString())
+    this.ensureOpen().prepare(`
+      INSERT INTO session_start_options (session_id, role, base_branch, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET role = excluded.role, base_branch = excluded.base_branch, updated_at = excluded.updated_at
+    `).run(sessionId, role ?? null, baseBranch ?? null, new Date().toISOString())
   }
 
   async ensureLoaded(agent: Agent): Promise<void> {
@@ -615,6 +628,7 @@ export class RunStore {
     const rows = this.ensureOpen().prepare(`
       SELECT runs.id, runs.session_id, runs.task, runs.status, runs.current_stage, runs.workflow_id, runs.mode,
         runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.error, runs.summary, runs.attention_kind,
+        json_extract(runs.snapshot, '$.workflow.stages."' || runs.current_stage || '".kind') AS current_stage_kind,
         (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths,
         ${requirementIdExpression} AS requirement_id, ${iterationIdExpression} AS iteration_id,
         ${platformExpression} AS platform
@@ -626,6 +640,7 @@ export class RunStore {
       task: row.task,
       status: row.status as RunStatus,
       currentStage: row.current_stage,
+      currentStageKind: stageKindOf(row.current_stage, undefined, validStageKind(row.current_stage_kind)) ?? null,
       workflowId: row.workflow_id,
       mode: row.mode as DeliveryMode,
       workspace: row.workspace,

@@ -17,21 +17,29 @@ describe('global Chinese writing guidance', () => {
     ].join('\n'))
   })
 
-  it('registers one literal global system-prompt section', () => {
-    const calls: unknown[] = []
-    const systemPrompt = {
-      section(options: unknown) {
-        calls.push(options)
-        return () => {}
-      },
-    } as unknown as Context['systemPrompt']
-    registerChineseWritingGuidance(systemPrompt)
-    expect(calls).toEqual([{
-      name: 'helios:chinese-writing-guidance',
-      order: 100,
-      text: CHINESE_WRITING_GUIDANCE,
-      interpolate: false,
-    }])
+  it('scopes dynamic guidance to Helios sessions, children and worktrees only', () => {
+    let registered: { name: string; order: number; interpolate: boolean; text: (context: { session?: { id: string } }) => string } | undefined
+    const agents: Record<string, unknown> = {
+      root: { session: { id: 'root', header: { cwd: '/work/repo', agentPreset: 'helios' } } },
+      plain: { session: { id: 'plain', header: { cwd: '/work/repo', agentPreset: 'standard' } } },
+      customChild: { session: { id: 'customChild', header: { cwd: '/work/repo', agentPreset: 'security-review' } } },
+      worktree: { session: { id: 'worktree', header: { cwd: `${process.env.DSH_HOME ?? `${process.env.HOME}/.dsh`}/helios-worktrees/run-1/repo`, agentPreset: 'custom' } } },
+    }
+    const ctx = {
+      systemPrompt: { section(options: unknown) { registered = options as typeof registered; return () => {} } },
+      agents: { get: (id: string) => agents[id] },
+      subagents: { rootOf: (agent: unknown) => agent === agents.customChild ? agents.root : agent },
+      get: () => undefined,
+    } as unknown as Context
+    registerChineseWritingGuidance(ctx)
+    expect(registered?.name).toBe('helios:chinese-writing-guidance')
+    expect(registered?.interpolate).toBe(false)
+    const text = registered!.text
+    expect(text({ session: { id: 'root' } })).toBe(CHINESE_WRITING_GUIDANCE)
+    expect(text({ session: { id: 'customChild' } })).toBe(CHINESE_WRITING_GUIDANCE)
+    expect(text({ session: { id: 'worktree' } })).toBe(CHINESE_WRITING_GUIDANCE)
+    expect(text({ session: { id: 'plain' } })).toBe('')
+    expect(text({})).toBe('')
   })
 })
 

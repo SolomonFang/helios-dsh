@@ -8,7 +8,6 @@ import { evaluateContract } from './contract.js'
 import { evaluateCoverage, repositoryCoverageGaps } from './coverage.js'
 import type { AgentDefinition, RepositoryExecution, ResolvedConfig, RunSnapshot } from './domain.js'
 import { acceptanceBaseline, changeRepositoryPaths, requirementsOutput } from './evidence.js'
-import { buildLanePlan } from './lanes.js'
 import { buildGapLedger } from './gaps.js'
 import { evaluatePrinciples } from './principles.js'
 import { pick, type HeliosLanguage } from './language.js'
@@ -54,7 +53,6 @@ export async function enforceDesignGates(
     }
     if (aggregated.output.coverage) {
       run.coverage = aggregated.output.coverage
-      run.lanes = buildLanePlan(aggregated.output.coverage, context.config(agent).lanes.owners)
     }
   }
   const interfaceSource = designLike ? run.spec?.sources.find(source => source.kind === 'interface-doc') : undefined

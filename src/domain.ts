@@ -253,7 +253,6 @@ export const principlesConfigSchema = z.object({
 })
 
 export const userConfigSchema = z.object({
-  profile: configProfileSchema.optional(),
   identity: identityOverrideSchema.optional(),
   checks: z.object({
     enabled: z.boolean().optional(),
@@ -268,9 +267,6 @@ export const userConfigSchema = z.object({
       enabled: z.boolean().optional(),
       maxItems: z.number().int().min(1).max(50).optional(),
     }).optional(),
-  }).optional(),
-  lanes: z.object({
-    owners: z.record(z.string().max(500), z.string().max(200)).optional(),
   }).optional(),
   principles: z.object({
     enabled: z.boolean().optional(),
@@ -519,10 +515,6 @@ export const checksConfigSchema = z.object({
     maxItems: z.number().int().min(1).max(50).default(20),
   }).default({ enabled: true, maxItems: 20 }),
 })
-export const lanesConfigSchema = z.object({
-  owners: z.record(z.string().max(500), z.string().max(200)).default({}),
-})
-
 /** A repository inspected or known but deliberately excluded from change targets (baseline, counterpart or irrelevant), and why. */
 export const repositoryExclusionSchema = z.object({
   path: z.string().min(1).max(1000),
@@ -1046,7 +1038,6 @@ export type PublishConfig = z.infer<typeof publishConfigSchema>
 export type ContractFreeze = z.infer<typeof contractFreezeSchema>
 export type Lane = z.infer<typeof laneSchema>
 export type LanePlan = z.infer<typeof lanePlanSchema>
-export type LanesConfig = z.infer<typeof lanesConfigSchema>
 export type ChecksConfig = z.infer<typeof checksConfigSchema>
 export type PrincipleRule = z.infer<typeof principleRuleSchema>
 export type PrinciplesConfig = z.infer<typeof principlesConfigSchema>
@@ -1068,12 +1059,10 @@ export type RunStageState = z.infer<typeof runStageStateSchema>
 export type RunSnapshot = z.infer<typeof runSnapshotSchema>
 
 export interface ResolvedConfig {
-  profile: ConfigProfile
   identity: IdentityConfig
   spec: SpecConfig
   context: ContextConfig
   publish: PublishConfig
-  lanes: LanesConfig
   checks: ChecksConfig
   principles: PrinciplesConfig
   batches: BatchesConfig

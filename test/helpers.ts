@@ -23,10 +23,10 @@ export function startTestRun(
   agent: Agent,
   task: string,
   workflowId = 'default',
-  mode?: DeliveryMode,
+  _mode?: DeliveryMode,
   intake: StartRunInput = {},
 ): Promise<RunSnapshot> {
-  return service.start(agent, task, workflowId, mode, { role: 'fullstack', baseBranch: 'main', ...intake })
+  return service.start(agent, task, workflowId, { role: 'fullstack', baseBranch: 'main', ...intake })
 }
 
 const stage = (agent: string, overrides: Record<string, unknown> = {}) => ({

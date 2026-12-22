@@ -1,218 +1,116 @@
-# Copy to .helios.yml in a project, or $DSH_HOME/helios.yml for global defaults.
-# Project agent/workflow values override global values; repository roots are additive. Existing runs keep their frozen snapshot.
-# Global values are treated as authorized. External commands declared in a project
-# .helios.yml (context.command, identity.cardCheck.command, spec.cli, publish.cli)
-# do not run until a human registers them with /helios trust --accept; the approval
-# is pinned to the exact value, so editing the command requires a new approval.
-# Directories used for automatic Git repository discovery; the current workspace is always included.
-# Global roots are trusted. Roots added by a project file need /helios trust --accept and are ignored until approved.
-# Registered repository descriptions and runtime profiles live in the
-# Helios settings page, not in this file.
-# Policy baseline: `team` (default) enables cross-check, design consistency and quality
-# checklist gates. `minimal` switches those off together with PRD reading, external facts,
-# requirement-card check and interface write-back, and swaps non-customized built-in prompts
-# to lean variants without touching workflows or CLI paths.
-# Explicit fields in the same or later layers still override the baseline.
-# profile: team
-repositoryRoots: []
-# Add entries such as "~/code" or "/absolute/path/to/projects".
+# Copy to <project>/.helios.yml or $DSH_HOME/helios.yml for global defaults.
+# Internal team stage: one team delivery workflow (requirements -> design -> [approval]
+# -> development -> review -> testing -> [final acceptance]). Delivery modes and the
+# `profile` minimal/team baseline have been removed; legacy keys are ignored.
+#
+# Trust gate: external commands and scan roots declared by a project .helios.yml
+# (context.command, identity.cardCheck.command, spec.cli, publish.cli, repositoryRoots)
+# stay inactive until you run `/helios trust --accept`. Values are pinned by hash.
 
-# Requirement identity is extracted by the analyzing AI before helios_start and validated here.
-# The titlePattern below is the legacy fallback for direct commands (e.g. /helios run) and old runs.
-# Every new run also requires the user-confirmed role (frontend/backend/fullstack) and base_branch;
-# the isolated worktree is cut from that local branch instead of the current checkout.
-# Default title grammar: "er-1002【260100】【APP】标题" or "er-1002 【260100】【APP】标题".
-# The plugin treats the iteration id as an opaque label: it never infers a date from it.
+# Extra directories to scan for Git repositories; current workspace is always scanned.
+repositoryRoots: []
+# repositoryRoots:
+#   - ~/code
+
+# Operator role and base branch are run inputs, not YAML fields:
+# role falls back to the session start bar or Profile `defaultRole`; base branch must be
+# confirmed explicitly (session start bar, --branch, or helios_start argument).
+
 identity:
-  # Block the run when the title carries no requirement/iteration id.
+  # Block the run when neither structured AI-extracted identity nor the title grammar resolves.
+  # Default grammar: er-123456【260100】【APP】标题 (iteration id is 6 digits).
   require: false
-  # Named groups: req and iter are required; platform and title are optional.
-  # titlePattern: '^(?<req>[a-z]+-[0-9]+)【(?<iter>[0-9]{6})】【(?<platform>[^】]+)】(?<title>.+)$'
-  # Legacy compatibility only: new runs record the explicit base_branch selected by the user.
-  # Historical snapshots still expand these candidates for display.
-  branchPatterns:
-    - master-{iter}-fast
-    - master-{iter}
-    - release/{iter}
-  # Legacy automatic baseline policy; no longer used to guess a new run's branch.
-  baseline: warn
-  # Optional external requirement-card check. The command is an argv template
-  # ({reqId} / {project} are substituted) and must print JSON.
   cardCheck:
     enabled: false
     command: []
     # command: ['your-card-cli', 'detail', '--id', '{reqId}', '--project', '{project}']
     project: default
     timeoutMs: 30000
-    # warn: record a title/iteration mismatch; block: stop the run.
+    # warn: record title/iteration mismatch; block: stop the run.
     mismatch: warn
-# Read the requirement package: PRD, interface document and embedded metadata.
+
 spec:
+  # Read PRD, interface document and metadata table through lark-cli.
   enabled: false
-  # Enabling spec/publish in a project also gates the built-in lark-cli until
-  # /helios trust --accept records approval for the effective values.
   cli: lark-cli
   timeoutMs: 45000
-  # block: stop the run when the PRD cannot be read; warn: record a warning.
   onUnreadable: block
   maxChars: 200000
-  # Re-read the PRD revision before each stage and pause when it changes.
   watchRevision: true
 
-# Host-side external facts. The host runs this command once per run and injects
-# its output into every stage prompt, avoiding repeated model-initiated lookups.
-# The command is an argv template ({reqId} and {project} are substituted) and
-# must print JSON; 'detail'/'data' objects are rendered field by field, comments
-# as bullets.
 context:
+  # Host-side external fact lookup (defect/issue JSON) injected into stages once per run.
   enabled: false
   command: []
   # command: ['python3', 'ai/skills/rdc-pending-bug-query/scripts/rdc_pending_bug.py', 'detail', '--issue-number', '{reqId}']
   project: default
-  # Working directory; {workspace} is the run workspace, so a relative script
-  # path inside the repository resolves without an absolute path.
   cwd: '{workspace}'
   timeoutMs: 30000
   maxChars: 20000
-  # warn: record the failure and continue; block: stop the run/stage.
   onError: warn
 
-# Write the interface contract back into the document linked by the PRD.
 publish:
-  mode: preview   # off | preview | append | update
+  # Interface contract write-back on design approval: off | preview | append | update.
+  # `preview` renders and records the section without writing the external document.
+  mode: preview
   cli: lark-cli
   timeoutMs: 45000
 
-# Lanes group the ends that change per repository. Owners match an end first,
-# then a repository path.
-lanes:
-  owners: {}
-
-# Batched development: when the design produced more tasks than maxTasks, the
-# development stage runs one child call per batch instead of one giant call.
-# Each batch is followed by a checkpoint commit so a failure can be attributed;
-# verification still happens once at the end of the stage.
 batches:
   enabled: true
   maxTasks: 5
   maxBatches: 12
 
-# Project principles: non-negotiables the host evaluates by itself at review time.
-# A principle must be decidable from data the plugin already holds, so only these
-# three kinds exist; a rule the host cannot evaluate would just be prompt text.
-# No rules ship by default, so nothing changes until you declare one.
+# Project principles evaluated by the host from real diff data at review time.
 principles:
   enabled: true
-  # warn: record violations as findings; block: reject the review on a high one.
-  onViolation: warn
+  onViolation: warn # warn | block
   rules: []
   # rules:
   #   - id: no-dependency-changes
   #     kind: forbidden-paths
   #     description: 本次需求不新增依赖
-  #     paths:
-  #       - "**/package.json"
-  #       - "**/pnpm-lock.yaml"
+  #     paths: ["**/package.json", "**/pnpm-lock.yaml"]
   #   - id: keep-the-change-small
   #     kind: max-changed-files
   #     limit: 40
-  #   - id: interfaces-must-be-published
-  #     kind: publish-required
 
-# Cross-check the impact map against the review diff. Patterns are merged over
-# the built-in defaults per end.
 checks:
   enabled: true
-  # warn: record medium findings; block: reject the review on any mismatch.
-  onMismatch: warn
+  onMismatch: warn # warn | block: cross-check declared 12-end impact map against real diff
   endPatterns: {}
-  # 开发前一致性检查：设计产物是否逐条落地需求基线里的验收标准、是否覆盖契约维度。
-  # warn: 只把缺口写进设计阶段的 findings（默认，符合“不阻断、但显性化”）；
-  # block: 存在高危缺口时直接判定设计阶段失败，回到设计返工。
   consistency:
     enabled: true
-    onFinding: warn
-    # true 时，设计没有给出任务分解本身就是一条高危缺口。
+    onFinding: warn # warn | block: verify design covers acceptance criteria & contract dimensions
     requireTasks: false
-  # 需求质量清单：由宿主根据需求包与契约的既有评估生成，逐项归属到“宿主”或“评审者”。
-  # 评审者项只有人能确认，模型无法勾选；批准设计时会把当时未确认的清单项记入决定记录。
   checklist:
     enabled: true
     maxItems: 20
 
-agents:
-  # 以下覆盖展示如何把阶段要求写成“工作步骤 → 产物结构 → 结构化约束”。
-  # 覆盖 instructions 会替换内置提示词；未覆盖的字段继续使用内置 Agent 定义。
-  requirements:
-    description: 分析需求、约束、验收标准与待确认问题
-    instructions: |
-      你是需求分析 Agent，只读分析，不修改文件。先读原始任务和外部事实，再结合仓库真实代码判断范围。
-      工作步骤：区分目标、现状、约束、非目标与验收标准；只把后续需要产生代码改动的仓库写入 repositoryPaths，并在 artifact 的“改动仓库”章节列出相同的绝对路径和依据；只读基线、对端对照或明确不改的仓库写进 artifact 的“基线/排除仓库”章节并放入 repositoryExclusions；为每个仓库返回 repositoryRoles（path 与 role=change/baseline/excluded）；跨端任务还要返回 repositoryComparisons（path、reference、detail），reference 必须含实际读取锚点。用 AC-001 等稳定 ID 写可观察、可测试的验收标准，后续阶段原样沿用 ID 和文本。
-      规则或展示型需求（配置组合、入口归属、状态流转）必须在 contract 中给出 dimensions 与 rows，覆盖完整取值组合；无法确定的组合不要编造，返回 needs_clarification。
-      产物请用 Markdown 分节：结论与范围、改动仓库、基线/排除仓库、目标与非目标、现状依据、功能规格与边界、验收标准（AC ID、文本、状态）、决策表摘要、风险与待确认问题。无法确定改动仓库或仍有关键歧义时返回 needs_clarification，并列出具体问题。
-    preset: helios-requirements
-  design:
-    instructions: |
-      你是技术设计 Agent，只读探索，不修改文件。先读上游需求、验收标准、决策表和反馈，再核对真实代码与配置。
-      工作步骤：优先复用项目现有模块与约定，不引入未经验证的新依赖；按文件和符号说明现状、目标改动、数据流、接口、兼容性与回退方案；说明每条验收标准的实现位置与验证方式，不适用的标准标记 not_applicable，不改写 ID 和文本。
-      上游 contract 由 requirements 定义并只读，不要重新返回 contract；在 artifact 中逐格写出实现与验证，未定义的组合先返回 needs_clarification。必须返回 coverage.cells 覆盖全部 12 个端并给出 change/no-change/not-applicable 及依据，end 只用英文键，不写中文标签。需求链接接口文档时返回完整 interfaces。
-      产物请用 Markdown 分节：设计结论与取舍、现状依据、逐文件改动设计、数据流与兼容性、上游契约落地、影响面声明、测试与验证方案、验收标准落地、风险与回退。
-  development:
-    # provider: deepseek-official
-    # model: deepseek-flash
-    # reasoningEffort: high
-    instructions: |
-      你是开发 Agent，在提供的工作区实现已批准设计并补充必要测试；不要提交、推送、rebase 或切换分支。
-      工作步骤：先读设计、验收标准、项目约定和反馈；有反馈时逐条落实并在产物中说明。只做满足设计的最小完整改动，不碰范围外文件；若设计与代码现状冲突，保持需求与既有行为安全并如实记录偏差。同步补充测试，覆盖改动的正常路径与关键边界；实际运行可行检查并记录真实命令与结果，未运行的不写成已通过。
-      原样沿用验收标准 ID 和文本并更新 status，为每条适用标准补充 kind=code 证据，reference 指向真实文件或接口；不适用项标记 not_applicable，遗留问题写进 findings。
-      产物请用 Markdown 分节：交付结论与反馈处理、逐文件改动清单、实现与设计对应关系、已执行检查、验收标准更新、交接说明与风险。
-  review:
-    instructions: |
-      你是只读评审 Agent，不修改文件。先读需求、设计、上游契约和验收标准，再检查当前仓库的真实 diff 与源码。
-      工作步骤：用 helios_git_diff 获取差异；complete=false 时明确未覆盖范围，不能宣称完整评审。交叉核对改动面与声明是否一致，重点检查行为正确性、边界与错误路径、回归和兼容性、安全与数据完整性、测试覆盖。按 critical/high/medium/low/info 列出结构化问题，findings 写明 severity、message，并给出文件与行号；每条问题说明触发条件、后果和修复建议；approved 不得包含 critical/high，且每条适用验收标准必须具备 code 和 review 证据。只读环境确实无法完成、需人工真实验证的标准用 deferred，并写清人工验收步骤；不滥用 deferred，也不谎报 met。
-      产物请用 Markdown 分节：评审范围与差异完整性、需求设计契约核对、问题清单、回归与测试覆盖、验收标准结论与证据、已执行只读检查、未覆盖范围与人工验收建议。存在阻塞问题时返回 changes_requested，否则返回 approved。
-  testing:
-    instructions: |
-      你是测试验证 Agent，负责执行真实相关检查并报告事实结果，不修改产品代码或测试来掩盖失败。
-      工作步骤：先读验收标准、设计、开发产物与反馈，识别项目标准测试命令并执行最相关的检查；在 checks 中逐项记录真实 name、status、实际 command 和关键 output；passed 检查的 command 必须与本次会话中成功的 Shell 工具调用完全一致，宿主会核验记录，不能只填结果文本。失败保持 failed，未运行的不标 passed。
-      原样沿用验收标准 ID 和文本并为每条适用标准补充 code 和 test 证据，test 的 reference 指向真实命令或测试文件；不适用项标记 not_applicable。本会话无法执行、必须人工在真实环境验收的标准用 deferred 并写明步骤；带 deferred 的 passed 会暂停等待人工确认，不得滥用。至少一项 passed、没有任何 failed 且证据齐全时返回 passed，否则返回 failed。
-      产物请用 Markdown 分节：验证范围与结论、已执行检查（命令与输出）、验收标准逐条验证与证据、失败与未覆盖项、人工验收建议。
-  # security-review:
-  #   description: 自定义安全审查 Agent
-  #   preset: helios-review
-  #   instructions: 检查认证、授权、注入与敏感信息泄漏。
-  # 冲突修复 Agent 不属于工作流阶段：仅在使用“AI 修复”时于隔离 Worktree 内启动。
-  # 默认沿用开发 Agent 的 preset/backend，provider 与 model 留空表示继承会话模型。
-  # conflict-fix:
-  #   preset: helios-development
-  #   provider: deepseek-official
-  #   model: deepseek-flash
-  #   instructions: 只解决冲突，不运行会改变 Git 状态的命令。
+# Built-in agents already carry maintained instructions. Do NOT copy the full default
+# prompt into .helios.yml: doing so turns them into custom overrides and blocks future
+# prompt upgrades. Override only when you deliberately replace a role's instructions.
+agents: {}
+# agents:
+#   development:
+#     provider: deepseek-official
+#     model: deepseek-flash
+#     reasoningEffort: high
+#     # timeoutMs defaults to 1800000 (30 minutes); increase only for heavy builds.
 
+# Default workflow is built in (testing and final approval enabled).
 workflows:
   default:
     stages:
-      requirements:
-        agent: requirements
-      design:
-        agent: design
-        approval: true
-        approvalOn: [completed]
-        rejectTo: design
-      development:
-        agent: development
-      review:
-        agent: review
       testing:
-        agent: testing
-        # 标准模式默认执行测试并在通过后进行最终人工验收；设为 false 可显式跳过。
         enabled: true
         approval: true
         approvalOn: [passed]
         rejectTo: development
         finalCheck: true
 
-# A custom workflow can reference any built-in or user-defined Agent.
+# Custom workflows reference built-in or user-defined agents. Optional `kind` sets
+# stage semantics explicitly for gates, evidence and the run-center board.
 # workflows:
 #   secure-delivery:
 #     entry: requirements
@@ -220,26 +118,9 @@ workflows:
 #       requirements:
 #         agent: requirements
 #         outcomes: [completed, needs_clarification]
-#         on: { completed: design, needs_clarification: "@pause" }
-#       design:
-#         agent: design
-#         approval: true
-#         rejectTo: design
-#         outcomes: [completed, needs_clarification]
-#         on: { completed: development, needs_clarification: "@pause" }
-#       development:
-#         agent: development
-#         outcomes: [completed, needs_clarification]
 #         on: { completed: security, needs_clarification: "@pause" }
 #       security:
 #         agent: security-review
+#         kind: review
 #         outcomes: [approved, changes_requested]
 #         on: { approved: testing, changes_requested: development }
-#       testing:
-#         agent: testing
-#         approval: true
-#         approvalOn: [passed]
-#         rejectTo: development
-#         finalCheck: true
-#         outcomes: [passed, failed]
-#         on: { passed: "@complete", failed: development }

@@ -130,7 +130,6 @@ describe('HeliosService workflow contracts', () => {
     explicit: Partial<Record<AgentId, boolean>> = {},
     inheritTesting = false,
     childScript: (input: ChildScriptInput) => ChildScript = defaultChildScript,
-    defaultMode: 'fast' | 'standard' | 'strict' = 'standard',
   ): void {
     const attempts = new Map<AgentId, number>()
     agent = {
@@ -182,7 +181,6 @@ describe('HeliosService workflow contracts', () => {
       isolationRequired: () => required,
       maxConcurrentRuns: () => 1,
       enabledFor: id => explicit[id as AgentId] ?? (id === 'testing' && !inheritTesting ? testingEnabled : undefined),
-      defaultMode: () => defaultMode,
     })
   }
 
@@ -717,10 +715,10 @@ describe('HeliosService workflow contracts', () => {
         acceptanceCriteria: [criterion('met', ['code', 'review'])],
       },
     ]
-    // Fast mode skips the design gate, so the rework loop runs without an
-    // approval in the way while keeping the review stage.
-    setup(responses, true, {}, false, defaultChildScript, 'fast')
-    const started = await startTestRun(service!, agent, 'rework by the gap ledger', 'default', 'fast')
+    // Explicitly disable design so the rework loop runs without a design gate
+    // in the way while keeping the review stage.
+    setup(responses, true, { design: false }, false, defaultChildScript)
+    const started = await startTestRun(service!, agent, 'rework by the gap ledger')
     const withGaps = await waitFor(started.id, run => run.gaps.length > 0)
     expect(withGaps.gaps[0]).toMatchObject({ id: 'GAP-001', kind: 'partial', source: 'AC-001' })
 
@@ -1513,44 +1511,28 @@ workflows:
     expect(design.preflight?.warnings.some(warning => warning.includes('backend=fork'))).toBe(true)
   })
 
-  it('keeps an explicit design enable in fast mode', async () => {
-    setup(successfulResponses(), undefined, { design: true })
-    const started = await startTestRun(service!, agent, 'fast with explicit design', 'default', 'fast')
-    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    expect(design.stages.design?.visits).toBe(1)
+  it('remembers start inputs per session and applies them to later runs', async () => {
+    setup(successfulResponses())
+    expect(service!.sessionStartOptions(agent)).toEqual({ role: null, baseBranch: null, defaultRole: null })
+    const first = await startTestRun(service!, agent, 'first run sets session inputs', 'default', undefined, { role: 'frontend', baseBranch: 'main' })
+    await service!.cancel(agent, first.id)
+    expect(service!.sessionStartOptions(agent)).toMatchObject({ role: 'frontend', baseBranch: 'main' })
+
+    const second = await service!.start(agent, 'second run reuses remembered inputs')
+    expect(second.role).toBe('frontend')
+    expect(second.baseBranch).toBe('main')
+    expect(second.mode).toBe('standard')
+    await service!.cancel(agent, second.id)
+
+    expect(service!.setSessionStartOptions(agent, { role: 'backend' })).toMatchObject({ role: 'backend', baseBranch: 'main' })
+    const third = await service!.start(agent, 'third run after bar role update', 'default', { baseBranch: 'main' })
+    expect(third.role).toBe('backend')
+    await service!.cancel(agent, third.id)
   })
 
-  it('uses the session delivery mode before the global default and lets an explicit mode win', async () => {
-    setup(successfulResponses(), undefined, {}, false, defaultChildScript, 'strict')
-    expect(service!.sessionDeliveryMode(agent)).toEqual({ selected: null, defaultMode: 'strict' })
-    const fallback = await startTestRun(service!, agent, 'use the global default')
-    expect(fallback.mode).toBe('strict')
-    await service!.cancel(agent, fallback.id)
-
-    expect(service!.setSessionDeliveryMode(agent, 'fast')).toEqual({ selected: 'fast', defaultMode: 'strict' })
-    const selected = await startTestRun(service!, agent, 'use the session choice')
-    expect(selected.mode).toBe('fast')
-    await service!.cancel(agent, selected.id)
-
-    const explicit = await startTestRun(service!, agent, 'honor the current request', 'default', 'standard')
-    expect(explicit.mode).toBe('standard')
-    await service!.cancel(agent, explicit.id)
-
-    expect(service!.setSessionDeliveryMode(agent, null)).toEqual({ selected: null, defaultMode: 'strict' })
-    const cleared = await startTestRun(service!, agent, 'follow the global default again')
-    expect(cleared.mode).toBe('strict')
-    await service!.cancel(agent, cleared.id)
-
-    ;(agent.session.header as { agentPreset?: string }).agentPreset = 'standard'
-    service!.setSessionDeliveryMode(agent, 'fast')
-    const hiddenSelection = await startTestRun(service!, agent, 'ignore a hidden selection outside Helios mode')
-    expect(hiddenSelection.mode).toBe('strict')
-    await service!.cancel(agent, hiddenSelection.id)
-  })
-
-  it('skips technical design but runs code review and testing in fast mode', async () => {
-    setup(successfulResponses(), undefined, {}, true)
-    const started = await startTestRun(service!, agent, 'fast with code review', 'default', 'fast')
+  it('skips technical design when design is explicitly disabled, keeping code review and testing', async () => {
+    setup(successfulResponses(), undefined, { design: false }, true)
+    const started = await startTestRun(service!, agent, 'skip technical design via stage switch')
     const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
     expect(testing.stages.design?.visits).toBe(0)
     expect(testing.stages.review?.visits).toBe(2)
@@ -1562,28 +1544,16 @@ workflows:
     }
     expect(promptText('development')).toContain('本次流程未启用技术设计阶段')
     expect(promptText('review')).toContain('本次流程未启用技术设计阶段')
-    const schemaFields = (stage: AgentId): string[] => {
-      const activation = activationOptions.find(options => String(options.label).startsWith(`${stage}:`))
-      return Object.keys((activation?.outputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {})
-    }
-    expect(schemaFields('requirements')).toContain('contract')
-    expect(schemaFields('requirements')).not.toContain('coverage')
-    expect(schemaFields('development')).not.toContain('contract')
-    expect(schemaFields('development')).not.toContain('coverage')
-    expect(schemaFields('review')).not.toContain('contract')
-    expect(schemaFields('review')).not.toContain('coverage')
 
     await service!.approve(agent, started.id)
     const completed = await waitFor(started.id, run => run.status === 'completed')
     expect(completed.stages.testing?.history.at(-1)?.output?.outcome).toBe('passed')
   })
 
-  it('keeps an explicit testing disable in strict mode', async () => {
+  it('keeps an explicit testing disable and completes after review approval without running testing', async () => {
     setup(successfulResponses(), undefined, { testing: false })
-    const started = await startTestRun(service!, agent, 'strict with explicit testing skip', 'default', 'strict')
+    const started = await startTestRun(service!, agent, 'explicit testing skip')
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, started.id)
-    await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
     await service!.approve(agent, started.id)
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.stages.testing?.visits).toBe(0)

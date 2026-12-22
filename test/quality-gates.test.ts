@@ -7,7 +7,6 @@ import {
   contextConfigSchema,
   identityConfigSchema,
   batchesConfigSchema,
-  lanesConfigSchema,
   principleRuleSchema,
   principlesConfigSchema,
   publishConfigSchema,
@@ -35,12 +34,10 @@ function baseConfig(
   principles: Partial<ResolvedConfig['principles']> = {},
 ): ResolvedConfig {
   return {
-    profile: 'team',
     identity: identityConfigSchema.parse({}),
     spec: specConfigSchema.parse({}),
     context: contextConfigSchema.parse({}),
     publish: publishConfigSchema.parse({}),
-    lanes: lanesConfigSchema.parse({}),
     principles: principlesConfigSchema.parse({ ...principles }),
     batches: batchesConfigSchema.parse({}),
     checks: checksConfigSchema.parse({ ...checks }),

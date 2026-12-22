@@ -272,9 +272,9 @@ describe('identity at run start', () => {
   it('requires a role and a base branch before creating a run', async () => {
     const agent = setup()
     await expect(service!.start(agent, title)).rejects.toThrow(/必须确认当前用户角色/)
-    await expect(service!.start(agent, title, 'default', undefined, { role: 'qa', baseBranch: 'main' })).rejects.toThrow(/无效的用户角色/)
-    await expect(service!.start(agent, title, 'default', undefined, { role: 'frontend' })).rejects.toThrow(/必须确认本次基于哪个分支/)
-    await expect(service!.start(agent, title, 'default', undefined, { role: 'frontend', baseBranch: '-bad' })).rejects.toThrow(/无效的基线分支名/)
+    await expect(service!.start(agent, title, 'default', { role: 'qa', baseBranch: 'main' })).rejects.toThrow(/无效的用户角色/)
+    await expect(service!.start(agent, title, 'default', { role: 'frontend' })).rejects.toThrow(/必须确认本次基于哪个分支/)
+    await expect(service!.start(agent, title, 'default', { role: 'frontend', baseBranch: '-bad' })).rejects.toThrow(/无效的基线分支名/)
   })
 
   it('uses the explicit base branch instead of legacy branch patterns', async () => {
@@ -292,8 +292,8 @@ describe('identity at run start', () => {
     git('checkout', '-q', 'main')
     writeFileSync(join(workspace, '.helios.yml'), ['identity:', '  baseline: block', '  branchPatterns: ["release/{iter}"]'].join('\n'))
     const agent = setup()
-    await expect(service!.start(agent, title, 'default', undefined, { role: 'frontend', baseBranch: 'missing-branch' })).rejects.toThrow(/基线分支不存在/)
-    const started = await service!.start(agent, title, 'default', undefined, { role: 'frontend', baseBranch: 'refs/heads/main' })
+    await expect(service!.start(agent, title, 'default', { role: 'frontend', baseBranch: 'missing-branch' })).rejects.toThrow(/基线分支不存在/)
+    const started = await service!.start(agent, title, 'default', { role: 'frontend', baseBranch: 'refs/heads/main' })
     expect(started.role).toBe('frontend')
     expect(started.baseBranch).toBe('main')
     expect(started.identity?.baselineBranch).toBe('main')

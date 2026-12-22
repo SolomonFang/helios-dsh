@@ -8,9 +8,8 @@ import { discoverRepositories as discoverRepositoriesFromRoots } from '../reposi
 import { enrichRepositoryDiscovery } from '../projects.js'
 import type { ProjectRegistry } from '../project-schema.js'
 import { runStageKind } from '../stage-kind.js'
-import type { AgentDefinition, ContextConfig, DeliveryMode, ExternalContext, IdentityConfig, ResolvedConfig, RunIdentity, RunSnapshot, SpecConfig, WorkflowDefinition } from '../domain.js'
+import type { AgentDefinition, ContextConfig, ExternalContext, IdentityConfig, ResolvedConfig, RunIdentity, RunSnapshot, SpecConfig, WorkflowDefinition } from '../domain.js'
 import { runIntakeHooks, type IntakeHook, type IntakeHookContext } from './hooks.js'
-import { workflowForMode } from '../workflow-mode.js'
 
 export async function resolveRunIdentity(task: string, settings: IdentityConfig, supplied: ParsedIdentity | undefined, baseBranch: string, language: HeliosLanguage): Promise<{ identity?: RunIdentity; cardText?: string }> {
   let cardText: string | undefined
@@ -164,8 +163,6 @@ export async function prepareRunIntake(input: {
   baseBranch: string
   workspace: string
   workflowId: string
-  selectedMode: DeliveryMode
-  enabledFor: ((stageId: string) => boolean | undefined) | undefined
   hooks: readonly IntakeHook[]
   intake: RequirementIdentityInput | undefined
   config: ResolvedConfig
@@ -185,7 +182,7 @@ export async function prepareRunIntake(input: {
   const identity = context.identity
   const configuredWorkflow = config.workflows[input.workflowId]
   if (!configuredWorkflow) throw new Error(`Unknown workflow: ${input.workflowId}`)
-  const workflow = input.workflowId === 'default' ? workflowForMode(configuredWorkflow, input.selectedMode, input.enabledFor) : configuredWorkflow
+  const workflow = structuredClone(configuredWorkflow)
   const usedAgentIds = [...new Set(Object.values(workflow.stages).map((stage) => stage.agent))]
   const agents = Object.fromEntries(usedAgentIds.map((id) => {
     const definition = config.agents[id]

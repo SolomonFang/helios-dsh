@@ -17,15 +17,11 @@ describe('repository root validation', () => {
 })
 
 describe('first-run configuration guide', () => {
-  const base = { defaultMode: 'strict', testingEnabled: undefined, worktreeIsolation: true, requireWorktreeIsolation: true } as const
+  const base = { testingEnabled: undefined, worktreeIsolation: true, requireWorktreeIsolation: true } as const
 
-  it('recognizes enforced quality gates and isolation', () => {
-    expect(settingsGuideState(base)).toEqual({ quality: 'ready', isolation: 'ready' })
-  })
-
-  it('asks standard-mode users to verify YAML and Profile overrides', () => {
-    expect(settingsGuideState({ ...base, defaultMode: 'standard' }).quality).toBe('check-yaml')
-    expect(settingsGuideState({ ...base, defaultMode: 'standard', testingEnabled: true }).quality).toBe('ready')
+  it('asks users to check YAML when stage overrides follow the configuration file', () => {
+    expect(settingsGuideState(base)).toEqual({ quality: 'check-yaml', isolation: 'ready' })
+    expect(settingsGuideState({ ...base, testingEnabled: true }).quality).toBe('ready')
   })
 
   it('surfaces explicit testing bypass and unsafe isolation fallbacks', () => {
