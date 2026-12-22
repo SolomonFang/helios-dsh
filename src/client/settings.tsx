@@ -11,6 +11,7 @@ import { sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settin
 export interface HeliosSettingsValue {
   autoDispatch: boolean
   defaultMode: DeliveryMode
+  profile?: 'yaml' | 'minimal' | 'team'
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
@@ -39,6 +40,7 @@ type PromptAgent = typeof promptAgents[number]
 const promptField = (id: PromptAgent) => id === 'conflict-fix' ? 'conflictFixPrompt' : `${id}Prompt` as const
 
 const deliveryModes = ['fast', 'standard', 'strict'] as const
+const profileOptions = ['yaml', 'minimal', 'team'] as const
 
 const settingsTabs = ['guide', 'workflow', 'repositories', 'agents'] as const
 type SettingsTab = typeof settingsTabs[number]
@@ -114,6 +116,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : 'guide')
   const tabIdPrefix = useId()
   const modeGroupName = `${tabIdPrefix}-delivery-mode`
+  const profileGroupName = `${tabIdPrefix}-policy-profile`
 
   useEffect(() => {
     if (!snapshot.value || draftValidated) return
@@ -381,6 +384,29 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
             <p style={{ margin: 0, fontSize: 12, color: theme.tertiary, lineHeight: 1.65 }}>
               {t('settings.workflow.description')}
             </p>
+          </div>
+          <div className="helios-mode-panel" style={{ ...panelStyle, display: 'grid', gap: 12 }}>
+            <div>
+              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.profile.title')}</h4>
+              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.6 }}>{t('settings.profile.description')}</div>
+            </div>
+            <div className="helios-mode-options" role="radiogroup" aria-label={t('settings.profile.title')}>
+              {profileOptions.map(id => (
+                <label key={id} className="helios-mode-option" data-selected={(value.profile ?? 'yaml') === id}>
+                  <input
+                    type="radio"
+                    name={profileGroupName}
+                    value={id}
+                    checked={(value.profile ?? 'yaml') === id}
+                    disabled={!snapshot.writable || savingFields.has('profile')}
+                    onChange={() => void saveField('profile', id)}
+                  />
+                  <strong>{t(`settings.profile.${id}.label`)}</strong>
+                  <span>{t(`settings.profile.${id}.description`)}</span>
+                </label>
+              ))}
+            </div>
+            {savingFields.has('profile') ? <span role="status" className="helios-icon-label" style={{ justifyContent: 'flex-end', color: theme.tertiary, fontSize: 11 }}><span className="helios-spinner" />{t('settings.profile.saving')}</span> : null}
           </div>
           <div className="helios-mode-panel" style={{ ...panelStyle, display: 'grid', gap: 12 }}>
             <div>

@@ -220,6 +220,16 @@ describe('settings DOM interactions', () => {
     expect(saved?.[1]).toContain('"command": [')
   })
 
+  it('saves the selected policy baseline from the workflow tab', async () => {
+    const { form, set } = settingsHarness({ profile: 'yaml' })
+    await render(createElement(HeliosSettings, { form, t }))
+    await click(button(t('settings.tabs.workflow')))
+    const group = container.querySelector<HTMLElement>(`div[role="radiogroup"][aria-label="${t('settings.profile.title')}"]`)
+    expect(group).not.toBeNull()
+    await click(group!.querySelector<HTMLInputElement>('input[value="minimal"]')!)
+    expect(set).toHaveBeenCalledWith('profile', 'minimal')
+  })
+
   it('saves only the changed agent prompt', async () => {
     const { form, mutate } = settingsHarness()
     await render(createElement(HeliosSettings, { form, t }))

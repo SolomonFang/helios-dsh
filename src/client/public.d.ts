@@ -59,6 +59,7 @@ export interface HeliosSettingsValue {
   autoDispatch: boolean
   language: 'auto' | 'zh' | 'en'
   defaultMode: 'fast' | 'standard' | 'strict'
+  profile?: 'yaml' | 'minimal' | 'team'
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number

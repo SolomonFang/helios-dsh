@@ -11,8 +11,8 @@ import { workflowForMode } from './workflow-mode.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
-import { loadResolvedConfig } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, DeliveryMode, ExternalContext, IdentityConfig, RunIdentity, RepositoryTarget, RunSnapshot, StageExecution } from './domain.js'
+import { applyProfileBaseline, loadResolvedConfig } from './config.js'
+import { deliveryModeSchema, workflowDefinitionSchema, DeliveryMode, ConfigProfile, ExternalContext, IdentityConfig, RunIdentity, RepositoryTarget, RunSnapshot, StageExecution } from './domain.js'
 import { RunCenterItem } from './format.js'
 import { captureWorkspaceBaseline } from './revision.js'
 import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, ParsedIdentity, RequirementIdentityInput } from './identity.js'
@@ -57,6 +57,8 @@ export interface HeliosRuntimeOptions {
   promptFor?: (agentId: string) => string
   enabledFor?: (stageId: string) => boolean | undefined
   defaultMode?: () => DeliveryMode
+  /** Optional UI-level override for policy baseline; undefined follows YAML profile. */
+  profile?: () => ConfigProfile | undefined
   isolationEnabled?: () => boolean
   isolationRequired?: () => boolean
   projectRegistry?: () => string
@@ -225,7 +227,13 @@ export class HeliosService extends TypertRemoteService {
   /** Resolve configuration from the run workspace, or the session's current directory. */
   config(agent: Agent, workspace: string = sessionCwd(this.ctx, agent)) {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios configuration.')
-    const resolved = structuredClone(loadResolvedConfig(workspace, this.options.configPath, this.language()))
+    const yamlConfig = structuredClone(loadResolvedConfig(workspace, this.options.configPath, this.language()))
+    const selectedProfile = this.options.profile?.()
+    const resolved = selectedProfile === 'minimal'
+      ? applyProfileBaseline(yamlConfig, 'minimal')
+      : selectedProfile === 'team'
+        ? { ...yamlConfig, profile: 'team' as const, checks: { ...yamlConfig.checks, enabled: true, consistency: { ...yamlConfig.checks.consistency, enabled: true }, checklist: { ...yamlConfig.checks.checklist, enabled: true } } }
+        : yamlConfig
     resolved.repositoryRoots.push(...(this.options.repositoryRoots?.() ?? []))
     for (const [id, definition] of Object.entries(resolved.agents)) {
       const prompt = this.options.promptFor?.(id).trim()

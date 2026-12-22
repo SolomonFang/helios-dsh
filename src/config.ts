@@ -161,7 +161,7 @@ const defaultWorkflow: WorkflowDefinition = {
  * configured CLI paths, end patterns, rules and commands. Explicit fields in
  * the same layer still win because they are merged afterwards.
  */
-function applyProfileBaseline(base: ResolvedConfig, profile: ResolvedConfig['profile']): ResolvedConfig {
+export function applyProfileBaseline(base: ResolvedConfig, profile: ResolvedConfig['profile']): ResolvedConfig {
   const minimal = profile === 'minimal'
   return {
     ...base,

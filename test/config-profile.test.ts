@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadResolvedConfig } from '../src/config.js'
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ConfigProfile } from '../src/domain.js'
+import { Config, HeliosService } from '../src/index.js'
 import { approveProjectConfig } from './helpers.js'
 
 describe('config profile baseline', () => {
@@ -100,5 +104,68 @@ context:
     expect(config.profile).toBe('minimal')
     expect(config.context.enabled).toBe(false)
     expect(config.untrusted.map(item => item.surface)).toContain('context.command')
+  })
+})
+
+describe('settings-level profile override', () => {
+  let root = ''
+  let workspace = ''
+  let previousHome: string | undefined
+  const services: HeliosService[] = []
+
+  afterEach(() => {
+    for (const service of services.splice(0)) service.store.close()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (root) rmSync(root, { recursive: true, force: true })
+  })
+
+  function serviceWithProfile(profile: () => ConfigProfile | undefined): { service: HeliosService; agent: Agent } {
+    previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+    const ctx = new Context()
+    const agent = { session: { id: 's1', header: { cwd: workspace } } } as unknown as Agent
+    ctx.provide('subagents', { rootOf: () => agent } as unknown as Context['subagents'])
+    const service = new HeliosService(ctx, { profile })
+    services.push(service)
+    return { service, agent }
+  }
+
+  it('declares yaml-following default in plugin Config schema', () => {
+    expect(Config.parse({}).profile).toBe('yaml')
+  })
+
+  it('overrides YAML minimal with team gates without touching YAML external integrations, and vice versa', () => {
+    root = mkdtempSync(join(tmpdir(), 'helios-ui-profile-'))
+    workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(workspace, '.helios.yml'), 'profile: minimal\n')
+
+    const follow = serviceWithProfile(() => undefined)
+    expect(follow.service.config(follow.agent, workspace).profile).toBe('minimal')
+    expect(follow.service.config(follow.agent, workspace).checks.enabled).toBe(false)
+
+    const forceTeam = serviceWithProfile(() => 'team')
+    const teamConfig = forceTeam.service.config(forceTeam.agent, workspace)
+    expect(teamConfig.profile).toBe('team')
+    expect(teamConfig.checks.enabled).toBe(true)
+    expect(teamConfig.spec.enabled).toBe(false)
+
+    const forceMinimal = serviceWithProfile(() => 'minimal')
+    const minimalConfig = forceMinimal.service.config(forceMinimal.agent, workspace)
+    expect(minimalConfig.profile).toBe('minimal')
+    expect(minimalConfig.checks.enabled).toBe(false)
+  })
+
+  it('team UI override keeps YAML-enabled PRD spec enabled', () => {
+    root = mkdtempSync(join(tmpdir(), 'helios-ui-profile-spec-'))
+    workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(workspace, '.helios.yml'), 'profile: team\nspec:\n  enabled: true\n')
+    approveProjectConfig(workspace)
+    const forceTeam = serviceWithProfile(() => 'team')
+    const config = forceTeam.service.config(forceTeam.agent, workspace)
+    expect(config.spec.enabled).toBe(true)
+    expect(config.checks.enabled).toBe(true)
   })
 })

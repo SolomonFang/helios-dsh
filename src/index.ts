@@ -3,7 +3,7 @@ import z from '@deepseek-ai/schemastery'
 import { registerCommands } from './commands.js'
 import { HeliosService, isRootAgent } from './runner.js'
 import { registerTools } from './tools.js'
-import type { DeliveryMode } from './domain.js'
+import type { ConfigProfile, DeliveryMode } from './domain.js'
 import { detectLanguage } from './i18n.js'
 import type { LanguageSetting } from './language.js'
 import { registerChineseWritingGuidance } from './guidance.js'
@@ -20,6 +20,7 @@ export interface Config {
   autoDispatch: Volatile<boolean | null>
   language: Volatile<LanguageSetting>
   defaultMode: Volatile<DeliveryMode>
+  profile: Volatile<'yaml' | ConfigProfile>
   worktreeIsolation: Volatile<boolean>
   requireWorktreeIsolation: Volatile<boolean>
   projectRegistry: Volatile<string>
@@ -45,6 +46,7 @@ export const Config = z.object({
   autoDispatch: z.boolean().default(false).volatile(),
   language: z.union(['auto', 'zh', 'en'] as const).default('auto').volatile(),
   defaultMode: z.union(['fast', 'standard', 'strict'] as const).default('standard').volatile(),
+  profile: z.union(['yaml', 'minimal', 'team'] as const).default('yaml').volatile(),
   worktreeIsolation: z.boolean().default(true).volatile(),
   requireWorktreeIsolation: z.boolean().default(false).volatile(),
   projectRegistry: z.string().default('').volatile(),
@@ -86,6 +88,10 @@ export function apply(ctx: Context, config: Config): void {
     promptFor: (id) => AGENT_IDS.includes(id as BuiltinAgentId) ? config[`${id as BuiltinAgentId}Prompt`].get() : '',
     enabledFor: (id) => AGENT_IDS.includes(id as BuiltinAgentId) ? config[`${id as BuiltinAgentId}Enabled`].get() : undefined,
     defaultMode: () => config.defaultMode.get(),
+    profile: () => {
+      const selected = config.profile.get()
+      return selected === 'minimal' || selected === 'team' ? selected : undefined
+    },
     isolationEnabled: () => config.worktreeIsolation.get(),
     isolationRequired: () => config.requireWorktreeIsolation.get(),
     projectRegistry: () => config.projectRegistry.get(),
