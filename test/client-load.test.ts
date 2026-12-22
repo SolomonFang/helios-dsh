@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 const nodeRequire = createRequire(import.meta.url)
 
@@ -28,6 +28,7 @@ function loadClientBundle(): { id: string; exports: { apply: (ctx: unknown) => v
 function makeContext() {
   const slots: SlotRegistration[] = []
   const mounted: unknown[] = []
+  const get = vi.fn((id: string) => id === 'uiWorkspace' ? { openSession: () => {} } : undefined)
   const nodeDefinitions: Array<{ kind?: string }> = []
   const locales: string[] = []
   const localeSubscriptions: number[] = []
@@ -92,6 +93,7 @@ function makeContext() {
       },
     },
     slots: slotService,
+    get,
     configForms: {
       whileServed(_ids: string[], callback: () => unknown) {
         callback()
@@ -102,16 +104,17 @@ function makeContext() {
       },
     },
   }
-  return { ctx, slots, mounted, nodeDefinitions, locales, localeSubscriptions }
+  return { ctx, slots, mounted, nodeDefinitions, locales, localeSubscriptions, get }
 }
 
 describe('client entry', () => {
   it('mounts its remote contribution and registers every slot', () => {
     const bundle = loadClientBundle()
     expect(bundle.id).toBe('helios-dsh')
-    const { ctx, slots, mounted, nodeDefinitions, locales, localeSubscriptions } = makeContext()
+    const { ctx, slots, mounted, nodeDefinitions, locales, localeSubscriptions, get } = makeContext()
 
     expect(() => bundle.exports.apply(ctx)).not.toThrow()
+    expect(get).toHaveBeenCalledWith('uiWorkspace')
 
     expect(locales).toEqual(['helios'])
     expect(localeSubscriptions).toHaveLength(1)
@@ -131,10 +134,12 @@ describe('client entry', () => {
     expect(slots).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'conversation.chat.node', key: 'helios-run', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.view', id: 'helios-runs', locale: 'helios' }),
-      expect.objectContaining({ name: 'conversation.session.header.utilities', id: 'helios-run-center', locale: 'helios' }),
       expect.objectContaining({ name: 'conversation.hero.options', id: 'helios-delivery-mode', locale: 'helios' }),
       expect.objectContaining({ name: 'settings.section', id: 'helios', locale: 'helios' }),
     ]))
+    // The header utilities slot does not receive navigation actions from the
+    // host; the run center stays reachable through its view tab instead.
+    expect(slots.some(slot => slot.name === 'conversation.session.header.utilities')).toBe(false)
     expect(slots.some(slot => slot.name === 'conversation.input.right' && slot.id === 'helios-delivery-mode')).toBe(false)
   })
 })

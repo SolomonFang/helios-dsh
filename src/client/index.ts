@@ -1,5 +1,5 @@
 import { registerSidebarDiff, SidebarDiff } from './sidebar-diff.js'
-import { createElement, useEffect } from 'react'
+import { createElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -19,7 +19,7 @@ import { HeliosRunCard, runNodeDefinition, type RunCommandExecutor } from './run
 import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
 import { HeliosSessionMode, type SessionDeliveryModeState } from './session-mode.js'
 import { ensureThemedControlStyles } from './theme.js'
-import { RunCenterHeader, RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
+import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
 
 export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
@@ -36,7 +36,7 @@ interface HeliosRemote {
   discoverRepositories(query: { root: string }): Promise<RemoteResult<{ repositories: RecentRepository[]; warnings: string[] }>>
 }
 
-export const inject = ['slots', 'uiConversation', 'remote', 'remote.commands', 'remote.directoryPicker', 'configForms', 'locale']
+export const inject = ['slots', 'uiConversation', 'uiWorkspace', 'remote', 'remote.commands', 'remote.directoryPicker', 'configForms', 'locale']
 
 function unwrap<T>(result: RemoteResult<T>): T {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
@@ -102,36 +102,13 @@ export function apply(ctx: Context): void {
       readDefaultMode,
     })))
   })
-  let navigation: { sessionId: string; open: (sessionId: SessionId) => void; selectView: (view: string) => void } | undefined
-  let pendingChatSession = ''
-  const openSession = (sessionId: string) => {
-    const current = navigation
-    if (!current) return
-    if (current.sessionId === sessionId) {
-      current.selectView('chat')
-      return
-    }
-    pendingChatSession = sessionId
-    current.open(sessionId as SessionId)
-  }
-  const RunCenterHeaderEntry = (props: {
-    sessionId: string
-    open: (sessionId: SessionId) => void
-    selectView: (view: string) => void
-    t: HeliosTranslate
-  }) => {
-    const { sessionId, open, selectView } = props
-    useEffect(() => {
-      navigation = { sessionId, open, selectView }
-      if (pendingChatSession === sessionId) {
-        pendingChatSession = ''
-        selectView('chat')
-      }
-      return () => {
-        if (navigation?.sessionId === sessionId) navigation = undefined
-      }
-    }, [sessionId, open, selectView])
-    return createElement(RunCenterHeader, { sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t, onOpen: () => selectView('helios-runs') })
+  const workspaceNavigation = ctx.get('uiWorkspace') as { openSession?: (sessionId: SessionId) => void } | undefined
+  // The Session header's utilities slot only receives standard Session props;
+  // its owner props do not include the header's `open` / `selectView` actions.
+  // Navigate through the public workspace service instead of assuming those
+  // private props, and keep the run center reachable through its view tab.
+  const openSession = (sessionId: string): void => {
+    workspaceNavigation?.openSession?.(sessionId as SessionId)
   }
   const loadFileDiff = async (sessionId: string, runId: string, sourcePath: string, path: string) => {
     if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
@@ -225,7 +202,7 @@ export function apply(ctx: Context): void {
       const remote = heliosRemote
       return runSnapshotSchema.parse(unwrap(await remote.inspectRun(sessionId as SessionId, runId)))
     },
-    openSession,
+    ...(workspaceNavigation?.openSession ? { openSession } : {}),
   }
   const openDiff = registerSidebarDiff(ctx, runCenterDriver.inspect, loadFileDiff)
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
@@ -239,11 +216,6 @@ export function apply(ctx: Context): void {
     locale: HELIOS_LOCALE,
     label: () => t('nav.runCenter'),
   }, props => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, t: props.t }))))
-  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
-    name: 'conversation.session.header.utilities',
-    id: 'helios-run-center',
-    locale: HELIOS_LOCALE,
-  }, props => createElement(RunCenterHeaderEntry, props)))
   ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'helios',

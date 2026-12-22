@@ -642,6 +642,18 @@ function centerHarness(run = waitingRun()) {
 }
 
 describe('run center DOM interactions', () => {
+  it('opens the selected session through the host navigation callback', async () => {
+    const { run, driver, store } = centerHarness()
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+
+    await click(button(t('center.actions.backToSession')))
+    expect(driver.openSession).toHaveBeenCalledWith(run.sessionId)
+
+    const open = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.item.openSessionAria', { task: run.task })}"]`)!
+    await click(open)
+    expect(driver.openSession).toHaveBeenCalledTimes(2)
+  })
+
   it('queries filters and opens and closes the inspected run detail', async () => {
     const { run, driver, query, store } = centerHarness()
     await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
