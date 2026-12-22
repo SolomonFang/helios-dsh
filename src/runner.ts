@@ -1,30 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
-import { Context } from '@deepseek-ai/cordis'
-import { Agent } from '@deepseek-ai/dsh-agent'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes } from './aggregate.js'
 import { deliveryCommitMessage } from './delivery.js'
 import { stageArtifactDirectory, writeRunContextArtifact, writeStageArtifact } from './artifacts.js'
 import { changeRepositoryPaths, validateEvidence } from './evidence.js'
-import { workflowForMode } from './workflow-mode.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
 import { applyProfileBaseline, loadResolvedConfig } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, DeliveryMode, ConfigProfile, ExternalContext, IdentityConfig, RunIdentity, RepositoryTarget, RunSnapshot, StageExecution } from './domain.js'
+import { deliveryModeSchema, workflowDefinitionSchema, DeliveryMode, ConfigProfile, RepositoryTarget, RunSnapshot, StageExecution } from './domain.js'
 import { RunCenterItem } from './format.js'
-import { captureWorkspaceBaseline } from './revision.js'
-import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, ParsedIdentity, RequirementIdentityInput } from './identity.js'
+import { RequirementIdentityInput } from './identity.js'
 import { runGitResult } from './git.js'
 import { normalizeUserRole } from './roles.js'
-import { checkRequirementCard } from './card-check.js'
-import { collectSpec, fetchDoc } from './spec.js'
 import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage, runStageKind } from './stage-kind.js'
-import { fetchExternalContext } from './external-context.js'
 import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
-import { discoverRepositories as discoverRepositoriesFromRoots } from './repository.js'
-import { discoverRecentRepositories, enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
+import { discoverRecentRepositories, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
 import { parseProjectRegistry, ProjectRegistry, RecentRepository } from './project-schema.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
@@ -39,6 +33,7 @@ import { StageGateContext } from './stage-gates.js'
 import { runGatePipeline, PolicyGate } from './core/gate-pipeline.js'
 import { developmentReworkTaskIds } from './core/rework.js'
 import { defaultDeliveryGates } from './policy/delivery-gates.js'
+import { loadRunExternalContext, prepareRunIntake, runRepositoryPreflight, watchRequirementPackage } from './intake/run-intake.js'
 import { DeliveryOperations } from './delivery/delivery-operations.js'
 import { StageExecutor, ActiveRun } from './core/stage-executor.js'
 export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
@@ -321,74 +316,18 @@ export class HeliosService extends TypertRemoteService {
         }
       }
       const config = this.config(agent, workspace)
-      let suppliedIdentity: ParsedIdentity | undefined
-      try {
-        suppliedIdentity = parseIdentityInput(intake)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        throw new Error(pick(this.language(),
-          `AI 提取的需求卡字段无效：${message}。请同时提供 requirement_id、iteration_id 与 requirement_title，或全部省略。`,
-          `Invalid requirement-card fields from the analyzing agent: ${message}. Supply requirement_id, iteration_id and requirement_title together, or omit all of them.`,
-        ))
-      }
-      const resolvedIdentity = await this.resolveIdentity(task.trim(), config.identity, suppliedIdentity, baseBranch)
-      const identity = resolvedIdentity.identity
-      const specIntake = config.spec.enabled
-        ? await collectSpec({
-            task: task.trim(),
-            ...(resolvedIdentity.cardText ? { extraText: resolvedIdentity.cardText } : {}),
-            settings: config.spec,
-            language: this.language(),
-          })
-        : undefined
-      const externalContext = await this.fetchContext(agent, identity?.requirementId ?? findIssueNumber(task.trim()) ?? '', workspace)
-      if (externalContext?.status === 'failed' && config.context.onError === 'block') {
-        throw this.externalContextFailure(externalContext.reason)
-      }
-      if (specIntake?.error && config.spec.onUnreadable === 'block') {
-        throw new Error(pick(this.language(),
-          `需求包读取失败：${specIntake.error}。请确认 PRD 链接可访问且 lark-cli 已登录，或设置 spec.onUnreadable=warn。`,
-          `Could not read the requirement package: ${specIntake.error}. Confirm the PRD link is reachable and lark-cli is signed in, or set spec.onUnreadable=warn.`,
-        ))
-      }
-      const configuredWorkflow = config.workflows[workflowId]
-      if (!configuredWorkflow) throw new Error(`Unknown workflow: ${workflowId}`)
-      const workflow = workflowId === 'default' ? workflowForMode(configuredWorkflow, selectedMode, this.options.enabledFor) : configuredWorkflow
-      const usedAgentIds = [...new Set(Object.values(workflow.stages).map((stage) => stage.agent))]
-      const agents = Object.fromEntries(usedAgentIds.map((id) => {
-        const definition = config.agents[id]
-        if (!definition) throw new Error(`Unknown agent: ${id}`)
-        return [id, definition]
-      }))
+      const prepared = await prepareRunIntake({
+        task: task.trim(),
+        baseBranch,
+        workspace,
+        workflowId,
+        selectedMode,
+        enabledFor: this.options.enabledFor,
+        intake,
+        config,
+        language,
+      })
       const now = new Date().toISOString()
-      // Repository discovery and the Git baseline can walk tens of thousands of
-      // directories. Create the run first and finish preflight in the background
-      // so the tool call (and the card) is not blocked; the workflow loop awaits
-      // the same promise before the requirements prompt needs the candidate list.
-      const preflightWarnings: string[] = []
-      if (identity?.warnings.length) preflightWarnings.push(...identity.warnings)
-      if (config.untrusted.length) {
-        preflightWarnings.push(pick(this.language(),
-          `项目 .helios.yml 声明了 ${config.untrusted.length} 项外部命令、CLI 或仓库扫描根，但本机尚未授权，相关设置本次不生效：${config.untrusted.map(item => item.surface).join('、')}。确认来源可信后运行 /helios trust 查看，再用 /helios trust --accept 授权。`,
-          `The project .helios.yml declares ${config.untrusted.length} external command, CLI or repository-discovery setting(s) this machine has not approved, so those settings are inactive for this run: ${config.untrusted.map(item => item.surface).join(', ')}. Run /helios trust to review them, then /helios trust --accept once you trust the source.`,
-        ))
-      }
-      if (config.promptOverrides.length) {
-        // Not gated by the trust store: these reach a child agent that has shell
-        // access, so the operator must at least see that the project rewrote them.
-        preflightWarnings.push(pick(this.language(),
-          `项目 .helios.yml 覆盖了 ${config.promptOverrides.length} 个 Agent 的定义（${config.promptOverrides.map(item => `${item.agent}: ${item.fields.join('/')}`).join('、')}）。这些提示词或预设会直接交给有 Shell 权限的子 Agent，请确认来源可信。`,
-          `The project .helios.yml overrides ${config.promptOverrides.length} agent definition(s) (${config.promptOverrides.map(item => `${item.agent}: ${item.fields.join('/')}`).join(', ')}). Those prompts or presets reach a child agent with shell access; confirm the source is trusted.`,
-        ))
-      }
-      for (const finding of specIntake?.bundle.findings ?? []) {
-        if (finding.severity !== 'info') preflightWarnings.push(finding.message)
-      }
-      const forkAgents = usedAgentIds.filter(id => agents[id]?.backend === 'fork')
-      if (forkAgents.length) {
-        preflightWarnings.push(`backend=fork 的子 Agent（${forkAgents.join('、')}）不应用 agentPreset；preset 工具与提示词不会生效。`)
-      }
-      preflightWarnings.push(pick(this.language(), '仓库扫描进行中；完成后可在运行状态中查看候选仓库。', 'Repository scan is running; candidates will appear in the run status when it completes.'))
       const isolationEnabled = this.options.isolationEnabled?.() ?? true
       const run: RunSnapshot = {
         version: 1,
@@ -399,21 +338,21 @@ export class HeliosService extends TypertRemoteService {
         task: task.trim(),
         role,
         baseBranch,
-        ...(identity ? { identity } : {}),
-        ...(specIntake ? { spec: specIntake.bundle } : {}),
-        ...(externalContext ? { externalContext } : {}),
+        ...(prepared.identity ? { identity: prepared.identity } : {}),
+        ...(prepared.spec ? { spec: prepared.spec } : {}),
+        ...(prepared.externalContext ? { externalContext: prepared.externalContext } : {}),
         status: 'running',
-        currentStage: workflow.entry,
+        currentStage: prepared.workflow.entry,
         repositoryTargets: [],
         isolationEnabled,
         isolationRequired: isolationEnabled && (this.options.isolationRequired?.() ?? false),
         preflight: {
           workspace,
-          stages: Object.entries(workflow.stages).map(([id, stage]) => ({ id, agent: stage.agent, enabled: stage.enabled })),
+          stages: Object.entries(prepared.workflow.stages).map(([id, stage]) => ({ id, agent: stage.agent, enabled: stage.enabled })),
           repositoryCount: 0,
           repositoryScanComplete: false,
           hasGitBaseline: false,
-          warnings: [...new Set(preflightWarnings)],
+          warnings: [...new Set(prepared.preflightWarnings)],
           checkedAt: now,
         },
         approvalHistory: [],
@@ -422,9 +361,9 @@ export class HeliosService extends TypertRemoteService {
         tasks: [],
         gaps: [],
         principles: config.principles.enabled ? structuredClone(config.principles.rules) : [],
-        workflow: structuredClone(workflow),
-        agents,
-        stages: Object.fromEntries(Object.keys(workflow.stages).map((id) => [id, { visits: 0, status: 'pending', history: [] }])),
+        workflow: structuredClone(prepared.workflow),
+        agents: prepared.agents,
+        stages: Object.fromEntries(Object.keys(prepared.workflow.stages).map((id) => [id, { visits: 0, status: 'pending', history: [] }])),
         createdAt: now,
         updatedAt: now,
       }
@@ -436,88 +375,15 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
-  /**
-   * Read the requirement identity and attach the operator-selected base branch.
-   *
-   * A configured `require` turns a missing identity into a hard block before the
-   * run exists. The explicit base branch is authoritative; legacy branch
-   * pattern candidates are still recorded for display and older snapshots.
-   */
-  private async resolveIdentity(task: string, settings: IdentityConfig, supplied: ParsedIdentity | undefined, baseBranch: string): Promise<{ identity?: RunIdentity; cardText?: string }> {
-    const language = this.language()
-    let cardText: string | undefined
-    const parsed = supplied ?? parseRequirementIdentity(task, settings.titlePattern)
-    if (!parsed) {
-      if (settings.require) {
-        throw new Error(pick(language,
-          '无法从任务文本解析需求号与迭代号。请在标题中使用「er-123456【260100】【平台】标题」格式，或提供「需求号：」「迭代号：」两行；也可在配置中设置 identity.require=false。',
-          'Could not read the requirement id and iteration id from the task. Use a title such as "er-123456【260100】【platform】title", or add "Requirement:" and "Iteration:" lines; set identity.require=false to opt out.',
-        ))
-      }
-      return {}
-    }
-    const identity: RunIdentity = {
-      requirementId: parsed.requirementId,
-      iterationId: parsed.iterationId,
-      ...(parsed.platform ? { platform: parsed.platform } : {}),
-      title: parsed.title,
-      baselineCandidates: expandBranchCandidates(parsed, settings.branchPatterns),
-      baselineBranch: baseBranch,
-      warnings: [],
-    }
-    if (settings.cardCheck.enabled) {
-      const card = await checkRequirementCard(parsed, settings.cardCheck)
-      if (!card.ok) {
-        throw new Error(pick(language,
-          `需求卡校验失败：${card.error ?? 'unknown error'}。请确认 ${parsed.requirementId} 可访问，或检查 identity.cardCheck.command 配置。`,
-          `Requirement card check failed: ${card.error ?? 'unknown error'}. Confirm ${parsed.requirementId} is reachable, or check identity.cardCheck.command.`,
-        ))
-      }
-      cardText = card.body
-      identity.card = {
-        issueNumber: card.issueNumber ?? parsed.requirementId,
-        title: card.title ?? '',
-        project: card.project ?? settings.cardCheck.project,
-        ...(card.status ? { status: card.status } : {}),
-        ...(card.priority ? { priority: card.priority } : {}),
-        checkedAt: new Date().toISOString(),
-      }
-      if (card.mismatch) {
-        const message = pick(language,
-          `需求卡与任务不一致（${card.mismatchReason ?? 'title'}）：卡面「${card.title}」/ 任务「${parsed.title}」（迭代 ${parsed.iterationId}）。`,
-          `The requirement card does not match the task (${card.mismatchReason ?? 'title'}): card "${card.title}" vs task "${parsed.title}" (iteration ${parsed.iterationId}).`,
-        )
-        if (settings.cardCheck.mismatch === 'block') throw new Error(message)
-        identity.warnings.push(message)
-      }
-    }
-    return { identity, ...(cardText ? { cardText } : {}) }
-  }
-
-  /**
-   * Re-read the PRD revision before a stage and stop the run when it changed.
-   *
-   * The bundle is refreshed so downstream prompts see the new sections, the
-   * frozen contract is dropped, and the run pauses for a human decision instead
-   * of silently building against two different versions of the requirement.
-   */
-  private async watchRequirementPackage(agent: Agent, run: RunSnapshot, stageId: string): Promise<void> {
-    if (!run.spec) return
-    if (runStageKind(run, stageId) === 'requirements' && (run.stages[stageId]?.history.length ?? 0) <= 1) return
-    const settings = this.config(agent, this.workspaceFor(agent, run)).spec
-    if (!settings.enabled || !settings.watchRevision) return
-    const source = run.spec.sources.find(item => item.kind === 'prd' && item.status === 'ok')
-    if (!source?.ref) return
-    const fresh = await fetchDoc({ cli: settings.cli, timeoutMs: settings.timeoutMs }, source.ref)
-    if (fresh.status !== 'ok' || !fresh.revision || fresh.revision === source.revision) return
-    const intake = await collectSpec({ task: source.ref + '\n' + run.task, settings, language: this.language() })
-    if (!intake.error) run.spec = intake.bundle
-    run.specDrift = { from: source.revision, to: fresh.revision, detectedAt: new Date().toISOString() }
-    delete run.contractFreeze
-    throw new Error(pick(this.language(),
-      `PRD 已更新（revision ${source.revision} → ${fresh.revision}），已冻结的契约与已通过的阶段可能过期。请检查变更后 resume，或取消并重新启动。`,
-      `The PRD changed (revision ${source.revision} → ${fresh.revision}); frozen contracts and approved stages may be stale. Review the change and resume, or cancel and restart.`,
-    ))
+  private async runPreflight(agent: Agent, run: RunSnapshot): Promise<void> {
+    const workspace = this.workspaceFor(agent, run)
+    await runRepositoryPreflight(run, {
+      workspace,
+      repositoryRoots: this.config(agent, workspace).repositoryRoots,
+      language: this.language(),
+      registry: this.projectRegistry(),
+      save: () => this.store.save(agent, run),
+    })
   }
 
   /**
@@ -535,48 +401,6 @@ export class HeliosService extends TypertRemoteService {
     })
     this.preflights.set(run.id, { run, done: promise })
     return promise
-  }
-
-  private async runPreflight(agent: Agent, run: RunSnapshot): Promise<void> {
-    try {
-      const workspace = this.workspaceFor(agent, run)
-      const config = this.config(agent, workspace)
-      const baseline = run.baseRevision
-        ? { revision: run.baseRevision, dirty: run.initiallyDirty ?? false }
-        : await captureWorkspaceBaseline(workspace)
-      const language = this.language()
-      const registry = this.projectRegistry()
-      const discovered = await discoverRepositoriesFromRoots(workspace, config.repositoryRoots, language)
-      const discovery = await enrichRepositoryDiscovery(discovered, registry.registry, language)
-      const warnings = [...discovery.warnings]
-      if (registry.error) warnings.push(registry.error)
-      if (baseline?.dirty) warnings.push(pick(language, '启动前工作区已有未提交修改，后续评审和测试可能包含任务之外的改动。', 'The workspace had uncommitted changes before the run; review and testing may include changes unrelated to the task.'))
-      if (!baseline?.revision) warnings.push(pick(language, '未获得 Git 基线，本次运行无法执行代码版本一致性检查。', 'No Git baseline was found; this run cannot verify code-version consistency.'))
-      if (discovery.repositories.length > 1) {
-        warnings.push(pick(language, '需求 Agent 选择仓库后，开发、评审和测试将逐仓执行；干净 Git 仓库默认使用隔离 Worktree。', 'After the requirements agent selects repositories, development, review and testing run per repository; clean Git repositories use an isolated worktree by default.'))
-      }
-      const scanningWarnings = [
-        '仓库扫描进行中；完成后可在运行状态中查看候选仓库。',
-        'Repository scan is running; candidates will appear in the run status when it completes.',
-      ]
-      const previousWarnings = run.preflight?.warnings.filter(warning => !scanningWarnings.includes(warning)) ?? []
-      run.repositoryDiscovery = discovery
-      if (baseline?.revision) run.baseRevision = baseline.revision
-      if (baseline) run.initiallyDirty = baseline.dirty
-      if (run.preflight) {
-        run.preflight.repositoryCount = discovery.repositories.length
-        run.preflight.repositoryScanComplete = discovery.complete
-        run.preflight.hasGitBaseline = Boolean(baseline?.revision)
-        run.preflight.warnings = [...new Set([...previousWarnings, ...warnings])]
-      }
-      this.store.save(agent, run)
-    } catch (error) {
-      if (run.preflight) {
-        run.preflight.repositoryScanComplete = false
-        run.preflight.warnings = [...new Set([...run.preflight.warnings, pick(this.language(), '仓库扫描失败：', 'Repository scan failed: ') + (error instanceof Error ? error.message : String(error))])]
-      }
-      this.store.save(agent, run)
-    }
   }
 
   private async read(agent: Agent, runId?: string): Promise<RunSnapshot> {
@@ -1216,7 +1040,7 @@ export class HeliosService extends TypertRemoteService {
       return true
     }
     try {
-      await this.watchRequirementPackage(agent, run, stageId)
+      await watchRequirementPackage(run, stageId, this.config(agent, this.workspaceFor(agent, run)).spec, this.language())
       await writeRunContextArtifact(run)
       if (await returnToDevelopment()) return false
       await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
@@ -1307,32 +1131,10 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
-  /**
-   * Fetch the requirement's external facts once per run and keep them on the
-   * snapshot so every stage receives the same auditable reference text.
-   */
-  private async fetchContext(agent: Agent, requirementId: string, workspace: string): Promise<ExternalContext | undefined> {
-    const settings = this.config(agent, workspace).context
-    if (!settings.enabled) return undefined
-    return fetchExternalContext(requirementId, settings, this.language(), workspace)
-  }
-
-  private externalContextFailure(reason: string): Error {
-    return new Error(pick(this.language(),
-      `外部事实查询失败：${reason}。请检查 context.command，或设置 context.onError=warn。`,
-      `External fact lookup failed: ${reason}. Check context.command or set context.onError=warn.`))
-  }
 
   private async ensureExternalContext(agent: Agent, run: RunSnapshot): Promise<void> {
     if (run.externalContext || !isRootAgent(this.ctx, agent)) return
-    const settings = this.config(agent, this.workspaceFor(agent, run)).context
-    if (!settings.enabled) return
-    const requirementId = run.identity?.requirementId ?? findIssueNumber(run.task) ?? ''
-    const result = await this.fetchContext(agent, requirementId, this.workspaceFor(agent, run))
-    if (!result) return
-    run.externalContext = result
-    this.store.save(agent, run)
-    if (result.status === 'failed' && settings.onError === 'block') throw this.externalContextFailure(result.reason)
+    const workspace = this.workspaceFor(agent, run)
+    await loadRunExternalContext(run, this.config(agent, workspace).context, workspace, this.language(), () => this.store.save(agent, run))
   }
-
 }

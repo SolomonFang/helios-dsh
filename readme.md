@@ -124,6 +124,8 @@ dsh plugin --profile web add "$PWD"
 profile: minimal
 ```
 
+也可以在 **设置 → 工作流 → 策略基线** 直接选择「跟随配置 / 极简流水线 / 团队交付」：默认「跟随配置」尊重 YAML 里的 `profile`；「极简流水线」覆盖为极简基线；「团队交付」确保团队门禁开启，但 PRD 读取、外部事实与文档回写开关仍按 YAML 配置。
+
 ```yaml
 identity:
   require: false          # 为 true 时标题解析失败直接阻塞

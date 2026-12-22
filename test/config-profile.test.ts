@@ -113,6 +113,15 @@ describe('settings-level profile override', () => {
   let previousHome: string | undefined
   const services: HeliosService[] = []
 
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'helios-ui-profile-'))
+    workspace = join(root, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(join(root, 'home'), { recursive: true })
+    previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'home')
+  })
+
   afterEach(() => {
     for (const service of services.splice(0)) service.store.close()
     if (previousHome === undefined) delete process.env.DSH_HOME
@@ -121,8 +130,6 @@ describe('settings-level profile override', () => {
   })
 
   function serviceWithProfile(profile: () => ConfigProfile | undefined): { service: HeliosService; agent: Agent } {
-    previousHome = process.env.DSH_HOME
-    process.env.DSH_HOME = join(root, 'home')
     const ctx = new Context()
     const agent = { session: { id: 's1', header: { cwd: workspace } } } as unknown as Agent
     ctx.provide('subagents', { rootOf: () => agent } as unknown as Context['subagents'])
@@ -132,13 +139,11 @@ describe('settings-level profile override', () => {
   }
 
   it('declares yaml-following default in plugin Config schema', () => {
-    expect(Config.parse({}).profile).toBe('yaml')
+    expect(Config({}).profile.get()).toBe('yaml')
+    expect(Config({ profile: 'minimal' }).profile.get()).toBe('minimal')
   })
 
   it('overrides YAML minimal with team gates without touching YAML external integrations, and vice versa', () => {
-    root = mkdtempSync(join(tmpdir(), 'helios-ui-profile-'))
-    workspace = join(root, 'workspace')
-    mkdirSync(workspace, { recursive: true })
     writeFileSync(join(workspace, '.helios.yml'), 'profile: minimal\n')
 
     const follow = serviceWithProfile(() => undefined)
@@ -158,9 +163,6 @@ describe('settings-level profile override', () => {
   })
 
   it('team UI override keeps YAML-enabled PRD spec enabled', () => {
-    root = mkdtempSync(join(tmpdir(), 'helios-ui-profile-spec-'))
-    workspace = join(root, 'workspace')
-    mkdirSync(workspace, { recursive: true })
     writeFileSync(join(workspace, '.helios.yml'), 'profile: team\nspec:\n  enabled: true\n')
     approveProjectConfig(workspace)
     const forceTeam = serviceWithProfile(() => 'team')

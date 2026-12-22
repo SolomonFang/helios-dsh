@@ -73,13 +73,13 @@ v1 的问题是这个内核外面捆了太多**单一团队 SOP**，导致两类
 
 以下两项已继续落地（默认行为不变）：
 
-- **配置分档 `profile: team | minimal`**（`src/config.ts` 的 `applyProfileBaseline`）：`team` 为默认，完整保持原策略开关；`minimal` 只切换策略开关（关闭改动面交叉核对、设计一致性、质量清单、PRD 读取/revision 监听、外部事实、需求卡校验、接口回写），保留 CLI 路径与用户规则，同层或后续层显式字段仍优先，命令信任门禁不受影响。最小配置只需一行 `profile: minimal`。
+- **配置分档 `profile: team | minimal` 及设置页入口**（`src/config.ts` 的 `applyProfileBaseline`、设置页「策略基线」卡片）：`team` 为默认，完整保持原策略开关；`minimal` 只切换策略开关（关闭改动面交叉核对、设计一致性、质量清单、PRD 读取/revision 监听、外部事实、需求卡校验、接口回写），保留 CLI 路径与用户规则，同层或后续层显式字段仍优先，命令信任门禁不受影响。最小配置只需一行 `profile: minimal`。
 - **拆薄 `runner.ts`（第一批）**：交付集成与冲突修复子 Agent 生命周期抽到 `src/delivery/delivery-operations.ts`（`DeliveryOperations`）；单仓执行、分批与 `callChild` 抽到 `src/core/stage-executor.ts`（`StageExecutor`）。`HeliosService` 保留同名薄委托，Typert 远程接口、命令与既有调用方签名全部不变。`runner.ts` 已从约 1878 行降到约 1330 行。
 
 ### 下一步：继续收敛范围模型与配置
 
-- **继续收敛 `runner.ts` 剩余部分**：把启动预检（`runPreflight` / 需求包采集 / 需求身份解析）与外部上下文代查抽到独立模块，状态机主类目标收敛到 800 行以内。
-- **把 `minimal` 入口前移到设置/快速开始**：在设置页或快速开始卡片提供「极简模式 / 团队交付模式」选择，写全局 `$DSH_HOME/helios.yml` 的 `profile`，而不必手改 YAML。
+- **启动 intake / 预检 / 外部上下文抽离（已落地）**：`prepareRunIntake`、`resolveRunIdentity`、`watchRequirementPackage`、`runRepositoryPreflight` 与外部上下文加载抽到 `src/intake/run-intake.ts`；`runner.ts` 从约 1878 行降到约 1140 行（最初阶段两轮已抽走交付操作、子 Agent 执行和门禁转发）。`runner.ts` 剩余部分主要是状态机循环、审批/暂停/恢复/重试转换与队列调度——属于内核本体，不再为了压行数而强行拆散。
+- **继续外部集成插件化（尚未做）**：`identity`（需求号正则/需求卡命令）、`spec`（`lark-cli` PRD）与外部上下文代查目前已经集中到 `src/intake/run-intake.ts`，不再散在 `runner.ts` 主状态机里；后续可进一步把这些做成 pack 的 `beforeStage` / context provider 钩子与 `PolicyGate`，让通用内核完全不 import `lark` 或需求卡词汇。
 - **范围只认一份真相**：以 `tasks`（含 `ends`、`repository`、验收标准引用、依赖）为主模型；`coverage` 矩阵改为由任务清单推导出的视图（或仅作可选展示产物），不再强制模型同时产出两份容易打架的端/仓声明。`lanes` 降级为按任务归属聚合的纯展示字段，未实现并行泳道前不在文档里暗示多人协同执行。
 - **外部集成插件化（尚未做）**：`identity`（需求号正则/需求卡命令）、`spec`（`lark-cli` PRD）、`publish`（接口文档回写）目前由配置开关控制，仍内嵌在 `runPreflight` / `start` 与默认门禁里；后续可改为通过 pack 注册的 `PolicyGate` 与阶段前钩子（context provider）接入，让通用内核完全不 import 它们。
 
