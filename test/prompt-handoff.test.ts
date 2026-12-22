@@ -173,6 +173,36 @@ describe('stage handoff prompt', () => {
     expect(design).not.toContain('已批准的任务清单')
   })
 
+  it('scopes a batch prompt to its own criteria and tasks', () => {
+    const run = makeRun()
+    run.stages.requirements?.history.push(makeExecution(1, {
+      output: output({
+        acceptanceCriteria: [
+          { id: 'AC-001', text: 'first behavior works', status: 'pending' },
+          { id: 'AC-002', text: 'second behavior works', status: 'pending' },
+        ],
+      }),
+    }))
+    run.tasks = [
+      planTaskSchema.parse({ id: 'T001', title: '实现第一批', acceptance: ['AC-001'], ends: ['service'] }),
+      planTaskSchema.parse({ id: 'T002', title: '实现第二批', acceptance: ['AC-002'], ends: ['frontend'] }),
+    ]
+
+    const prompt = buildStagePrompt(run, 'development', run.agents.development!, target, 'zh', {
+      batch: { index: 1, tasks: [run.tasks[0]!] },
+      total: 2,
+      completed: [],
+      unassignedCriteria: [],
+    })
+
+    expect(prompt).toContain('- AC-001: first behavior works')
+    expect(prompt).not.toContain('- AC-002: second behavior works')
+    expect(prompt).toContain('本批执行范围（批次 1/2）')
+    expect(prompt).toContain('T001')
+    expect(prompt).not.toContain('已批准的任务清单')
+    expect(prompt).not.toContain('T002')
+  })
+
   it('restates confirmed clarifications so a clipped artifact cannot drop them', () => {
     const run = makeRun()
     run.stages.requirements?.history.push(makeExecution(1, {

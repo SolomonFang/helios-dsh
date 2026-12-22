@@ -147,6 +147,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [requirementId, setRequirementId] = useState('')
   const [iterationId, setIterationId] = useState('')
   const [search, setSearch] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
   const [mode, setMode] = useState<DeliveryMode | ''>('')
   const [status, setStatus] = useState<RunStatus | ''>('')
   const [notificationState, setNotificationState] = useState<NotificationPermission>(() => typeof Notification === 'undefined' ? 'denied' : Notification.permission)
@@ -195,6 +196,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setRequirementId('')
     setIterationId('')
     setSearch('')
+    setSearchQuery('')
     setMode('')
     setStatus('')
   }, [sessionId, store])
@@ -202,7 +204,12 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   useEffect(() => {
     setLoading(true)
     setError('')
-  }, [attention, iterationId, mode, repository, requirementId, search, sessionId, status, workspace])
+  }, [attention, iterationId, mode, repository, requirementId, searchQuery, sessionId, status, workspace])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchQuery(search), 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
 
   const loadCatalog = useCallback(async (current: number) => {
     const payload = await driver.query(sessionId, {}, false)
@@ -221,10 +228,10 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (status) query.status = status
     if (requirementId.trim()) query.requirementId = requirementId.trim()
     if (iterationId.trim()) query.iterationId = iterationId.trim()
-    if (search.trim()) query.search = search.trim()
+    if (searchQuery.trim()) query.search = searchQuery.trim()
     const openId = detailId
     const openSeq = inspectSeq.current
-    const hasFilters = Boolean(attention || workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || search.trim())
+    const hasFilters = Boolean(attention || workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
     const [catalogResult, listResult, detailResult] = await Promise.allSettled([
       loadCatalog(current),
       hasFilters ? driver.query(sessionId, query, false) : Promise.resolve(undefined),
@@ -266,7 +273,7 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       }
     }
     return listResult.status === 'fulfilled' && Boolean(catalogRuns)
-  }, [attention, detailId, driver, iterationId, loadCatalog, mode, notificationState, openDetail, repository, requirementId, search, sessionId, status, t, workspace])
+  }, [attention, detailId, driver, iterationId, loadCatalog, mode, notificationState, openDetail, repository, requirementId, searchQuery, sessionId, status, t, workspace])
 
   useEffect(() => {
     let disposed = false
@@ -471,10 +478,11 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setRequirementId('')
     setIterationId('')
     setSearch('')
+    setSearchQuery('')
     setMode('')
     setStatus('')
   }
-  const hasFilters = attention || Boolean(workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || search.trim())
+  const hasFilters = attention || Boolean(workspace || repository || mode || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
   const runsByColumn = useMemo(() => {
     const groups = Object.fromEntries(runCenterColumnIds.map(column => [column, [] as CenterItem[]])) as Record<RunCenterColumnId, CenterItem[]>
     for (const run of runs) groups[runCenterColumn(run)].push(run)

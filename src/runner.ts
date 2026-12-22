@@ -1519,9 +1519,14 @@ export class HeliosService extends TypertRemoteService {
     const previousRepository = previousExecution?.repositoryExecutions.find(item => item.sourcePath === target.sourcePath)
     const conflictingOutcomes = previousExecution?.error?.startsWith('Repositories returned conflicting outcomes:') ?? false
     const resumeCompleted = previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
+    // Tasks without an explicit repository may affect any target, so only a
+    // definitely unrelated task set lets this repository reuse its result.
+    const affectedForRepository = affectedTasks
+      ? run.tasks.some(task => affectedTasks.has(task.id) && (!task.repository || task.repository === target.sourcePath))
+      : undefined
     const skipUnaffected = isDevelopmentStage(stageId, profile.preset)
       && previousExecution?.output?.outcome === 'completed'
-      && affectedTasks?.size === 0
+      && affectedForRepository === false
     let reusableExecution = previousExecution
     let reusableTasks = affectedTasks
     if (previousRepository?.output && (resumeCompleted || skipUnaffected)) {

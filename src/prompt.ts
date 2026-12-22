@@ -20,6 +20,7 @@ const HANDOFF_FINDINGS_CHARS = 4000
 const HANDOFF_CHECKS_CHARS = 2000
 const HANDOFF_CHECK_CHARS = 800
 const REFERENCE_SUMMARY_CHARS = 400
+const CONTEXT_EXCERPT_CHARS = 1500
 
 interface PromptArtifact {
   id: string
@@ -75,10 +76,15 @@ export function buildStagePrompt(
 ): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const requirementsStage = isRequirementsStage(stageId, profile.preset)
+  const batchTaskIds = new Set(batch?.batch.tasks.map(task => task.id) ?? [])
+  const batchCriteria = batch
+    ? new Set([...batch.batch.tasks.flatMap(task => task.acceptance), ...(batch.unassignedCriteria ?? [])])
+    : undefined
+  const batchEnds = new Set(batch?.batch.tasks.flatMap(task => task.ends) ?? [])
   const contextPath = stageContextArtifactPath(run.id)
   const externalizeContext = !requirementsStage && existsSync(contextPath)
   const contextText = (text: string) => externalizeContext
-    ? `${clipText(text, 4000)}\n${L(`完整需求上下文：${contextPath}；需要完整细节时请读取，不要把节选当作全文。`, `Full requirement context: ${contextPath}. Read it when complete details matter; never treat the excerpt as the whole document.`)}`
+    ? `${clipText(text, CONTEXT_EXCERPT_CHARS)}\n${L(`完整需求上下文：${contextPath}；需要完整细节时请读取，不要把节选当作全文。`, `Full requirement context: ${contextPath}. Read it when complete details matter; never treat the excerpt as the whole document.`)}`
     : text
   const roleStage: RoleStage = requirementsStage ? 'requirements'
     : isDesignStage(stageId, profile.preset) ? 'design'
@@ -290,17 +296,24 @@ export function buildStagePrompt(
     sections.push(L('需求完成后，所有阶段和每个仓库都必须返回需求基线中的全部验收标准 ID，不得遗漏或新增；无需回传标准文本，宿主会按 ID 补回基线文本。当前仓库不适用的标准使用 not_applicable；仍待验证的使用 pending；本阶段确实无法执行、必须由人工在真实环境验收的使用 deferred（带 deferred 的评审通过或测试通过会暂停等待人工确认）。', 'After requirements complete, every stage and repository must return every acceptance criterion ID from the baseline without omissions or additions. Do not echo criterion text; the host restores it by id. Use not_applicable for criteria that do not apply to this repository, pending for criteria still awaiting verification, and deferred for checks this stage cannot run and a human must verify in the real environment (a review approval or testing pass carrying deferred pauses for human confirmation).'))
   }
   const baseline = acceptanceBaseline(run, stageId)
-  if (baseline?.acceptanceCriteria.length) {
-    const criteria = baseline.acceptanceCriteria.map(criterion => `- ${criterion.id}: ${criterion.text}`).join('\n')
+  const baselineCriteria = batchCriteria
+    ? (baseline?.acceptanceCriteria ?? []).filter(criterion => batchCriteria.has(criterion.id))
+    : (baseline?.acceptanceCriteria ?? [])
+  if (baselineCriteria.length) {
+    const criteria = baselineCriteria.map(criterion => `- ${criterion.id}: ${criterion.text}`).join('\n')
     if (criteria.length > 60000) {
       throw new Error(`Acceptance criteria baseline is ${criteria.length} characters; shorten the criteria before running this stage.`)
     }
     sections.push(L(
-      `以下是需求基线的完整验收标准。必须返回全部 ID，不得遗漏或新增；文本仅供核对，无需回传：\n${criteria}`,
-      `The complete acceptance baseline follows. Return every ID without omissions or additions. The text is provided for review and does not need to be echoed:\n${criteria}`,
+      batchCriteria
+        ? `以下是本批任务承接（及未映射）的验收标准；只返回这些 ID，其余标准由其他批次处理。文本仅供核对，无需回传：\n${criteria}`
+        : `以下是需求基线的完整验收标准。必须返回全部 ID，不得遗漏或新增；文本仅供核对，无需回传：\n${criteria}`,
+      batchCriteria
+        ? `These are the acceptance criteria discharged by this batch (plus explicitly unmapped ones). Return only these ids; other batches handle the rest. The text is provided for review and does not need to be echoed:\n${criteria}`
+        : `The complete acceptance baseline follows. Return every ID without omissions or additions. The text is provided for review and does not need to be echoed:\n${criteria}`,
     ))
   }
-  if (run.tasks.length && !isDesignStage(stageId, profile.preset)) {
+  if (run.tasks.length && !isDesignStage(stageId, profile.preset) && !batch) {
     // Later stages run against the approved breakdown, so they receive it as
     // data rather than re-deriving it from the artifact prose.
     const lines: string[] = []
@@ -315,8 +328,19 @@ export function buildStagePrompt(
       `The approved task breakdown follows. Implement it item by item and explain where each one lands; when reworking, touch only the affected tasks and state which tasks are unchanged:\n${lines.join('\n')}`,
     ))
   }
-  if (run.gaps.length && (isDevelopmentStage(stageId, profile.preset) || isReviewStage(stageId, profile.preset))) {
-    const lines = run.gaps
+  const gapsForPrompt = batch
+    ? run.gaps.filter(gap => {
+      if (gap.source.startsWith('T')) return batchTaskIds.has(gap.source)
+      if (gap.source.startsWith('AC-')) return batchCriteria?.has(gap.source) ?? true
+      if (gap.source.startsWith('coverage:')) {
+        const end = gap.source.slice('coverage:'.length)
+        return batchEnds.has(end) || !run.tasks.some(task => task.ends.includes(end))
+      }
+      return true
+    })
+    : run.gaps
+  if (gapsForPrompt.length && (isDevelopmentStage(stageId, profile.preset) || isReviewStage(stageId, profile.preset))) {
+    const lines = gapsForPrompt
       .map(gap => `- ${gap.id} [${gap.kind}] (${gap.source}) ${gap.detail}`)
       .join('\n')
     const review = isReviewStage(stageId, profile.preset)
