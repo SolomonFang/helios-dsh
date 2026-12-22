@@ -156,7 +156,31 @@ const defaultWorkflow: WorkflowDefinition = {
   },
 }
 
+/**
+ * Switch only policy toggles to the chosen profile's baseline, preserving
+ * configured CLI paths, end patterns, rules and commands. Explicit fields in
+ * the same layer still win because they are merged afterwards.
+ */
+function applyProfileBaseline(base: ResolvedConfig, profile: ResolvedConfig['profile']): ResolvedConfig {
+  const minimal = profile === 'minimal'
+  return {
+    ...base,
+    profile,
+    checks: {
+      ...base.checks,
+      enabled: !minimal,
+      consistency: { ...base.checks.consistency, enabled: !minimal },
+      checklist: { ...base.checks.checklist, enabled: !minimal },
+    },
+    publish: { ...base.publish, mode: minimal ? 'off' : 'preview' },
+    spec: { ...base.spec, enabled: false, watchRevision: !minimal },
+    context: { ...base.context, enabled: false },
+    identity: { ...base.identity, cardCheck: { ...base.identity.cardCheck, enabled: false } },
+  }
+}
+
 function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: string[] }): ResolvedConfig {
+  const policyBase = override.profile ? applyProfileBaseline(base, override.profile) : base
   const agents = { ...base.agents }
   for (const [id, value] of Object.entries(override.agents)) {
     agents[id] = agentDefinitionSchema.parse({ description: '', ...agents[id], ...value })
@@ -185,12 +209,13 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     }
   }
   return {
+    profile: override.profile ?? base.profile,
     checks: checksConfigSchema.parse({
-      ...base.checks,
+      ...policyBase.checks,
       ...(override.checks ?? {}),
-      endPatterns: { ...base.checks.endPatterns, ...(override.checks?.endPatterns ?? {}) },
-      consistency: { ...base.checks.consistency, ...(override.checks?.consistency ?? {}) },
-      checklist: { ...base.checks.checklist, ...(override.checks?.checklist ?? {}) },
+      endPatterns: { ...policyBase.checks.endPatterns, ...(override.checks?.endPatterns ?? {}) },
+      consistency: { ...policyBase.checks.consistency, ...(override.checks?.consistency ?? {}) },
+      checklist: { ...policyBase.checks.checklist, ...(override.checks?.checklist ?? {}) },
     }),
     lanes: lanesConfigSchema.parse({ owners: { ...base.lanes.owners, ...(override.lanes?.owners ?? {}) } }),
     batches: batchesConfigSchema.parse({ ...base.batches, ...(override.batches ?? {}) }),
@@ -201,13 +226,13 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
       // set would be harder to audit than either the old list or the new one.
       rules: override.principles?.rules ?? base.principles.rules,
     }),
-    publish: publishConfigSchema.parse({ ...base.publish, ...(override.publish ?? {}) }),
-    spec: specConfigSchema.parse({ ...base.spec, ...(override.spec ?? {}) }),
-    context: contextConfigSchema.parse({ ...base.context, ...(override.context ?? {}) }),
+    publish: publishConfigSchema.parse({ ...policyBase.publish, ...(override.publish ?? {}) }),
+    spec: specConfigSchema.parse({ ...policyBase.spec, ...(override.spec ?? {}) }),
+    context: contextConfigSchema.parse({ ...policyBase.context, ...(override.context ?? {}) }),
     identity: identityConfigSchema.parse({
-      ...base.identity,
+      ...policyBase.identity,
       ...(override.identity ?? {}),
-      cardCheck: { ...base.identity.cardCheck, ...(override.identity?.cardCheck ?? {}) },
+      cardCheck: { ...policyBase.identity.cardCheck, ...(override.identity?.cardCheck ?? {}) },
     }),
     repositoryRoots: [...base.repositoryRoots, ...override.repositoryRoots],
     agents,
@@ -226,7 +251,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
+  return { profile: 'team', checks: checksConfigSchema.parse({}), lanes: lanesConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()

@@ -11,6 +11,9 @@ export const deliveryModeSchema = z.enum(deliveryModes)
 export type DeliveryMode = z.infer<typeof deliveryModeSchema>
 export const userRoleSchema = z.enum(userRoles)
 export type UserRole = z.infer<typeof userRoleSchema>
+export const configProfiles = ['minimal', 'team'] as const
+export const configProfileSchema = z.enum(configProfiles)
+export type ConfigProfile = z.infer<typeof configProfileSchema>
 
 const agentInputSchema = z.object({
   description: z.string().min(1),
@@ -250,6 +253,7 @@ export const principlesConfigSchema = z.object({
 })
 
 export const userConfigSchema = z.object({
+  profile: configProfileSchema.optional(),
   identity: identityOverrideSchema.optional(),
   checks: z.object({
     enabled: z.boolean().optional(),
@@ -1063,6 +1067,7 @@ export type RunStageState = z.infer<typeof runStageStateSchema>
 export type RunSnapshot = z.infer<typeof runSnapshotSchema>
 
 export interface ResolvedConfig {
+  profile: ConfigProfile
   identity: IdentityConfig
   spec: SpecConfig
   context: ContextConfig

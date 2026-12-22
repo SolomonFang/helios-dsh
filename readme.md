@@ -118,6 +118,12 @@ dsh plugin --profile web add "$PWD"
 
 项目层只开启 `spec` / `publish` 而没有显式写 `cli` 时，内置默认 `lark-cli` 也会被当作项目声明纳入授权；未授权时这两项功能保持关闭，而不是静默执行默认 CLI。
 
+**策略基线 `profile`**：默认 `team` 保持完整门禁。不想要团队流程细节、只想跑干净的「需求 → 设计 → 开发 → 评审 → 测试」链时，可以在全局或项目配置里写一行 `profile: minimal`：它会一次性关闭改动面交叉核对、设计一致性检查、需求质量清单、PRD 读取与 revision 监听、外部事实代查、需求卡校验和接口文档回写（保留核心阶段、人工审批、Worktree 隔离与返工缺口）。同层或后续层的显式字段始终优先，例如 `profile: minimal` 配 `checks: { checklist: { enabled: true } }` 只单独打开质量清单；CLI 路径与自定义配置不会被清空。最小可用配置只需：
+
+```yaml
+profile: minimal
+```
+
 ```yaml
 identity:
   require: false          # 为 true 时标题解析失败直接阻塞
@@ -147,6 +153,7 @@ checks:
 
 | 配置段 | 作用 |
 |---|---|
+| `profile` | 策略基线档位：`team`（默认）或 `minimal`（关闭非核心策略开关） |
 | `identity` | 需求号/迭代号解析、需求卡命令；`branchPatterns` / `baseline` 为旧配置兼容项 |
 | `spec` | 需求包读取、PRD 不可读策略、revision 监听 |
 | `publish` | 接口契约回写模式与 CLI |

@@ -69,21 +69,23 @@ v1 的问题是这个内核外面捆了太多**单一团队 SOP**，导致两类
 4. **纯函数返工选择外置（`src/core/rework.ts`）**
    - 开发返工重跑任务集合的计算从 `HeliosService` 移到 `developmentReworkTaskIds(run, previous)`，可脱离 Cordis 上下文独立测试，同样优先识别显式 `kind: testing` 的阶段。
 
-## 4. 后续路线（按收益排序，建议分三步做）
+## 4. 后续路线（按收益排序）
 
-### 第二步：收敛配置与范围模型（解决「配置劝退」）
+以下两项已继续落地（默认行为不变）：
 
-- **配置分档而不是平铺开关**：引入 `profile: minimal | standard-team`（或 `packs: [spec, contract, lark]`）预设组合，未显式配置时只启用核心四/五阶段门禁；把现在 239 行示例 YAML 压到「最小 10 行、团队包另附」。
+- **配置分档 `profile: team | minimal`**（`src/config.ts` 的 `applyProfileBaseline`）：`team` 为默认，完整保持原策略开关；`minimal` 只切换策略开关（关闭改动面交叉核对、设计一致性、质量清单、PRD 读取/revision 监听、外部事实、需求卡校验、接口回写），保留 CLI 路径与用户规则，同层或后续层显式字段仍优先，命令信任门禁不受影响。最小配置只需一行 `profile: minimal`。
+- **拆薄 `runner.ts`（第一批）**：交付集成与冲突修复子 Agent 生命周期抽到 `src/delivery/delivery-operations.ts`（`DeliveryOperations`）；单仓执行、分批与 `callChild` 抽到 `src/core/stage-executor.ts`（`StageExecutor`）。`HeliosService` 保留同名薄委托，Typert 远程接口、命令与既有调用方签名全部不变。`runner.ts` 已从约 1878 行降到约 1330 行。
+
+### 下一步：继续收敛范围模型与配置
+
+- **继续收敛 `runner.ts` 剩余部分**：把启动预检（`runPreflight` / 需求包采集 / 需求身份解析）与外部上下文代查抽到独立模块，状态机主类目标收敛到 800 行以内。
+- **把 `minimal` 入口前移到设置/快速开始**：在设置页或快速开始卡片提供「极简模式 / 团队交付模式」选择，写全局 `$DSH_HOME/helios.yml` 的 `profile`，而不必手改 YAML。
 - **范围只认一份真相**：以 `tasks`（含 `ends`、`repository`、验收标准引用、依赖）为主模型；`coverage` 矩阵改为由任务清单推导出的视图（或仅作可选展示产物），不再强制模型同时产出两份容易打架的端/仓声明。`lanes` 降级为按任务归属聚合的纯展示字段，未实现并行泳道前不在文档里暗示多人协同执行。
-- **外部集成插件化**：`identity`（需求号正则/需求卡命令）、`spec`（`lark-cli` PRD）、`publish`（接口文档回写）保留为可关模块，但通用内核不 import 它们——改由阶段前/后钩子（`beforeStage` / `afterStage` 或独立 pack 注册的 gate + context provider）接入。
+- **外部集成插件化（尚未做）**：`identity`（需求号正则/需求卡命令）、`spec`（`lark-cli` PRD）、`publish`（接口文档回写）目前由配置开关控制，仍内嵌在 `runPreflight` / `start` 与默认门禁里；后续可改为通过 pack 注册的 `PolicyGate` 与阶段前钩子（context provider）接入，让通用内核完全不 import 它们。
 
-### 第三步：拆薄 `runner.ts`（把内核本身瘦身）
+### 范围模型合并前需要你确认的一个取舍
 
-`src/runner.ts` 目前仍约 1840 行，其中 `rebase` / `revalidate` / `merge` / `abort` / `refreshChanges` / `fix` / `finishConflictFix` / `apply` / `discard` 及对应私有依赖装配约 250+ 行属于「交付集成」，不是「阶段循环」。
-
-- 把交付操作整块抽到 `src/delivery/delivery-service.ts`（接收 store、config、integrationDeps、序列化锁的窄接口），`HeliosService` 只保留委托或直接由入口注册。
-- 把子 Agent 单次激活与批次循环（`executeRepository` / `planStageBatches` / `runBatches` / `callChild`）抽到 `src/core/stage-executor.ts`，`runner.ts` 只留状态机 `loop`、审批/暂停/恢复状态转换和队列调度，目标控制在 600–800 行。
-- 抽离时用独立测试覆盖各方法，避免一次性大搬家。
+`coverage`（12 端改动面矩阵）是你们防「说改没改」的特色能力，同时也是配置/产物最重的一块。把它改成从 `tasks.ends` 推导会改变 Agent 输出契约、提示词、卡片展示与既有门禁测试。建议保留 `coverage` 作为团队档默认开启的强校验，只把 `minimal` 档作为「不强制 coverage」的出口（当前 `spec.enabled: false` 已经实现这一点），而不是急着删掉它。
 
 ### 非目标（v2 仍不做）
 

@@ -100,6 +100,8 @@ Copy [`helios.example.yml`](helios.example.yml) to `<project>/.helios.yml` or `$
 
 Project-declared external commands and discovery roots only apply after `/helios trust --accept`. Enabling `spec` / `publish` without an explicit `cli` also gates the built-in `lark-cli`; until approved those features stay off instead of silently running the default CLI.
 
+**Policy baseline `profile`**: `team` is the default and keeps all policy gates. For a clean requirements → design → development → review → testing pipeline without team-specific machinery, set `profile: minimal` in global or project YAML. It switches off diff cross-check, design consistency, the quality checklist, PRD reading and revision watching, external fact lookup, requirement-card check and interface write-back, while keeping stages, human approvals, worktree isolation and rework gaps. Explicit fields in the same or later layers always override the baseline, and configured CLI paths are preserved. Minimal setup is just `profile: minimal`.
+
 ```yaml
 identity:
   require: false
@@ -123,6 +125,7 @@ checks:
 
 | Section | Purpose |
 |---|---|
+| `profile` | Policy baseline: `team` (default) or `minimal` (non-core policy gates off) |
 | `identity` | Requirement ids, card check; `branchPatterns` / `baseline` remain legacy compatibility settings |
 | `spec` | Requirement package reading and revision watching |
 | `publish` | Interface document write-back |

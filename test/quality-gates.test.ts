@@ -35,6 +35,7 @@ function baseConfig(
   principles: Partial<ResolvedConfig['principles']> = {},
 ): ResolvedConfig {
   return {
+    profile: 'team',
     identity: identityConfigSchema.parse({}),
     spec: specConfigSchema.parse({}),
     context: contextConfigSchema.parse({}),

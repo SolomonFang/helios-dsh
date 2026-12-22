@@ -13,7 +13,9 @@
 | 层 | 模块 | 职责 |
 |---|---|---|
 | 入口 | src/index.ts | 注册服务、工具、命令、系统提示；定义 Profile 配置 schema |
-| 编排 | src/runner.ts、src/core/rework.ts | `HeliosService`：启动、阶段循环、审批、门禁管线调度、聚合、重试、恢复；返工任务集合计算在 `src/core/rework.ts` |
+| 编排 | src/runner.ts、src/core/rework.ts | `HeliosService`：启动、阶段循环、审批、门禁管线调度、聚合、重试、恢复与交付方法委托；返工任务集合计算在 `src/core/rework.ts` |
+| 阶段执行 | src/core/stage-executor.ts | `StageExecutor`：单仓执行、任务分批、子 Agent 激活与事件采集、批次复用与检查点提交；`ActiveRun` 类型也定义在此 |
+| 交付操作 | src/delivery/delivery-operations.ts | `DeliveryOperations`：apply/rebase/merge/discard/revalidate/分支刷新与冲突修复子 Agent 生命周期；由 `HeliosService` 委托调用 |
 | 门禁管线 | src/core/gate-pipeline.ts、src/policy/delivery-gates.ts | `PolicyGate` 接口与顺序执行器；`defaultDeliveryGates()` 提供默认 7 项交付门禁，可通过 `HeliosRuntimeOptions.gates` 组合或替换 |
 | 编排辅助 | src/prompt.ts、src/prompt-presets.ts、src/roles.ts、src/evidence.ts、src/workflow-mode.ts、src/artifacts.ts、src/stage-kind.ts、src/child-events.ts、src/target-preparation.ts、src/workflow-helpers.ts、src/stage-gates.ts、src/approval.ts | 阶段提示词构建与内置提示词预设、角色规范化与分工指引、验收证据校验、交付模式推导、阶段产物落盘、阶段判定、子会话事件存活期采集与失败详情/兜底文本提取、授权仓库匹配与 Worktree 目标准备、纯状态辅助函数、设计/评审/契约门禁、审批决策与版本新鲜度校验 |
 | 领域 | src/domain.ts | Zod schema：运行快照、阶段输出、契约、覆盖矩阵、泳道、发布记录 |
@@ -30,7 +32,7 @@
 | 工具 | src/git.ts、src/exec.ts、src/paths.ts | Git/子进程封装、相对路径安全校验 |
 | 界面 | src/client/* | 运行卡片、设置页、运行中心、diff 预览、新建任务的会话交付模式选择 |
 
-子 Agent 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
+子 Agent 由 `src/core/stage-executor.ts` 的 `StageExecutor` 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
 
 本地子 Agent 在 `activation.result` 落定**之前**就被 dispose 并从 `ctx.agents` 注销，因此会话事件必须在其存活期订阅采集（`src/child-events.ts`）：启动成功后立即按 childId 订阅 `session/event`，回填一次自有事件并按 `seq` 去重，`finally` 中解除。结果返回后不再读注册表；失败详情、兜底文本与测试证据全部取自该缓冲。
 

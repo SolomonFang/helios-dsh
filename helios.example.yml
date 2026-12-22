@@ -8,6 +8,11 @@
 # Global roots are trusted. Roots added by a project file need /helios trust --accept and are ignored until approved.
 # Registered repository descriptions and runtime profiles live in the
 # Helios settings page, not in this file.
+# Policy baseline: `team` (default) enables cross-check, design consistency and quality
+# checklist gates. `minimal` switches those off together with PRD reading, external facts,
+# requirement-card check and interface write-back, without touching workflows or CLI paths.
+# Explicit fields in the same or later layers still override the baseline.
+# profile: team
 repositoryRoots: []
 # Add entries such as "~/code" or "/absolute/path/to/projects".
 

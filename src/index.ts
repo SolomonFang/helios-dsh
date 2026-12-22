@@ -113,4 +113,4 @@ export type { ProjectRegistry, RecentRepository, RepositoryRecord, RepositoryPro
 export { discoverRecentRepositories, enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
 export { prepareRepositoryTarget } from './target-setup.js'
 export { PreviewManager } from './preview.js'
-export type { AgentDefinition, ResolvedConfig, RunSnapshot, WorkflowDefinition } from './domain.js'
+export type { AgentDefinition, ConfigProfile, ResolvedConfig, RunSnapshot, WorkflowDefinition } from './domain.js'

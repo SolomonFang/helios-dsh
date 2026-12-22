@@ -1,66 +1,54 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
-import { type Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
+import { Context } from '@deepseek-ai/cordis'
+import { Agent } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
-import { agentStopDetail, errorMessage } from './agent-failure.js'
-import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes, type AggregatedStageOutput } from './aggregate.js'
-import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
+import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes } from './aggregate.js'
+import { deliveryCommitMessage } from './delivery.js'
 import { stageArtifactDirectory, writeRunContextArtifact, writeStageArtifact } from './artifacts.js'
-import { buildStagePrompt } from './prompt.js'
-import { acceptanceBaseline, changeRepositoryPaths, staleCodeEvidence, validateEvidence } from './evidence.js'
+import { changeRepositoryPaths, validateEvidence } from './evidence.js'
 import { workflowForMode } from './workflow-mode.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 export { workflowForMode } from './workflow-mode.js'
-import { loadResolvedConfig, outputJsonSchema, resolveConflictFixAgent } from './config.js'
-import { deliveryModeSchema, workflowDefinitionSchema, type AgentDefinition, type DeliveryMode, type ExternalContext, type IdentityConfig, type RepositoryExecution, type RunIdentity, type RepositoryTarget, type RunSnapshot, type StageBatch, type StageExecution, type StageOutput, type WorkflowDefinition, type WorkflowStage } from './domain.js'
-import type { RunCenterItem } from './format.js'
-import { captureRevision, captureWorkspaceBaseline } from './revision.js'
-import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, type ParsedIdentity, type RequirementIdentityInput } from './identity.js'
+import { loadResolvedConfig } from './config.js'
+import { deliveryModeSchema, workflowDefinitionSchema, DeliveryMode, ExternalContext, IdentityConfig, RunIdentity, RepositoryTarget, RunSnapshot, StageExecution } from './domain.js'
+import { RunCenterItem } from './format.js'
+import { captureWorkspaceBaseline } from './revision.js'
+import { expandBranchCandidates, findIssueNumber, parseIdentityInput, parseRequirementIdentity, ParsedIdentity, RequirementIdentityInput } from './identity.js'
 import { runGitResult } from './git.js'
 import { normalizeUserRole } from './roles.js'
 import { checkRequirementCard } from './card-check.js'
 import { collectSpec, fetchDoc } from './spec.js'
 import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage, runStageKind } from './stage-kind.js'
 import { fetchExternalContext } from './external-context.js'
-import { parseOutput } from './stage-output.js'
-import { bindPassedChecksToHost } from './execution-evidence.js'
-import { captureChildEvents, type ChildEventCapture } from './child-events.js'
 import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
 import { discoverRepositories as discoverRepositoriesFromRoots } from './repository.js'
 import { discoverRecentRepositories, enrichRepositoryDiscovery, findRepositoryRecord, inspectRepositoryLocation } from './projects.js'
-import { parseProjectRegistry, type ProjectRegistry, type RecentRepository } from './project-schema.js'
+import { parseProjectRegistry, ProjectRegistry, RecentRepository } from './project-schema.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
 import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
-import { PreviewManager, type PreviewSnapshot } from './preview.js'
-import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixResolution, type FixRunner, type IntegrationDependencies } from './integration.js'
-import { historicalFileDiff, type FileDiffQuery } from './historical-diff.js'
-import { RunConflictError, RunStore, type RunQuery } from './run-store.js'
+import { PreviewManager, PreviewSnapshot } from './preview.js'
+import { reconcileInterruptedIntegration, refreshChanges, IntegrationDependencies } from './integration.js'
+import { historicalFileDiff, FileDiffQuery } from './historical-diff.js'
+import { RunConflictError, RunStore, RunQuery } from './run-store.js'
 import { approvalGateApplies, isTestingStageId } from './verification.js'
-import { pick, type HeliosLanguage } from './language.js'
-import { assistantText, flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
-import type { StageGateContext } from './stage-gates.js'
-import { runGatePipeline, type PolicyGate } from './core/gate-pipeline.js'
+import { pick, HeliosLanguage } from './language.js'
+import { flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
+import { StageGateContext } from './stage-gates.js'
+import { runGatePipeline, PolicyGate } from './core/gate-pipeline.js'
 import { developmentReworkTaskIds } from './core/rework.js'
 import { defaultDeliveryGates } from './policy/delivery-gates.js'
+import { DeliveryOperations } from './delivery/delivery-operations.js'
+import { StageExecutor, ActiveRun } from './core/stage-executor.js'
 export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
 export { defaultDeliveryGates } from './policy/delivery-gates.js'
-import { mergeBatchOutputs, planBatches, taskPlanHash, type BatchOutput, type BatchPlan, type BatchProgress } from './batches.js'
-import { approveApproval, changedCheckpoint, rejectApproval, skipTesting, type ApprovalContext } from './approval.js'
+import { taskPlanHash } from './batches.js'
+import { approveApproval, changedCheckpoint, rejectApproval, skipTesting, ApprovalContext } from './approval.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
 
 const maxStageHistory = 50
-
-interface ActiveRun {
-  parent: Agent
-  controller: AbortController
-  reason?: 'pause' | 'cancel' | 'timeout'
-  redrive: boolean
-  done: Promise<void>
-}
 
 export interface HeliosRuntimeOptions {
   configPath?: string
@@ -145,7 +133,8 @@ export class HeliosService extends TypertRemoteService {
   private readonly active = new Map<string, ActiveRun>()
   private readonly parents = new Map<string, Agent>()
   private readonly queues = new Map<string, Promise<void>>()
-  private readonly fixes = new Map<string, AbortController>()
+  private readonly delivery: DeliveryOperations
+  private readonly executor: StageExecutor
   private readonly preflights = new Map<string, { run: RunSnapshot; done: Promise<void> }>()
   private readonly preflightDone = new Set<string>()
   private readonly previews = new PreviewManager()
@@ -155,11 +144,28 @@ export class HeliosService extends TypertRemoteService {
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
     super(ctx, 'helios')
     this.gates = options.gates ?? defaultDeliveryGates()
+    this.delivery = new DeliveryOperations({
+      ctx,
+      store: this.store,
+      language: () => this.language(),
+      config: (agent, workspace) => this.config(agent, workspace),
+      workspaceFor: (agent, run) => this.workspaceFor(agent, run),
+      isStopping: () => this.stopping,
+      serialized: (agent, operation) => this.serialized(agent, operation),
+      read: (agent, runId) => this.read(agent, runId),
+      conflictFixPrompt: () => this.options.conflictFixPrompt?.(),
+    })
+    this.executor = new StageExecutor({
+      ctx,
+      store: this.store,
+      language: () => this.language(),
+      config: (agent, workspace) => this.config(agent, workspace),
+      workspaceFor: (agent, run) => this.workspaceFor(agent, run),
+    })
     ctx.effect(() => () => {
       this.stopping = true
       for (const entry of this.active.values()) entry.controller.abort()
-      for (const controller of this.fixes.values()) controller.abort()
-      this.fixes.clear()
+      this.delivery.close()
       this.preflights.clear()
       this.preflightDone.clear()
       this.previews.stopAll()
@@ -572,7 +578,7 @@ export class HeliosService extends TypertRemoteService {
     if (!run) throw new Error(runId ? `Unknown run: ${runId}` : 'No Helios run in this session.')
     this.parents.set(run.id, agent)
     this.recoverInterruptedPublish(agent, run)
-    if (reconcileInterruptedIntegration(run, this.fixes.has(run.id))) this.store.save(agent, run)
+    if (reconcileInterruptedIntegration(run, this.delivery.hasActiveFix(run.id))) this.store.save(agent, run)
     this.pump()
     return run
   }
@@ -735,53 +741,44 @@ export class HeliosService extends TypertRemoteService {
     }, selectedPaths)
   }
 
-  private conflictFixProfile(agent: Agent, run: RunSnapshot): AgentDefinition | undefined {
-    const config = this.config(agent, this.workspaceFor(agent, run))
-    return resolveConflictFixAgent(config.agents, this.options.conflictFixPrompt?.() ?? '')
+  private integrationDeps(agent: Agent, run: RunSnapshot): IntegrationDependencies {
+    return this.delivery.integrationDeps(agent, run)
   }
 
-  private fixRunner(agent: Agent): FixRunner {
-    return async (options) => {
-      const agentOptions: AgentOptions = {
-        ...(options.profile.provider && options.profile.model ? { provider: options.profile.provider, model: options.profile.model } : {}),
-        ...(options.profile.reasoningEffort ? { reasoningEffort: options.profile.reasoningEffort as AgentOptions['reasoningEffort'] } : {}),
-        ...(options.profile.maxTokens ? { maxTokens: options.profile.maxTokens } : {}),
-      }
-      const activation = await this.ctx.subagents.startActivation({
-        provider: options.profile.backend,
-        parent: agent,
-        cwd: options.cwd,
-        label: options.label,
-        name: options.name,
-        prompt: [{ type: 'text', text: options.prompt }],
-        // The fork provider inherits the parent composition and rejects
-        // agentPreset (capabilities.agentPreset === false).
-        ...(options.profile.backend === 'fork' ? {} : { agentPreset: options.profile.preset }),
-        agentOptions,
-        maxDepth: 1,
-        delivery: 'caller',
-        signal: options.signal,
-      })
-      const capture = captureChildEvents(this.ctx, activation.childId)
-      try {
-        const result = await activation.result
-        const diagnostic = result.diagnostic?.trim() || capture.failureDetail()
-        return {
-          result: {
-            stopReason: result.stopReason,
-            ...(result.structured === undefined ? {} : { structured: result.structured }),
-            ...(diagnostic ? { diagnostic } : {}),
-          },
-          dispose: () => activation.dispose(),
-          childId: String(activation.childId),
-        }
-      } catch (error) {
-        await activation.dispose().catch(cleanupError => this.ctx.logger.warn('Helios conflict-fix cleanup failed: %o', cleanupError))
-        throw new Error(`Conflict-fix agent did not return a result (child ${activation.childId}): ${capture.failureDetail() ?? errorMessage(error)}`)
-      } finally {
-        capture.dispose()
-      }
-    }
+  async rebase(agent: Agent, runId?: string, branches?: string[]): Promise<RunSnapshot> {
+    return this.delivery.rebase(agent, runId, branches)
+  }
+
+  async revalidate(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.revalidate(agent, runId)
+  }
+
+  async refreshBranches(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.refreshBranches(agent, runId)
+  }
+
+  async merge(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.merge(agent, runId)
+  }
+
+  async abort(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.abort(agent, runId)
+  }
+
+  async refreshChanges(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.refreshChanges(agent, runId)
+  }
+
+  async fix(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.fix(agent, runId)
+  }
+
+  async apply(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.apply(agent, runId)
+  }
+
+  async discard(agent: Agent, runId?: string): Promise<RunSnapshot> {
+    return this.delivery.discard(agent, runId)
   }
 
   /** Refresh the changed-file list in the background, still through the queue. */
@@ -789,165 +786,6 @@ export class HeliosService extends TypertRemoteService {
     void this.serialized(agent, async () => {
       await refreshChanges(run, this.integrationDeps(agent, run))
     }).catch(error => this.ctx.logger.warn('Helios change collection failed: %o', error))
-  }
-
-  private integrationDeps(agent: Agent, run: RunSnapshot): IntegrationDependencies {
-    return {
-      persist: checkpoint => this.store.save(agent, run, checkpoint),
-      logger: this.ctx.logger,
-      fixRunner: this.fixRunner(agent),
-      fixProfile: () => this.conflictFixProfile(agent, run),
-    }
-  }
-
-  private conflictFixTimeout(agent: Agent, run: RunSnapshot): number {
-    return this.conflictFixProfile(agent, run)?.timeoutMs ?? 600000
-  }
-
-  async rebase(agent: Agent, runId?: string, branches?: string[]): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      await rebaseRun(run, this.integrationDeps(agent, run), branches?.length ? { branches } : {})
-      return run
-    })
-  }
-
-  async revalidate(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      await revalidateRun(run, this.integrationDeps(agent, run))
-      return run
-    })
-  }
-
-  async refreshBranches(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      await refreshBranchLists(run, this.integrationDeps(agent, run))
-      return run
-    })
-  }
-
-  async merge(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      await mergeRun(run, this.integrationDeps(agent, run))
-      return run
-    })
-  }
-
-  async abort(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      await abortRun(run, this.integrationDeps(agent, run))
-      return run
-    })
-  }
-
-  async refreshChanges(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      await refreshChanges(run, this.integrationDeps(agent, run))
-      return run
-    })
-  }
-
-  /**
-   * Start the conflict-fix child agent. The command returns immediately; the
-   * child runs outside the queue and the Git writes plus state updates re-enter
-   * `serialized` when it finishes, so no command ever blocks on the model.
-   */
-  async fix(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      const timeout = this.conflictFixTimeout(agent, run)
-      await startConflictFix(run, this.integrationDeps(agent, run))
-      const controller = new AbortController()
-      this.fixes.set(run.id, controller)
-      const timer = setTimeout(() => controller.abort(), timeout)
-      timer.unref()
-      void this.finishConflictFix(agent, run, controller, timer, timeout)
-      return run
-    })
-  }
-
-  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout, timeout: number): Promise<void> {
-    let resolution: FixResolution
-    let onAbort: (() => void) | undefined
-    try {
-      // Providers are not required to settle when their signal aborts. Race the
-      // timeout so one unresponsive child cannot keep `fixes` occupied and block
-      // every later abort/rebase/merge with `operationInProgress`.
-      const aborted = new Promise<FixResolution>(resolve => {
-        onAbort = () => resolve({
-          status: 'failed',
-          error: `The conflict fix did not settle within ${timeout}ms; cancel the edit and retry.`,
-        })
-        if (controller.signal.aborted) onAbort()
-        else controller.signal.addEventListener('abort', onAbort, { once: true })
-      })
-      resolution = await Promise.race([
-        resolveConflictWithAgent(run, this.integrationDeps(agent, run), { signal: controller.signal })
-          .catch(error => ({ status: 'failed' as const, error: error instanceof Error ? error.message : String(error) })),
-        aborted,
-      ])
-      if (controller.signal.aborted && resolution.status === 'failed') {
-        this.ctx.logger.warn('Helios conflict fix aborted after %dms: %s', timeout, resolution.error ?? 'no error')
-      }
-    } catch (error) {
-      resolution = { status: 'failed', error: error instanceof Error ? error.message : String(error) }
-    } finally {
-      clearTimeout(timer)
-      if (onAbort) controller.signal.removeEventListener('abort', onAbort)
-      this.fixes.delete(run.id)
-    }
-    if (this.stopping) return
-    try {
-      await this.serialized(agent, async () => {
-        await completeConflictFix(run, this.integrationDeps(agent, run), resolution)
-      })
-    } catch (error) {
-      this.ctx.logger.warn('Helios conflict fix could not finish: %o', error)
-    }
-  }
-
-  async apply(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      if (run.status !== 'completed') throw new Error(`Cannot apply a ${run.status} run.`)
-      if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes waiting to be applied.')
-      // `/helios apply` is the compatibility entry: it uses the same recovery
-      // plan, rollback and resume-point semantics as `/helios merge` instead of
-      // the old patch-only path that could delete its own recovery material.
-      await mergeRun(run, this.integrationDeps(agent, run))
-      return run
-    })
-  }
-
-  async discard(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      if (!['completed', 'cancelled', 'failed'].includes(run.status)) {
-        throw new Error('Cancel the active run before discarding its isolated changes.')
-      }
-      if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes to discard.')
-      // Recover an interrupted merge/apply before deleting the worktree and its
-      // patch files. Discarding without this step can leave a partially applied
-      // delivery in the source repository with no recovery material left.
-      if (run.integration?.resumePoints?.length || run.integration?.status === 'conflict' || run.integration?.status === 'failed') {
-        await abortRun(run, this.integrationDeps(agent, run))
-        const rollback = run.integration?.rollback
-        if (rollback && (!rollback.complete || rollback.errors.length)) {
-          throw new Error(`Discard was blocked because the interrupted delivery could not be fully recovered: ${rollback.errors.join('; ') || 'rollback incomplete'}. Review the source repository before discarding.`)
-        }
-      }
-      await removeRepositoryTargets(run.repositoryTargets)
-      run.deliveryState = 'discarded'
-      delete run.changes
-      delete run.integration
-      this.store.save(agent, run)
-      return run
-    })
   }
 
   async pause(agent: Agent, runId?: string): Promise<RunSnapshot> {
@@ -1374,7 +1212,7 @@ export class HeliosService extends TypertRemoteService {
       await writeRunContextArtifact(run)
       if (await returnToDevelopment()) return false
       await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
-        await this.executeRepository(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
+        await this.executor.executeRepository(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
       }, entry.controller.signal)
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
@@ -1458,354 +1296,6 @@ export class HeliosService extends TypertRemoteService {
       language: this.language(),
       config: current => this.config(current, this.workspaceFor(current, run)),
       refreshChanges: () => refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true }),
-    }
-  }
-
-  private async executeRepository(
-    entry: ActiveRun,
-    run: RunSnapshot,
-    execution: StageExecution,
-    stageId: string,
-    profile: AgentDefinition,
-    target: RepositoryTarget,
-    index: number,
-    previousExecution: StageExecution | undefined,
-    affectedTasks: Set<string> | undefined,
-  ): Promise<RepositoryExecution> {
-    const agent = entry.parent
-    const definition = run.workflow.stages[stageId]
-    if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
-    // A pause/cancel can land while another worker is waiting on the queue.
-    // Never start a child or write another progress row after that.
-    entry.controller.signal.throwIfAborted()
-    const previousRepository = previousExecution?.repositoryExecutions.find(item => item.sourcePath === target.sourcePath)
-    const conflictingOutcomes = previousExecution?.error?.startsWith('Repositories returned conflicting outcomes:') ?? false
-    const resumeCompleted = previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
-    // Tasks without an explicit repository may affect any target, so only a
-    // definitely unrelated task set lets this repository reuse its result.
-    const affectedForRepository = affectedTasks
-      ? run.tasks.some(task => affectedTasks.has(task.id) && (!task.repository || task.repository === target.sourcePath))
-      : undefined
-    const skipUnaffected = isDevelopmentStage(stageId, profile.preset, definition.kind)
-      && previousExecution?.output?.outcome === 'completed'
-      && affectedForRepository === false
-    let reusableExecution = previousExecution
-    let reusableTasks = affectedTasks
-    if (previousRepository?.output && (resumeCompleted || skipUnaffected)) {
-      const currentRevision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
-      if (previousRepository.revision && currentRevision === previousRepository.revision) {
-        const now = new Date().toISOString()
-        const reused: RepositoryExecution = {
-          ...previousRepository,
-          childCalls: 0,
-          promptChars: 0,
-          reusedFromAttempt: previousExecution!.attempt,
-          startedAt: now,
-          endedAt: now,
-        }
-        execution.repositoryExecutions.push(reused)
-        if (reused.revision) execution.repositoryRevisions[target.sourcePath] = reused.revision
-        this.store.save(agent, run)
-        return reused
-      }
-      reusableExecution = undefined
-      reusableTasks = undefined
-    }
-    const repositoryExecution: RepositoryExecution = {
-      sourcePath: target.sourcePath,
-      path: target.path,
-      isolated: target.isolated,
-      status: 'running',
-      childCalls: 0,
-      promptChars: 0,
-      startedAt: new Date().toISOString(),
-    }
-    execution.repositoryExecutions.push(repositoryExecution)
-    this.store.save(agent, run)
-    const controller = new AbortController()
-    const childEntry: ActiveRun = { ...entry, controller }
-    const abort = () => controller.abort()
-    entry.controller.signal.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(() => {
-      childEntry.reason = 'timeout'
-      controller.abort()
-    }, profile.timeoutMs)
-    timer.unref()
-    try {
-      const plan = this.planStageBatches(agent, run, stageId, profile, target)
-      const output = plan.batches.length > 1
-        ? await this.runBatches(childEntry, run, execution, stageId, profile, target, index, repositoryExecution, plan, reusableExecution, reusableTasks)
-        : await this.callChild(
-          childEntry, run, execution, stageId, profile, target, index, repositoryExecution,
-          buildStagePrompt(run, stageId, profile, target, this.language()),
-        )
-      // Evidence is validated once, after every batch has reported, so a batch
-      // that only covers part of the baseline is not rejected for being partial.
-      validateEvidence(run, stageId, profile.preset, output, this.language())
-      // A met criterion whose cited file no longer exists is the exact failure
-      // batching can introduce, so check it against this repository's tree.
-      for (const finding of staleCodeEvidence(output, target.path, this.language())) {
-        if (output.findings.length >= 50) break
-        output.findings.push(finding)
-      }
-      repositoryExecution.output = output
-      repositoryExecution.status = 'completed'
-      const revision = target.checkpointed ? target.deliveryHead ?? target.baseHead : await captureRevision(target.path)
-      if (revision) {
-        repositoryExecution.revision = revision
-        execution.repositoryRevisions[target.sourcePath] = revision
-      }
-      repositoryExecution.endedAt = new Date().toISOString()
-      this.store.save(agent, run)
-      return repositoryExecution
-    } catch (error) {
-      repositoryExecution.status = 'failed'
-      repositoryExecution.error = childEntry.reason === 'timeout'
-        ? `Stage ${stageId} timed out for ${target.sourcePath} after ${profile.timeoutMs}ms.`
-        : error instanceof Error ? error.message : String(error)
-      repositoryExecution.endedAt = new Date().toISOString()
-      this.store.save(agent, run)
-      throw new Error(repositoryExecution.error, { cause: error })
-    } finally {
-      clearTimeout(timer)
-      entry.controller.signal.removeEventListener('abort', abort)
-    }
-  }
-
-  /**
-   * Decide whether this stage runs as several task-sized child calls.
-   *
-   * Only the development stage is batched, and only when the frozen task list is
-   * longer than one batch. A run without a task breakdown keeps the single-call
-   * behaviour, so batching never becomes an implicit requirement.
-   */
-  private planStageBatches(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, target: RepositoryTarget): BatchPlan {
-    if (!isDevelopmentStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) return { batches: [], warnings: [] }
-    const settings = this.config(agent, this.workspaceFor(agent, run)).batches
-    if (!settings.enabled) return { batches: [], warnings: [] }
-    const plan = planBatches(run.tasks, {
-      maxTasks: settings.maxTasks,
-      maxBatches: settings.maxBatches,
-      repository: target.sourcePath,
-    }, this.language())
-    if (plan.warnings.length && run.preflight) {
-      run.preflight.warnings = [...new Set([...run.preflight.warnings, ...plan.warnings])]
-    }
-    return plan
-  }
-
-  /**
-   * Run the development stage batch by batch in one worktree.
-   *
-   * Each batch is followed by a checkpoint commit, so a later failure can be
-   * attributed to a batch and a human can reset to any boundary. Verification
-   * stays at the end of the stage: intermediate work is legitimately incomplete.
-   */
-  private async runBatches(
-    entry: ActiveRun,
-    run: RunSnapshot,
-    execution: StageExecution,
-    stageId: string,
-    profile: AgentDefinition,
-    target: RepositoryTarget,
-    index: number,
-    repositoryExecution: RepositoryExecution,
-    plan: BatchPlan,
-    previousExecution: StageExecution | undefined,
-    affectedTasks: Set<string> | undefined,
-  ): Promise<StageOutput> {
-    const agent = entry.parent
-    const total = plan.batches.length
-    const completed: BatchOutput[] = []
-    const progress: BatchProgress[] = []
-    const ownedBySomeBatch = new Set(plan.batches.flatMap(batch => batch.tasks.flatMap(task => task.acceptance)))
-    const baseline = acceptanceBaseline(run, stageId)
-    const unassignedCriteria = baseline?.acceptanceCriteria.map(criterion => criterion.id).filter(id => !ownedBySomeBatch.has(id)) ?? []
-    const resumePrevious = previousExecution?.status === 'failed' || previousExecution?.output?.outcome === 'needs_clarification'
-    const record = (
-      batchIndex: number,
-      taskIds: string[],
-      status: StageBatch['status'],
-      extra: Partial<StageBatch> = {},
-    ): void => {
-      const batches = [...(execution.batches ?? [])]
-      const existingIndex = batches.findIndex(item => item.index === batchIndex && item.repository === target.sourcePath)
-      const existing = existingIndex >= 0 ? batches[existingIndex] : undefined
-      const value: StageBatch = {
-        ...existing,
-        ...extra,
-        index: batchIndex,
-        repository: target.sourcePath,
-        taskIds,
-        status,
-      }
-      if (existingIndex >= 0) batches[existingIndex] = value
-      else batches.push(value)
-      execution.batches = batches
-      this.store.save(agent, run)
-    }
-    for (const batch of plan.batches) {
-      const taskIds = batch.tasks.map(task => task.id)
-      const previous = previousExecution?.batches?.find(item =>
-        item.repository === target.sourcePath
-        && item.taskIds.join('\u0000') === taskIds.join('\u0000')
-        && item.status === 'completed'
-        && item.output,
-      )
-      const unaffected = affectedTasks !== undefined && !taskIds.some(id => affectedTasks.has(id))
-      if (previous?.output && (resumePrevious || unaffected)) {
-        const now = new Date().toISOString()
-        completed.push({ batch, output: previous.output, ...(previous.commit ? { commit: previous.commit } : {}) })
-        progress.push({ index: batch.index, taskIds, ...(previous.commit ? { commit: previous.commit } : {}) })
-        record(batch.index, taskIds, 'reused', {
-          output: previous.output,
-          commit: previous.commit,
-          promptChars: 0,
-          reusedFromAttempt: previousExecution!.attempt,
-          startedAt: now,
-          endedAt: now,
-        })
-        continue
-      }
-      const prompt = buildStagePrompt(run, stageId, profile, target, this.language(), {
-        batch,
-        total,
-        completed: [...progress],
-        unassignedCriteria,
-      })
-      record(batch.index, taskIds, 'running', {
-        promptChars: prompt.length,
-        startedAt: new Date().toISOString(),
-        endedAt: undefined,
-        reusedFromAttempt: undefined,
-      })
-      let output: StageOutput
-      try {
-        output = await this.callChild(entry, run, execution, stageId, profile, target, index, repositoryExecution, prompt, batch.index)
-      } catch (error) {
-        record(batch.index, taskIds, 'failed', { endedAt: new Date().toISOString() })
-        throw error
-      }
-      // Structural scope check: a batch may only claim the criteria its own
-      // tasks discharge. This is the one thing that can be judged mid-run
-      // without assuming the intermediate tree is complete.
-      const assigned = new Set(batch.tasks.flatMap(task => task.acceptance))
-      const foreign = output.acceptanceCriteria
-        .map(criterion => criterion.id)
-        .filter(id => ownedBySomeBatch.has(id) && !assigned.has(id))
-      if (foreign.length) {
-        record(batch.index, taskIds, 'failed', { output, endedAt: new Date().toISOString() })
-        throw new Error(pick(this.language(),
-          `批次 ${batch.index}/${total} 返回了不属于本批任务的验收标准：${foreign.slice(0, 5).join('、')}。每批只能声明本批任务承接的标准。`,
-          `Batch ${batch.index}/${total} returned acceptance criteria outside its tasks: ${foreign.slice(0, 5).join(', ')}. A batch may claim only the criteria its tasks discharge.`,
-        ))
-      }
-      try {
-        const commit = target.isolated && target.checkpointed
-          ? await checkpointDelivery(target, `${deliveryCommitMessage(run, target.sourcePath)} (batch ${batch.index}/${total})`, () => this.store.save(agent, run))
-          : undefined
-        completed.push({ batch, output, ...(commit ? { commit } : {}) })
-        // A batch that stops for clarification ends the stage: running the later
-        // batches on top of an unresolved decision would build on a guess.
-        if (output.outcome !== 'completed') {
-          record(batch.index, taskIds, 'clarification', { output, commit, endedAt: new Date().toISOString() })
-          return mergeBatchOutputs(completed, this.language())
-        }
-        progress.push({ index: batch.index, taskIds, ...(commit ? { commit } : {}) })
-        record(batch.index, taskIds, 'completed', { output, commit, endedAt: new Date().toISOString() })
-      } catch (error) {
-        record(batch.index, taskIds, 'failed', { output, endedAt: new Date().toISOString() })
-        throw error
-      }
-    }
-    return mergeBatchOutputs(completed, this.language())
-  }
-
-  /** One child activation for this stage, shared by the single and batched paths. */
-  private async callChild(
-    entry: ActiveRun,
-    run: RunSnapshot,
-    execution: StageExecution,
-    stageId: string,
-    profile: AgentDefinition,
-    target: RepositoryTarget,
-    index: number,
-    repositoryExecution: RepositoryExecution,
-    promptText: string,
-    batchIndex?: number,
-  ): Promise<StageOutput> {
-    const agent = entry.parent
-    const definition = run.workflow.stages[stageId]
-    if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
-    let activation: SubagentActivation | undefined
-    let capture: ChildEventCapture | undefined
-    repositoryExecution.promptChars = (repositoryExecution.promptChars ?? 0) + promptText.length
-    try {
-      const agentOptions: AgentOptions = {
-        ...(profile.provider && profile.model ? { provider: profile.provider, model: profile.model } : {}),
-        ...(profile.reasoningEffort ? { reasoningEffort: profile.reasoningEffort as AgentOptions['reasoningEffort'] } : {}),
-        ...(profile.maxTokens ? { maxTokens: profile.maxTokens } : {}),
-      }
-      const outputScope = {
-        contract: isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind),
-        design: isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind),
-        review: isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind),
-      }
-      activation = await this.ctx.subagents.startActivation({
-        provider: profile.backend,
-        parent: agent,
-        cwd: target.path,
-        label: `${definition.agent}: ${run.task.slice(0, 80)}`,
-        name: `a-${run.id.slice(0, 6)}-${stageId.slice(0, 16)}-${execution.attempt}-${index}${batchIndex ? `-b${batchIndex}` : ''}`,
-        prompt: [{ type: 'text', text: promptText }],
-        // The fork provider inherits the parent composition and rejects
-        // agentPreset (capabilities.agentPreset === false).
-        ...(profile.backend === 'fork' ? {} : { agentPreset: profile.preset }),
-        agentOptions,
-        outputSchema: outputJsonSchema(definition.outcomes, outputScope),
-        maxDepth: 1,
-        delivery: 'caller',
-        signal: entry.controller.signal,
-      }).catch(error => {
-        throw new Error(`Could not start stage agent ${definition.agent} for ${target.sourcePath}: ${errorMessage(error)}. Check the provider/model configuration and child-agent capacity, then resume the stage.`)
-      })
-      repositoryExecution.childCalls = (repositoryExecution.childCalls ?? 0) + 1
-      // DSH disposes a local child (removing it from ctx.agents) before it
-      // settles activation.result, so the child's log must be observed while it
-      // is still alive; every registry read after the result is undefined.
-      capture = captureChildEvents(this.ctx, activation.childId)
-      const childCapture = capture
-      if (!repositoryExecution.childSessionId) repositoryExecution.childSessionId = String(activation.childId)
-      this.store.save(agent, run)
-      const result = await activation.result.catch(error => {
-        throw new Error(`Stage agent ${definition.agent} did not return a result (child ${activation!.childId}): ${childCapture.failureDetail() ?? errorMessage(error)}`)
-      })
-      // An abort can race an already committed output-tool result. Keep that
-      // valid output so the outer loop can pause cleanly, but never let a
-      // structured field hide a provider error or another abnormal stop.
-      const completed = result.stopReason === 'completed'
-        || (result.stopReason === 'aborted' && entry.controller.signal.aborted)
-      if (!completed || result.structured === undefined) {
-        const text = assistantText(result.output) || childCapture.salvageText() || ''
-        const saved = text ? await writeStageArtifact(run.id, stageId, execution.attempt, text, '-text-only') : undefined
-        throw new Error(
-          `Agent stopped with ${result.stopReason}: ${agentStopDetail(result, childCapture)}${saved ? `; its text reply was saved to ${saved}` : ''}`,
-        )
-      }
-      const output = parseOutput(result.structured, definition.outcomes, outputScope)
-      if (isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && output.outcome === 'passed') {
-        bindPassedChecksToHost(output, childCapture.events())
-      }
-      return output
-    } finally {
-      capture?.dispose()
-      if (activation) {
-        try {
-          await activation.dispose()
-        } catch (error) {
-          this.ctx.logger.warn('Helios child cleanup failed: %o', error)
-        }
-      }
     }
   }
 
