@@ -105,11 +105,3 @@ export declare function HeliosSessionInputs(props: {
   branches: (sessionId: string) => Promise<{ currentBranch: string | null; branches: string[] }>
   t: Translate
 }): ReactElement | null
-
-/** Waiting-count badge rendered before the composer model selector for Helios sessions. */
-export declare function HeliosAttentionBadge(props: {
-  sessionId: string
-  useSessions?: unknown
-  attentionCount: (sessionId: string) => Promise<number>
-  t: Translate
-}): ReactElement | null

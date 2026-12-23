@@ -38,14 +38,6 @@ export interface SessionInputsProps {
   t: HeliosTranslate
 }
 
-/** Cross-session attention count rendered before the composer's model selector. */
-export interface SessionAttentionProps {
-  sessionId: string
-  useSessions?: SelectorHook<SessionListSnapshotView>
-  attentionCount: (sessionId: string) => Promise<number>
-  t: HeliosTranslate
-}
-
 const roles: readonly StartRole[] = ['frontend', 'backend', 'fullstack']
 
 function roleText(t: HeliosTranslate, role: StartRole): string {
@@ -184,42 +176,3 @@ export function HeliosSessionInputs({ sessionId, useSessions, load, save, branch
   )
 }
 
-export function HeliosAttentionBadge({ sessionId, useSessions, attentionCount, t }: SessionAttentionProps) {
-  const visible = useHeliosPreset(useSessions, sessionId)
-  const [attention, setAttention] = useState(0)
-
-  useEffect(() => {
-    if (!visible) return
-    let disposed = false
-    let inFlight = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const poll = async () => {
-      if (disposed || inFlight) return
-      if (typeof document !== 'undefined' && document.hidden && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return
-      inFlight = true
-      try {
-        const count = await attentionCount(sessionId)
-        if (!disposed) setAttention(count)
-      } catch {
-        // Attention count is advisory; the run center remains authoritative.
-      } finally {
-        inFlight = false
-      }
-    }
-    const schedule = () => {
-      if (disposed) return
-      timer = setTimeout(() => { void poll().finally(schedule) }, 5000)
-    }
-    void poll().finally(schedule)
-    return () => { disposed = true; if (timer) clearTimeout(timer) }
-  }, [attentionCount, sessionId, visible])
-
-  if (!visible || attention <= 0) return null
-
-  return (
-    <span className="helios-themed helios-start-attention" role="status" title={t('startInputs.attentionHint')}>
-      <Icon name="bell" size={12} />
-      {t('startInputs.attention', { count: attention })}
-    </span>
-  )
-}

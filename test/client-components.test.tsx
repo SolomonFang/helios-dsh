@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChangeFile } from '../src/domain.js'
 import { HeliosRunCardContent } from '../src/client/run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
-import { HeliosAttentionBadge, HeliosSessionInputs, type SessionAttentionProps, type SessionInputsProps } from '../src/client/session-inputs.js'
+import { HeliosSessionInputs, type SessionInputsProps } from '../src/client/session-inputs.js'
 import { DiffBody } from '../src/client/diff-drawer.js'
 import { InlineConfirmation } from '../src/client/confirmation.js'
 import { DeliveryIntegration } from '../src/client/integration.js'
@@ -340,27 +340,6 @@ function sessionInputsHarness(options: {
   return { props, load, save, state }
 }
 
-function attentionHarness(options: {
-  sessionId?: string
-  preset?: string | null
-  attention?: number
-} = {}) {
-  const sessionId = options.sessionId ?? 'session-1'
-  const sessions = {
-    byId: {
-      [sessionId]: {
-        projectionValues: {
-          agentPreset: options.preset === undefined ? 'helios' : options.preset,
-        },
-      },
-    },
-  }
-  const useSessions: NonNullable<SessionAttentionProps['useSessions']> = selector => selector(sessions)
-  const attentionCount = vi.fn(async () => options.attention ?? 0)
-  const props: SessionAttentionProps = { sessionId, useSessions, attentionCount, t }
-  return { props, attentionCount }
-}
-
 async function settleSessionMode(): Promise<void> {
   await act(async () => {
     await Promise.resolve()
@@ -432,25 +411,6 @@ describe('session start inputs bar', () => {
     expect(container.querySelectorAll('select')[0]?.value).toBe('frontend')
   })
 
-  it('shows the waiting count as a status badge only for Helios sessions', async () => {
-    const stacked = attentionHarness({ preset: 'standard', attention: 3 })
-    await render(createElement(HeliosAttentionBadge, stacked.props))
-    await settleSessionMode()
-    expect(container.textContent).toBe('')
-    expect(stacked.attentionCount).not.toHaveBeenCalled()
-
-    const idle = attentionHarness({ attention: 0 })
-    await render(createElement(HeliosAttentionBadge, idle.props))
-    await settleSessionMode()
-    expect(container.querySelector('[role="status"]')).toBeNull()
-
-    const busy = attentionHarness({ attention: 3 })
-    await render(createElement(HeliosAttentionBadge, busy.props))
-    await settleSessionMode()
-    const badge = container.querySelector('[role="status"]')
-    expect(badge?.textContent).toContain(t('startInputs.attention', { count: 3 }))
-    expect(badge?.getAttribute('title')).toBe(t('startInputs.attentionHint'))
-  })
 })
 
 describe('diff and confirmation DOM interactions', () => {

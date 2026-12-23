@@ -97,22 +97,6 @@ export const sessionInputStyles = `
 }
 /* The waiting count is a status chip, not a tool: a tinted pill keeps it
    readable beside the ghost controls without gaining button chrome. */
-.helios-start-attention {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: var(--dsw-radius-sm);
-  background: color-mix(in srgb, var(--helios-warning-text) 12%, transparent);
-  font-variant-numeric: tabular-nums;
-  color: var(--helios-warning-text);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  white-space: nowrap;
-}
 .helios-start-status {
   flex: none;
   color: var(--dsw-alias-label-caption);

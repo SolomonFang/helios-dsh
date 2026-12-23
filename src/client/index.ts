@@ -18,8 +18,8 @@ import { dictionaries, HELIOS_LOCALE } from './locales/index.js'
 import { HeliosRunCard, runNodeDefinition, type RunCommandExecutor } from './run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from './settings.js'
 import {
-  HeliosAttentionBadge, HeliosSessionInputs,
-  type SessionAttentionProps, type SessionInputsProps, type SessionStartOptionsPatch,
+  HeliosSessionInputs,
+  type SessionInputsProps, type SessionStartOptionsPatch,
   type SessionStartOptionsState, type WorkspaceBranchesState,
 } from './session-inputs.js'
 import { ensureThemedControlStyles } from './theme.js'
@@ -29,8 +29,8 @@ export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-ca
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
 export { HeliosSettings } from './settings.js'
 export {
-  HeliosAttentionBadge, HeliosSessionInputs,
-  type SessionAttentionProps, type SessionStartOptionsPatch, type SessionStartOptionsState,
+  HeliosSessionInputs,
+  type SessionStartOptionsPatch, type SessionStartOptionsState,
   type WorkspaceBranchesState,
 } from './session-inputs.js'
 
@@ -123,28 +123,6 @@ export function apply(ctx: Context): void {
         load: loadStartOptions,
         save: saveStartOptions,
         branches: loadBranches,
-        t: runtime.t ?? t,
-      })
-    }))
-    // The waiting count is a status badge, and the right-hand cluster already
-    // reads as status (model plus submit), so it lands before the model seat.
-    scope.slots.inject('conversation.input.right', () => scope.slots.register({
-      name: 'conversation.input.right',
-      id: 'helios-session-attention',
-      order: 10,
-      locale: HELIOS_LOCALE,
-    }, (props) => {
-      const runtime = props as unknown as {
-        sessionId?: string
-        session?: { readonly id?: unknown }
-        useSessions?: SessionAttentionProps['useSessions']
-        t?: HeliosTranslate
-      }
-      const sessionId = String(runtime.sessionId ?? runtime.session?.id ?? '')
-      return createElement(HeliosAttentionBadge, {
-        sessionId,
-        ...(runtime.useSessions ? { useSessions: runtime.useSessions } : {}),
-        attentionCount: async (id: string) => unwrap(await remote.attentionCount(id as SessionId)),
         t: runtime.t ?? t,
       })
     }))

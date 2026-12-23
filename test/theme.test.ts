@@ -24,7 +24,6 @@ describe('themed control styles', () => {
     expect(sessionInputStyles).toMatch(/\.helios-start-chip\s*\{[^}]*background:\s*transparent;/s)
     expect(sessionInputStyles).not.toContain('.helios-start-bar {')
     expect(sessionInputStyles).toContain('.helios-start-select {')
-    expect(sessionInputStyles).toContain('.helios-start-attention {')
     expect(sessionInputStyles).toContain("@container (max-width: 560px)")
   })
 
