@@ -76,7 +76,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
   border-radius: 12px;
   background: linear-gradient(145deg, var(--dsw-alias-button-primary-fill), color-mix(in srgb, var(--dsw-alias-button-primary-fill) 72%, var(--helios-business-text, var(--dsw-alias-state-business-primary))));
   color: var(--dsw-alias-label-primary-foreground);
-  box-shadow: 0 5px 16px color-mix(in srgb, var(--dsw-alias-button-primary-fill) 20%, transparent), inset 0 1px 0 color-mix(in srgb, white 24%, transparent);
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--dsw-alias-button-primary-fill) 20%, transparent), inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 24%, transparent);
   font-size: 15px;
   font-weight: 750;
   transition: transform .28s cubic-bezier(.2,.8,.2,1), box-shadow .28s ease;
@@ -323,10 +323,10 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-delivery-summary {
   display: grid;
   gap: 10px;
-  border: 1px solid color-mix(in srgb, var(--helios-success-text, var(--dsw-alias-state-success-primary)) 25%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-label-secondary) 20%, transparent);
   border-radius: var(--dsw-radius-lg);
   padding: 14px;
-  background: linear-gradient(125deg, color-mix(in srgb, var(--helios-success-text, var(--dsw-alias-state-success-primary)) 7%, transparent), transparent 70%);
+  grid-template-columns: minmax(0, 1fr);
 }
 .helios-delivery-heading {
   display: flex;
@@ -348,7 +348,11 @@ body:not([data-ds-dark-theme]) .helios-themed {
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
   font-size: 11px;
 }
-.helios-delivery-summary > pre {
+.helios-delivery-summary > details > summary {
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+}
+.helios-delivery-summary > details > pre {
   max-height: 360px;
   overflow: auto;
   margin: 0;
@@ -408,7 +412,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
   border-color: var(--dsw-alias-border-l2) !important;
   background: var(--dsw-alias-interactive-bg-hover) !important;
   color: var(--dsw-alias-label-primary) !important;
-  box-shadow: 0 3px 10px color-mix(in srgb, black 5%, transparent);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
 }
 .helios-stage-node-wrap {
   position: relative;
@@ -473,7 +477,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 3%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 3%, transparent);
 }
 .helios-output-header {
   display: flex;
@@ -658,6 +662,8 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-notice {
   display: flex;
   align-items: flex-start;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 9px;
   border: 1px solid currentColor;
   border-radius: var(--dsw-radius-md);
@@ -666,6 +672,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
   line-height: 1.6;
   animation: helios-content-in .25s ease both;
 }
+.helios-notice > * { min-width: 0; }
 .helios-feedback {
   display: grid;
   gap: 7px;

@@ -23,14 +23,17 @@ function splitPath(path: string): { directory: string; name: string } {
 
 function FileRow({ file, onOpen, t }: { file: ChangeFile; onOpen: (trigger: HTMLButtonElement) => void; t: HeliosTranslate }) {
   const path = splitPath(file.path)
+  const paths = file.fromPath ? `${file.fromPath} → ${file.path}` : file.path
+  const detail = file.binary ? t('card.changes.binary') : `${t('card.changes.additions', { count: file.additions ?? 0 })} ${t('card.changes.deletions', { count: file.deletions ?? 0 })}`
+  const label = `${t('card.diff.title', { path: paths })} · ${t(changeTypeKeys[file.changeType])} · ${detail}`
   return (
     <li>
       <button
         type="button"
         className="helios-change-item"
         aria-haspopup="dialog"
-        aria-label={t('card.diff.title', { path: file.path })}
-        title={t('card.diff.title', { path: file.path })}
+        aria-label={label}
+        title={label}
         onClick={event => onOpen(event.currentTarget)}
       >
         <span className="helios-change-badge" data-type={file.changeType}>{t(changeTypeKeys[file.changeType])}</span>

@@ -1,4 +1,6 @@
-import type { RunSnapshot, WorkflowStage } from './domain.js'
+import type { RunSnapshot, StageExecution, WorkflowStage } from './domain.js'
+import { nextEnabled, runStageKind } from './stage-kind.js'
+import { missingRiskChecks, riskGateApplies, sameRiskReasons } from './risk.js'
 
 export type VerificationPlan = 'planned' | 'conditional' | 'skipped'
 
@@ -20,18 +22,7 @@ export function testingStageId(run: Pick<RunSnapshot, 'workflow' | 'agents'>): s
   return Object.keys(run.workflow.stages).find(id => isTestingStageId(run, id))
 }
 
-// An approval that leads straight to completion through disabled stages is
-// still the final decision. An intermediate approval is not final acceptance.
-function nextEnabled(run: RunSnapshot, target: string): string {
-  const seen = new Set<string>()
-  while (!target.startsWith('@') && !seen.has(target)) {
-    const stage = run.workflow.stages[target]
-    if (!stage || stage.enabled) break
-    seen.add(target)
-    target = stage.skipTo ?? '@pause'
-  }
-  return target
-}
+export { nextEnabled }
 
 export function verificationPlan(run: RunSnapshot) {
   const outcomes = { testing: new Set<boolean>(), finalApproval: new Set<boolean>() }
@@ -51,9 +42,9 @@ export function verificationPlan(run: RunSnapshot) {
     const includesTesting = tested || isTestingStageId(run, id)
     reachableTesting ||= includesTesting
     for (const [outcome, next] of Object.entries(stage.on)) {
-      const gated = approvalGateApplies(stage, outcome)
+      const gated = approvalGateApplies(stage, outcome) || riskGateApplies(run, next)
       visit(next, includesTesting, gated)
-      if (gated && stage.rejectTo) visit(stage.rejectTo, includesTesting, false)
+      if (gated && stage.rejectTo && !riskGateApplies(run, stage.rejectTo)) visit(stage.rejectTo, includesTesting, false)
     }
   }
   visit(run.workflow.entry, false, false)
@@ -66,21 +57,146 @@ export function verificationPlan(run: RunSnapshot) {
   return { testing: describe(outcomes.testing), finalApproval: describe(outcomes.finalApproval) }
 }
 
-export function verificationResult(run: RunSnapshot) {
-  const testing = Object.entries(run.stages).some(([id, state]) =>
-    isTestingStageId(run, id) && state.history.some(attempt => attempt.status === 'completed' && attempt.output))
-  const finalApproval = run.approvalHistory.some(decision =>
-    decision.action === 'approved' && nextEnabled(run, decision.target) === '@complete')
-  return { testing: testing ? 'performed' : 'skipped', finalApproval: finalApproval ? 'performed' : 'skipped' } as const
+export type TestingResult = 'not_run' | 'running' | 'passed' | 'failed' | 'stale' | 'skipped' | 'inconclusive'
+
+/** Compare by repository, never by a single SHA shared by unrelated targets. */
+export function revisionProblem(run: RunSnapshot, revisions: Record<string, string>): 'stale' | 'inconclusive' | undefined {
+  let unknown = false
+  for (const target of run.repositoryTargets) {
+    if (!target.checkpointed) continue
+    const current = target.deliveryHead ?? target.baseHead
+    const recorded = revisions[target.sourcePath]
+    if (current && recorded && current !== recorded) return 'stale'
+    if (!recorded || !current) unknown = true
+  }
+  return unknown ? 'inconclusive' : undefined
 }
 
-export type AcceptanceGap = 'testing' | 'finalApproval' | 'delivery'
+function currentTesting(run: RunSnapshot, developedAt: string): TestingResult {
+  const latest = Object.entries(run.stages).flatMap(([id, state]) => {
+    if (!isTestingStageId(run, id)) return []
+    const attempt = state.history.at(-1)
+    const at = state.skip?.at ?? attempt?.startedAt
+    return at ? [{ at, attempt, skipped: !!state.skip }] : []
+  }).sort((a, b) => b.at.localeCompare(a.at))[0]
+  if (!latest) return testingStageId(run) && verificationPlan(run).testing === 'skipped' ? 'skipped' : 'not_run'
+  if (latest.skipped) return 'skipped'
+  return testingAttemptResult(run, latest.attempt, developedAt)
+}
+
+function testingAttemptResult(run: RunSnapshot, attempt: StageExecution | undefined, developedAt: string): TestingResult {
+  if (!attempt || attempt.status === 'failed' || (attempt.status === 'completed' && !attempt.output)) return 'inconclusive'
+  if (attempt.status === 'running') return 'running'
+  if (attempt.startedAt < developedAt) return 'stale'
+  const problem = revisionProblem(run, attempt.repositoryRevisions)
+  if (problem) return problem
+  const outcome = attempt.output?.outcome
+  if (attempt.output && outcome === 'passed' && missingRiskChecks(run.risk, attempt.output.checks).length) return 'inconclusive'
+  return outcome === 'passed' || outcome === 'failed' ? outcome : 'inconclusive'
+}
+
+function latestDevelopment(run: RunSnapshot) {
+  return Object.entries(run.stages).reduce((last, [id, stage]) => {
+    const at = stage.history.at(-1)?.startedAt
+    return at && at > last && runStageKind(run, id) === 'development' ? at : last
+  }, '')
+}
+
+export function verificationResult(run: RunSnapshot) {
+  const developedAt = latestDevelopment(run)
+  const testing = currentTesting(run, developedAt)
+  const decision = run.approvalHistory.at(-1)
+  if (!decision || decision.action !== 'approved' || nextEnabled(run, decision.target) !== '@complete') {
+    return { testing, finalApproval: 'skipped' } as const
+  }
+  const lastAttempt = run.stages[decision.stage]?.history.at(-1)
+  if (run.risk?.level === 'L4' && (!lastAttempt || lastAttempt.status !== 'completed' || !decision.approvalBasis
+    || lastAttempt.output?.outcome !== decision.outcome || revisionProblem(run, lastAttempt.repositoryRevisions)
+    || !sameRiskReasons(run.risk.reasons, decision.riskAcknowledgements))) return { testing, finalApproval: 'stale' } as const
+  const superseded = decision.decidedAt < developedAt || (lastAttempt && lastAttempt.attempt !== decision.attempt)
+  const finalApproval = superseded ? 'stale' : revisionProblem(run, decision.repositoryRevisions) ?? 'performed'
+  return { testing, finalApproval } as const
+}
+
+// A missing stage is mandatory only if removing it disconnects every normal
+// completion path. Do not attach an unrelated optional branch to the delivery.
+function canFinishWithout(run: RunSnapshot, omit?: string) {
+  const seen = new Set<string>()
+  function visit(target: string): boolean {
+    const id = nextEnabled(run, target)
+    if (id === '@complete') return true
+    const definition = run.workflow.stages[id]
+    if (!definition || id === omit || seen.has(id)) return false
+    seen.add(id)
+    return Object.values(definition.on).some(visit)
+  }
+  return visit(run.workflow.entry)
+}
+
+export function verificationRoute(run: RunSnapshot) {
+  const completable = canFinishWithout(run)
+  return Object.entries(run.workflow.stages).flatMap(([id, definition]) => {
+    const kind = runStageKind(run, id)
+    if (!definition.enabled || (kind !== 'review' && kind !== 'testing')) return []
+    const stage = run.stages[id] ?? { visits: 0, status: 'pending' as const, history: [] }
+    const last = stage.history.at(-1)
+    if (!last && !stage.skip && (!completable || canFinishWithout(run, id))) return []
+    return [{ id, stage, kind, at: stage.skip?.at ?? last?.startedAt ?? (kind === 'review' ? '' : '9999') }]
+  }).sort((a, b) => a.at.localeCompare(b.at))
+}
+
+export function stageEvidence(run: RunSnapshot, { stage, kind }: ReturnType<typeof verificationRoute>[number], developedAt = latestDevelopment(run)): TestingResult {
+  const execution = stage.history.at(-1)
+  if (stage.skip) return 'skipped'
+  if (!execution) return 'not_run'
+  if (kind === 'testing') return testingAttemptResult(run, execution, developedAt)
+  if (execution.status === 'running') return 'running'
+  if (execution.status !== 'completed' || !execution.output) return 'inconclusive'
+  if (execution.startedAt < developedAt) return 'stale'
+  return revisionProblem(run, execution.repositoryRevisions) ?? (execution.output.outcome === 'approved' ? 'passed' : 'failed')
+}
+
+export function reviewResult(run: RunSnapshot): TestingResult {
+  const reviews = verificationRoute(run).filter(item => item.kind === 'review')
+  const developedAt = latestDevelopment(run)
+  for (const item of reviews) {
+    const result = stageEvidence(run, item, developedAt)
+    if (result !== 'passed') return result
+  }
+  return reviews.length ? 'passed' : 'not_run'
+}
+
+/** Shared by the command path and the card. Never infer a pass from stage completion. */
+export function verificationBlock(run: RunSnapshot) {
+  const critical = run.risk?.level === 'L4'
+  if (critical && verificationResult(run).finalApproval !== 'performed') return 'verificationRequired'
+  if (!critical && !run.repositoryTargets.some(target => target.isolated && target.checkpointed)) return undefined
+  const developedAt = latestDevelopment(run)
+  for (const { id, stage, kind } of verificationRoute(run)) {
+    const execution = stage.history.at(-1)
+    const expected = kind === 'review' ? 'approved' : 'passed'
+    if (stage.skip || !execution || execution.startedAt < developedAt || execution.status !== 'completed'
+      || execution.output?.outcome !== expected || revisionProblem(run, execution.repositoryRevisions)) return 'verificationRequired'
+    if (kind === 'testing' && missingRiskChecks(run.risk, execution.output.checks).length) return 'verificationRequired'
+    const definition = run.workflow.stages[id]!
+    const deferred = execution.output.acceptanceCriteria.some(item => item.status === 'deferred')
+    if (approvalGateApplies(definition, expected) || deferred) {
+      const decision = run.approvalHistory.findLast(item => item.stage === id)
+      if (decision?.action !== 'approved' || decision.attempt !== execution.attempt
+        || decision.outcome !== expected || revisionProblem(run, decision.repositoryRevisions)) return 'verificationRequired'
+    }
+  }
+  return undefined
+}
+
+export type AcceptanceGap = 'review' | 'testing' | 'finalApproval' | 'delivery'
 
 export function acceptanceGaps(run: RunSnapshot): AcceptanceGap[] {
   const actual = verificationResult(run)
   return [
-    ...(actual.testing === 'skipped' ? ['testing' as const] : []),
-    ...(actual.finalApproval === 'skipped' ? ['finalApproval' as const] : []),
+    ...(actual.testing !== 'passed' ? ['testing' as const] : []),
+    ...(actual.finalApproval !== 'performed' ? ['finalApproval' as const] : []),
     ...(run.deliveryState === 'pending' ? ['delivery' as const] : []),
+    ...(verificationRoute(run).some(item => item.kind === 'review') && reviewResult(run) !== 'passed' ? ['review' as const] : []),
   ]
 }

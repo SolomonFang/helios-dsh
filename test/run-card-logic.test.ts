@@ -56,14 +56,14 @@ describe('run card artifact following', () => {
     expect(approvalBasisVisible(value, 'requirements', null)).toBe(false)
   })
 
-  it('summarizes recorded execution time and rework across stages', () => {
+  it('distinguishes reruns and unknown execution time from completed attempts', () => {
     const value = makeRun({ updatedAt: '2026-12-01T00:02:00.000Z' })
     value.stages.requirements = {
       visits: 2,
       status: 'completed',
       history: [
-        { ...execution('2026-12-01T00:00:00.000Z'), endedAt: '2026-12-01T00:01:00.000Z' },
-        { ...execution('2026-12-01T00:01:00.000Z'), endedAt: '2026-12-01T00:01:30.000Z' },
+        { ...execution('2026-12-01T00:00:00.000Z', true), endedAt: '2026-12-01T00:01:00.000Z' },
+        { ...execution('2026-12-01T00:01:00.000Z', true), attempt: 2, endedAt: '2026-12-01T00:01:30.000Z' },
       ],
     }
     value.stages.testing = {
@@ -72,9 +72,14 @@ describe('run card artifact following', () => {
       history: [{ ...execution('2026-12-01T00:01:30.000Z'), endedAt: undefined }],
     }
     expect(runDeliveryMetrics(value)).toEqual({
-      stageRuns: 3, rework: 1, executionSeconds: 120,
+      stageRuns: 3, rework: 1, executionSeconds: null,
       childCalls: 0, promptChars: 0, reusedBatches: 0, reusedRepositories: 0,
     })
+    value.stages.testing.history[0]!.endedAt = '2026-12-01T00:02:00.000Z'
+    value.stages.testing.history[0]!.status = 'completed'
+    expect(runDeliveryMetrics(value).executionSeconds).toBe(120)
+    value.stages.requirements.history.shift()
+    expect(runDeliveryMetrics(value).executionSeconds).toBeNull()
   })
 
   it('locates testing, final approval and delivery evidence without guessing custom targets', () => {

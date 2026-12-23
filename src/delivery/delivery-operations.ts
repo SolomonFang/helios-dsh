@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
+import { repositoryLockKey } from '../repository-lock-key.js'
 import { errorMessage } from '../agent-failure.js'
 import { resolveConflictFixAgent } from '../config.js'
 import type { AgentDefinition, ResolvedConfig, RunSnapshot } from '../domain.js'
@@ -21,7 +22,8 @@ import {
   type IntegrationDependencies,
 } from '../integration.js'
 import { removeRepositoryTargets } from '../isolation.js'
-
+import { requireDeliveryAction } from '../integration-rules.js'
+import { assertDeliveryToken } from '../delivery-confirmation.js'
 export interface DeliveryOperationsHost {
   ctx: Context
   store: RunStore
@@ -31,6 +33,7 @@ export interface DeliveryOperationsHost {
   isStopping(): boolean
   serialized<T>(agent: Agent, operation: () => Promise<T>): Promise<T>
   read(agent: Agent, runId?: string): Promise<RunSnapshot>
+  drive(agent: Agent, run: RunSnapshot): void
   conflictFixPrompt?(): string | undefined
 }
 
@@ -39,6 +42,7 @@ export class DeliveryOperations {
   private readonly ctx: Context
   private readonly store: RunStore
   private readonly fixes = new Map<string, AbortController>()
+  private readonly operations = new Set<Promise<unknown>>()
 
   constructor(private readonly host: DeliveryOperationsHost) {
     this.ctx = host.ctx
@@ -49,9 +53,32 @@ export class DeliveryOperations {
     return this.fixes.has(runId)
   }
 
-  close(): void {
+  async close(): Promise<void> {
     for (const controller of this.fixes.values()) controller.abort()
-    this.fixes.clear()
+    await Promise.allSettled([...this.operations])
+  }
+
+  private track<T>(promise: Promise<T>): Promise<T> {
+    this.operations.add(promise)
+    return promise.finally(() => this.operations.delete(promise))
+  }
+
+  private async repositoryKeys(run: RunSnapshot): Promise<string[]> {
+    return Promise.all(run.repositoryTargets.map(async target => {
+      return repositoryLockKey(target.sourcePath)
+    }))
+  }
+
+  private async acquire(run: RunSnapshot) {
+    return this.store.acquireRepositoryLocks(run.id, await this.repositoryKeys(run))
+  }
+
+  private async withLocks<T>(run: RunSnapshot, operation: () => Promise<T>): Promise<T> {
+    const lock = await this.acquire(run)
+    return this.track((async () => {
+      try { return await operation() }
+      finally { this.store.releaseRepositoryLocks(lock) }
+    })())
   }
 
   private language(): HeliosLanguage {
@@ -103,7 +130,14 @@ export class DeliveryOperations {
       })
       const capture = captureChildEvents(this.ctx, activation.childId)
       try {
-        const result = await activation.result
+        const result = await Promise.race([
+          activation.result,
+          new Promise<never>((_, reject) => {
+            const stop = () => reject(new Error('Conflict fix was interrupted; the child activation is being disposed.'))
+            if (options.signal.aborted) stop()
+            else options.signal.addEventListener('abort', stop, { once: true })
+          }),
+        ])
         const diagnostic = result.diagnostic?.trim() || capture.failureDetail()
         return {
           result: {
@@ -136,18 +170,23 @@ export class DeliveryOperations {
     return this.conflictFixProfile(agent, run)?.timeoutMs ?? 600000
   }
 
-  async rebase(agent: Agent, runId?: string, branches?: string[]): Promise<RunSnapshot> {
+  async rebase(agent: Agent, runId: string | undefined, branches: string[] | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      await rebaseRun(run, this.integrationDeps(agent, run), branches?.length ? { branches } : {})
+      requireDeliveryAction(run, 'rebase')
+      assertDeliveryToken(run, expectedToken)
+      await this.withLocks(run, () => rebaseRun(run, this.integrationDeps(agent, run), branches?.length ? { branches } : {}))
       return run
     })
   }
 
-  async revalidate(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  async revalidate(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      await revalidateRun(run, this.integrationDeps(agent, run))
+      requireDeliveryAction(run, 'revalidate')
+      assertDeliveryToken(run, expectedToken)
+      await this.withLocks(run, () => revalidateRun(run, this.integrationDeps(agent, run)))
+      if (run.status === 'running') this.host.drive(agent, run)
       return run
     })
   }
@@ -160,18 +199,22 @@ export class DeliveryOperations {
     })
   }
 
-  async merge(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  async merge(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      await mergeRun(run, this.integrationDeps(agent, run))
+      requireDeliveryAction(run, 'merge')
+      assertDeliveryToken(run, expectedToken)
+      await this.withLocks(run, () => mergeRun(run, this.integrationDeps(agent, run)))
       return run
     })
   }
 
-  async abort(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  async abort(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      await abortRun(run, this.integrationDeps(agent, run))
+      requireDeliveryAction(run, 'abort')
+      assertDeliveryToken(run, expectedToken)
+      await this.withLocks(run, () => abortRun(run, this.integrationDeps(agent, run)))
       return run
     })
   }
@@ -189,21 +232,31 @@ export class DeliveryOperations {
    * child runs outside the queue and the Git writes plus state updates re-enter
    * `serialized` when it finishes, so no command ever blocks on the model.
    */
-  async fix(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  async fix(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
+      requireDeliveryAction(run, 'fix')
+      assertDeliveryToken(run, expectedToken)
       const timeout = this.conflictFixTimeout(agent, run)
-      await startConflictFix(run, this.integrationDeps(agent, run))
+      const lock = await this.acquire(run)
       const controller = new AbortController()
       this.fixes.set(run.id, controller)
       const timer = setTimeout(() => controller.abort(), timeout)
       timer.unref()
-      void this.finishConflictFix(agent, run, controller, timer, timeout)
+      try {
+        await startConflictFix(run, this.integrationDeps(agent, run))
+      } catch (error) {
+        clearTimeout(timer)
+        this.fixes.delete(run.id)
+        this.store.releaseRepositoryLocks(lock)
+        throw error
+      }
+      this.track(this.finishConflictFix(agent, run, controller, timer, timeout, lock))
       return run
     })
   }
 
-  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout, timeout: number): Promise<void> {
+  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout, timeout: number, lock: { token: string; keys: readonly string[] }): Promise<void> {
     let resolution: FixResolution
     let onAbort: (() => void) | undefined
     try {
@@ -231,54 +284,46 @@ export class DeliveryOperations {
     } finally {
       clearTimeout(timer)
       if (onAbort) controller.signal.removeEventListener('abort', onAbort)
-      this.fixes.delete(run.id)
     }
-    if (this.host.isStopping()) return
     try {
+      if (this.host.isStopping()) return
       await this.serialized(agent, async () => {
         await completeConflictFix(run, this.integrationDeps(agent, run), resolution)
       })
     } catch (error) {
       this.ctx.logger.warn('Helios conflict fix could not finish: %o', error)
+    } finally {
+      this.fixes.delete(run.id)
+      this.store.releaseRepositoryLocks(lock)
     }
   }
 
-  async apply(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      if (run.status !== 'completed') throw new Error(`Cannot apply a ${run.status} run.`)
-      if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes waiting to be applied.')
-      // `/helios apply` is the compatibility entry: it uses the same recovery
-      // plan, rollback and resume-point semantics as `/helios merge` instead of
-      // the old patch-only path that could delete its own recovery material.
-      await mergeRun(run, this.integrationDeps(agent, run))
-      return run
-    })
+  async apply(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.merge(agent, runId, expectedToken)
   }
 
-  async discard(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  async discard(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      if (!['completed', 'cancelled', 'failed'].includes(run.status)) {
-        throw new Error('Cancel the active run before discarding its isolated changes.')
-      }
-      if (run.deliveryState !== 'pending') throw new Error('This run has no isolated changes to discard.')
-      // Recover an interrupted merge/apply before deleting the worktree and its
-      // patch files. Discarding without this step can leave a partially applied
-      // delivery in the source repository with no recovery material left.
-      if (run.integration?.resumePoints?.length || run.integration?.status === 'conflict' || run.integration?.status === 'failed') {
-        await abortRun(run, this.integrationDeps(agent, run))
-        const rollback = run.integration?.rollback
-        if (rollback && (!rollback.complete || rollback.errors.length)) {
-          throw new Error(`Discard was blocked because the interrupted delivery could not be fully recovered: ${rollback.errors.join('; ') || 'rollback incomplete'}. Review the source repository before discarding.`)
+      requireDeliveryAction(run, 'discard')
+      assertDeliveryToken(run, expectedToken)
+      return this.withLocks(run, async () => {
+        // Source recovery requires an explicit abort. Clean up any remaining
+        // worktree operation before removing its files.
+        if (run.integration?.resumePoints?.length || run.integration?.status === 'conflict' || run.integration?.status === 'failed') {
+          await abortRun(run, this.integrationDeps(agent, run))
+          const rollback = run.integration?.rollback
+          if (rollback && (!rollback.complete || rollback.errors.length)) {
+            throw new Error(`Discard was blocked because the interrupted delivery could not be fully recovered: ${rollback.errors.join('; ') || 'rollback incomplete'}. Review the source repository before discarding.`)
+          }
         }
-      }
-      await removeRepositoryTargets(run.repositoryTargets)
-      run.deliveryState = 'discarded'
-      delete run.changes
-      delete run.integration
-      this.store.save(agent, run)
-      return run
+        await removeRepositoryTargets(run.repositoryTargets)
+        run.deliveryState = 'discarded'
+        delete run.changes
+        delete run.integration
+        this.store.save(agent, run)
+        return run
+      })
     })
   }
 

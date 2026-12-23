@@ -104,12 +104,18 @@ export async function availableDeliveryBranch(sourcePath: string, runId: string,
   }
 }
 
-export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath), requirementId?: string, requestedBranch?: string): Promise<RepositoryTarget> {
+export class BaselineChangedError extends Error {}
+
+export async function createRepositoryTarget(sourcePath: string, runId: string, index: number, isolationEnabled: boolean, baselineCheck = captureWorkspaceBaseline(sourcePath), requirementId?: string, requestedBranch?: string, confirmedHead?: string): Promise<RepositoryTarget> {
   const baseline = await baselineCheck
   const baseBranch = requestedBranch === undefined ? undefined : normalizeBaseBranch(requestedBranch)
   if (requestedBranch !== undefined && !baseBranch) throw new Error(`Invalid base branch name: ${requestedBranch}`)
   const currentCheckout = await captureSourceBranch(sourcePath)
   const onBaseBranch = !baseBranch || currentCheckout === `refs/heads/${baseBranch}`
+  // Never read a different tip between checking consent and cutting the worktree.
+  if (confirmedHead && (!baseline?.revision || !baseBranch || await localBranchHead(sourcePath, baseBranch) !== confirmedHead)) {
+    throw new BaselineChangedError(`Confirmed branch tip changed: ${sourcePath}`)
+  }
   if (!baseline?.revision) {
     return { sourcePath, path: sourcePath, isolated: false, warning: '无法获得 Git 基线，已回退到原工作区，且不能执行版本一致性检查。' }
   }
@@ -134,7 +140,7 @@ export async function createRepositoryTarget(sourcePath: string, runId: string, 
   let targetBranchRef: string | undefined
   if (baseBranch) {
     const ref = `refs/heads/${baseBranch}`
-    const tip = await localBranchHead(sourcePath, baseBranch)
+    const tip = confirmedHead ?? await localBranchHead(sourcePath, baseBranch)
     if (!tip) throw new Error(`Base branch does not exist or has no commit: ${baseBranch} (${sourcePath})`)
     baseHead = tip
     targetBranchRef = ref

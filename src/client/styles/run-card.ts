@@ -4,6 +4,29 @@ export const runCardStyles = `
   isolation: isolate;
   overflow: clip;
 }
+.helios-run-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.helios-run-details nav button { min-height: 32px; }
+.helios-decision {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.helios-decision-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.helios-decision-links button { min-height: 32px !important; white-space: normal; }
+.helios-decision .helios-details > summary { min-height: 32px; flex-wrap: wrap; color: var(--helios-business-text, var(--dsw-alias-state-business-primary)); }
+.helios-decision .helios-details > summary::before { content: '▸'; }
+.helios-decision .helios-details[open] > summary::before { content: '▾'; }
+.helios-run-details:has(.helios-decision) > .helios-action-bar,
+.helios-changes .helios-action-bar[role='group'] { position: static; }
+.helios-run-details [tabindex='-1'] { scroll-margin-block: 20px; }
 .helios-run-card::after {
   content: '';
   position: absolute;
@@ -25,7 +48,7 @@ export const runCardStyles = `
 .helios-card:hover .helios-brand,
 .helios-settings-hero:hover .helios-brand {
   transform: translateY(-2px) rotate(-3deg);
-  box-shadow: 0 8px 22px color-mix(in srgb, var(--dsw-alias-button-primary-fill) 25%, transparent), inset 0 1px 0 color-mix(in srgb, white 24%, transparent);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--dsw-alias-button-primary-fill) 25%, transparent), inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 24%, transparent);
 }
 .helios-status-badge::after {
   content: '';

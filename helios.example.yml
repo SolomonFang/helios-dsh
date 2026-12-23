@@ -7,6 +7,16 @@
 # (context.command, identity.cardCheck.command, spec.cli, publish.cli, repositoryRoots)
 # stay inactive until you run `/helios trust --accept`. Values are pinned by hash.
 
+# Optional, global or explicitly selected config only. Example USD rates per
+# million tokens, NOT published prices. Replace with the exact route and rates.
+# tokenPricesUsdPerMillion:
+#   - provider: example-provider
+#     model: example-model
+#     input: 1.00
+#     output: 3.00
+#     cacheRead: 0.10
+#     cacheWrite: 1.25
+
 # Extra directories to scan for Git repositories; current workspace is always scanned.
 repositoryRoots: []
 # repositoryRoots:

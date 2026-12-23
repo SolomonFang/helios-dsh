@@ -1,0 +1,54 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Context } from '@deepseek-ai/cordis'
+import { DeliveryOperations, type DeliveryOperationsHost } from '../src/delivery/delivery-operations.js'
+import { deliveryTokenFor } from '../src/delivery-confirmation.js'
+import { makeRun } from './helpers.js'
+import type { RunStore } from '../src/run-store.js'
+import type { ResolvedConfig } from '../src/domain.js'
+
+it('disposes an unresponsive conflict child before releasing its write lock', async () => {
+  const run = makeRun({ status: 'completed', deliveryState: 'pending', repositoryTargets: [{ sourcePath: '/source', path: '/missing-worktree', isolated: true, checkpointed: true, deliveryHead: 'b'.repeat(40) }],
+    integration: { status: 'conflict', action: 'rebase', attempt: 1, conflicts: [{ sourcePath: '/source', path: 'a.ts' }], fixAttempts: [] } })
+  const locks = new Set<string>()
+  const store = {
+    save: vi.fn(),
+    acquireRepositoryLocks: (_runId: string, keys: readonly string[]) => {
+      for (const key of keys) locks.add(key)
+      return { token: 'lock-a', keys }
+    },
+    releaseRepositoryLocks: (lock: { keys: readonly string[] }) => { for (const key of lock.keys) locks.delete(key) },
+  } as unknown as RunStore
+  const dispose = vi.fn(async () => {})
+  const ctx = {
+    logger: { warn: vi.fn() },
+    agents: { get: () => undefined },
+    on: () => () => true,
+    subagents: {
+      startActivation: vi.fn(async () => ({
+        childId: 'child-a',
+        result: new Promise(() => {}),
+        dispose,
+      })),
+    },
+  } as unknown as Context
+  const host: DeliveryOperationsHost = {
+    ctx,
+    store,
+    language: () => 'en',
+    config: () => ({ agents: { development: { description: 'dev', instructions: '', preset: 'helios-development', backend: 'spawn', timeoutMs: 20 } } } as unknown as ResolvedConfig),
+    workspaceFor: () => '/source',
+    isStopping: () => false,
+    serialized: async (_agent, operation) => operation(),
+    read: async () => run,
+    drive: vi.fn(),
+  }
+  const ops = new DeliveryOperations(host)
+  await ops.fix({} as Agent, run.id, deliveryTokenFor(run))
+  expect(ops.hasActiveFix(run.id)).toBe(true)
+  await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1))
+  await ops.close()
+  expect(ops.hasActiveFix(run.id)).toBe(false)
+  expect(locks.size).toBe(0)
+  expect(run.integration?.fixAttempts.at(-1)?.status).toBe('failed')
+})

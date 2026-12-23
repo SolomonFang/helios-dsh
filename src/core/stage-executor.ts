@@ -13,13 +13,16 @@ import { captureRevision } from '../revision.js'
 import { parseOutput } from '../stage-output.js'
 import { bindPassedChecksToHost } from '../execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from '../child-events.js'
+import { childMeter } from '../child-usage.js'
 import { pick, type HeliosLanguage } from '../language.js'
 import { isDevelopmentStage, isRequirementsStage, isDesignStage, isReviewStage, isTestingStage } from '../stage-kind.js'
 import { assistantText } from '../workflow-helpers.js'
+import { repositoryLockKey } from '../repository-lock-key.js'
 import type { RunStore } from '../run-store.js'
 import type { AgentDefinition, RepositoryExecution, ResolvedConfig, RepositoryTarget, RunSnapshot, StageBatch, StageExecution, StageOutput } from '../domain.js'
 
 export interface ActiveRun {
+  tokenPrices?: ResolvedConfig['tokenPricesUsdPerMillion']
   parent: Agent
   controller: AbortController
   reason?: 'pause' | 'cancel' | 'timeout'
@@ -68,6 +71,29 @@ export class StageExecutor {
     previousExecution: StageExecution | undefined,
     affectedTasks: Set<string> | undefined,
   ): Promise<RepositoryExecution> {
+    entry.controller.signal.throwIfAborted()
+    if (target.isolated && target.path !== target.sourcePath) {
+      return this.executeRepositoryUnlocked(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
+    }
+    const lock = this.host.store.acquireRepositoryLocks(run.id, [await repositoryLockKey(target.sourcePath)])
+    try {
+      return await this.executeRepositoryUnlocked(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
+    } finally {
+      this.host.store.releaseRepositoryLocks(lock)
+    }
+  }
+
+  private async executeRepositoryUnlocked(
+    entry: ActiveRun,
+    run: RunSnapshot,
+    execution: StageExecution,
+    stageId: string,
+    profile: AgentDefinition,
+    target: RepositoryTarget,
+    index: number,
+    previousExecution: StageExecution | undefined,
+    affectedTasks: Set<string> | undefined,
+  ): Promise<RepositoryExecution> {
     const agent = entry.parent
     const definition = run.workflow.stages[stageId]
     if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
@@ -75,8 +101,12 @@ export class StageExecutor {
     // Never start a child or write another progress row after that.
     entry.controller.signal.throwIfAborted()
     const previousRepository = previousExecution?.repositoryExecutions.find(item => item.sourcePath === target.sourcePath)
+    const samePlan = previousExecution?.taskPlanHash === execution.taskPlanHash
     const conflictingOutcomes = previousExecution?.error?.startsWith('Repositories returned conflicting outcomes:') ?? false
-    const resumeCompleted = previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
+    // Missing aggregate L4 evidence can pause a stage even though every
+    // repository returned successfully. Reusing them would repeat that failure.
+    const freshVerification = execution.risk?.level === 'L4' && isTestingStage(stageId, profile.preset, definition.kind)
+    const resumeCompleted = samePlan && !freshVerification && previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
     // Tasks without an explicit repository may affect any target, so only a
     // definitely unrelated task set lets this repository reuse its result.
     const affectedForRepository = affectedTasks
@@ -211,13 +241,14 @@ export class StageExecutor {
     affectedTasks: Set<string> | undefined,
   ): Promise<StageOutput> {
     const agent = entry.parent
+    const samePlan = previousExecution?.taskPlanHash === execution.taskPlanHash
     const total = plan.batches.length
     const completed: BatchOutput[] = []
     const progress: BatchProgress[] = []
     const ownedBySomeBatch = new Set(plan.batches.flatMap(batch => batch.tasks.flatMap(task => task.acceptance)))
     const baseline = acceptanceBaseline(run, stageId)
     const unassignedCriteria = baseline?.acceptanceCriteria.map(criterion => criterion.id).filter(id => !ownedBySomeBatch.has(id)) ?? []
-    const resumePrevious = previousExecution?.status === 'failed' || previousExecution?.output?.outcome === 'needs_clarification'
+    const resumePrevious = samePlan && (previousExecution?.status === 'failed' || previousExecution?.output?.outcome === 'needs_clarification')
     const record = (
       batchIndex: number,
       taskIds: string[],
@@ -242,12 +273,12 @@ export class StageExecutor {
     }
     for (const batch of plan.batches) {
       const taskIds = batch.tasks.map(task => task.id)
-      const previous = previousExecution?.batches?.find(item =>
+      const previous = samePlan ? previousExecution?.batches?.find(item =>
         item.repository === target.sourcePath
         && item.taskIds.join('\u0000') === taskIds.join('\u0000')
         && item.status === 'completed'
         && item.output,
-      )
+      ) : undefined
       const unaffected = affectedTasks !== undefined && !taskIds.some(id => affectedTasks.has(id))
       if (previous?.output && (resumePrevious || unaffected)) {
         const now = new Date().toISOString()
@@ -369,7 +400,10 @@ export class StageExecutor {
       // DSH disposes a local child (removing it from ctx.agents) before it
       // settles activation.result, so the child's log must be observed while it
       // is still alive; every registry read after the result is undefined.
-      capture = captureChildEvents(this.ctx, activation.childId)
+      // Reused repositories and batches never enter this path. Each fresh
+      // child has its own sequence space, even during parallel execution.
+      capture = captureChildEvents(this.ctx, activation.childId,
+        execution.usage && childMeter(execution.usage, entry.tokenPrices ?? [], execution.usageRoutes ??= []))
       const childCapture = capture
       if (!repositoryExecution.childSessionId) repositoryExecution.childSessionId = String(activation.childId)
       this.store.save(agent, run)

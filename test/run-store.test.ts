@@ -8,6 +8,7 @@ import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RunConflictError, RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
+import { activityPreview } from '../src/run-evidence.js'
 import { makeExecution, makeRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
 
@@ -102,6 +103,261 @@ describe('ownerIsAlive', () => {
   })
 })
 
+it('projects indexed baseline pauses and risk from the same save', () => {
+  const path = tempDatabase()
+  createSchema(path)
+  const run = makeRun({ status: 'paused', baselineBlock: {
+    id: '00000000-0000-4000-8000-000000000012', sourcePath: '/sibling', requested: 'release', reason: 'missing', choices: [],
+  } })
+  const store = new RunStore(path)
+  try {
+    store.save(testAgent(newSession(SessionId(run.sessionId))), run)
+    expect(store.listAllItems({ attention: true })).toMatchObject([{ id: run.id, attentionKind: 'baseline', riskLevel: 'L4' }])
+  } finally {
+    store.close()
+  }
+})
+
+describe('RunStore evidence journal', () => {
+  it('keeps individual rebases but counts a multi-repository confirmation only once', () => {
+    const run = makeRun({ status: 'completed', deliveryState: 'pending' })
+    const store = new RunStore(tempDatabase())
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    run.repositoryTargets = ['a', 'b'].map(path => ({ sourcePath: path, path, isolated: true, deliveryHead: 'next',
+      deliveryRebase: { recordedAt: run.createdAt, fromHead: 'old', toHead: 'next', contentChanged: true, requiresChecks: true } }))
+    try {
+      store.save(agent, run)
+      for (const target of run.repositoryTargets) {
+        target.deliveryRebase!.confirmationId = '00000000-0000-4000-8000-000000000011'
+        target.deliveryRebase!.revalidatedAt = run.updatedAt
+      }
+      store.save(agent, run)
+      expect(store.evidence(run.id).metrics.decisions).toBe(1)
+      run.deliveryState = 'discarded'
+      store.save(agent, run)
+      const page = store.evidence(run.id)
+      expect(page.metrics.decisions).toBe(2)
+      expect(page.entries.map(item => item.fact.kind)).toEqual(['delivery', 'accept_rebase', 'accept_rebase', 'rebase', 'rebase'])
+    } finally { store.close() }
+  })
+
+  it('bounds feedback and reference previews without changing the source page', () => {
+    const run = makeRun({ status: 'completed' })
+    const store = new RunStore(tempDatabase())
+    const feedback = 'x'.repeat(4000)
+    run.approvalHistory.push({ stage: 'testing', attempt: 1, action: 'approved', target: '@complete', outcome: 'passed', decidedAt: run.updatedAt, repositoryRevisions: {}, feedback })
+    run.stages.testing!.history = [makeExecution(1, { output: {
+      outcome: 'passed', summary: 'ok', artifact: 'ok', checks: [], findings: [], repositoryPaths: [],
+      acceptanceCriteria: ['AC1', 'AC2'].map(id => ({ id, text: 'check', status: 'met',
+        evidence: Array.from({ length: 15 }, (_, i) => ({ kind: 'test', detail: 'ok', reference: `${id}-${i}` })) })),
+    } })]
+    try {
+      store.save(testAgent(newSession(SessionId(run.sessionId))), run)
+      const page = store.evidence(run.id)
+      const preview = activityPreview(page)
+      expect(preview.entries[1]?.fact).toMatchObject({ kind: 'decision', clipped: true, feedback: feedback.slice(0, 2000) })
+      const fact = preview.entries[0]!.fact
+      expect(fact).toMatchObject({ kind: 'execution', clipped: true })
+      if (fact.kind === 'execution') expect(fact.criteria?.[1]?.references).toHaveLength(5)
+      expect(page.entries[1]?.fact).toMatchObject({ feedback })
+      expect(page.metrics.approvalWaitMs).toBeNull()
+    } finally { store.close() }
+  })
+
+  it('times separate approval intervals without counting refreshes, pauses or later approvals twice', () => {
+    vi.useFakeTimers()
+    const store = new RunStore(tempDatabase())
+    const run = makeRun({ status: 'waiting_approval', currentStage: 'testing' })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    const output = { outcome: 'passed', summary: 'ok', artifact: 'ok', checks: [], findings: [], repositoryPaths: [], acceptanceCriteria: [] }
+    const start = Date.parse('2026-12-01T01:00:00.000Z')
+    const save = (seconds: number, status: RunSnapshot['status']) => {
+      vi.setSystemTime(start + seconds * 1000)
+      run.status = status
+      store.save(agent, run)
+    }
+    try {
+      run.stages.testing = { status: 'waiting_approval', visits: 1, history: [makeExecution(1, { output })] }
+      save(0, 'waiting_approval')
+      save(5, 'waiting_approval')
+      expect(store.listAllItems()[0]?.attentionSince).toBe(new Date(start).toISOString())
+      expect(store.evidence(run.id).metrics).toMatchObject({ waitingSince: new Date(start).toISOString(), approvalWaitMs: null, firstAcceptance: 'pending' })
+      save(10, 'paused')
+      expect(store.evidence(run.id).metrics).toMatchObject({ approvalWaitMs: 10000, firstAcceptance: 'interrupted' })
+      save(30, 'waiting_approval')
+      expect(store.listAllItems()[0]?.attentionSince).toBe(new Date(start + 30000).toISOString())
+      run.approvalHistory.push({ action: 'rejected', outcome: 'passed', target: 'development', attempt: 1, stage: 'testing', repositoryRevisions: {}, decidedAt: new Date(start + 34000).toISOString() })
+      save(35, 'running')
+      expect(store.listAllItems()[0]?.attentionSince).toBeUndefined()
+      run.stages.testing.history.push(makeExecution(2, { output: { ...output, outcome: 'failed' } }), makeExecution(3, { status: 'failed', error: 'tool failed' }), makeExecution(4, { output }))
+      run.stages.testing.visits = 4
+      save(50, 'waiting_approval')
+      run.approvalHistory.push({ action: 'approved', outcome: 'passed', target: '@complete', attempt: 4, stage: 'testing', repositoryRevisions: {}, decidedAt: new Date(start + 55000).toISOString() })
+      save(60, 'completed')
+      save(80, 'completed')
+      const page = store.evidence(run.id)
+      expect(page.entries.filter(item => item.fact.kind === 'approval_requested')).toHaveLength(3)
+      expect(page.metrics).toMatchObject({ firstAcceptance: 'rejected', decisions: 2, reworkRequests: 2, approvalWaitMs: 19000,
+        usage: { missingExecutions: 4, measured: 0, priced: 0 },
+        executionMs: 240000, stages: [{ stage: 'testing', attempts: 4, executionMs: 240000, usage: { missingExecutions: 4 } }] })
+    } finally { store.close(); vi.useRealTimers() }
+  })
+
+  it('does not use last update or start as a missing execution end', () => {
+    const run = makeRun({ status: 'failed' })
+    const store = new RunStore(tempDatabase())
+    try {
+      run.stages.testing!.history = [makeExecution(1, { status: 'failed', endedAt: undefined })]
+      store.save(testAgent(newSession(SessionId(run.sessionId))), run)
+      expect(store.evidence(run.id).metrics).toMatchObject({ executionMs: null, stages: [{ executionMs: null }] })
+    } finally { store.close() }
+  })
+
+  it('keeps original references after clipping, restarts and concurrent pagination', async () => {
+    const path = tempDatabase()
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    const writer = new RunStore(path, 'web')
+    const testing = run.stages.testing!
+    try {
+      testing.history = [makeExecution(1, { status: 'running' })]
+      writer.save(agent, run)
+      expect(writer.evidence(run.id).entries).toEqual([])
+      testing.history = [makeExecution(1, { repositoryRevisions: { b: 'same', a: 'same' }, output: {
+        artifact: 'private-artifact', summary: 'done', outcome: 'passed', findings: [], repositoryPaths: [],
+        checks: [{ name: 'unit', status: 'passed', verification: { tool: 'shell', callId: 'c' }, output: 'private-log' }],
+        acceptanceCriteria: [{ id: 'AC1', status: 'met', text: 'done', evidence: [{ kind: 'test', detail: 'verified', reference: 'unit' }] }],
+      } })]
+      writer.save(agent, run)
+      for (let attempt = 2; attempt <= 22; attempt++) {
+        testing.history = [makeExecution(attempt)]
+        writer.save(agent, run, 'journal')
+      }
+      writer.save(agent, run)
+    } finally { writer.close() }
+    const reader = new RunStore(path, 'web')
+    const other = new RunStore(path, 'desktop')
+    try {
+      await other.ensureLoaded(agent)
+      expect(other.get(run.sessionId, run.id)).toBeUndefined()
+      expect(() => other.evidence(run.id)).toThrow('Unknown run')
+      const page = reader.evidence(run.id)
+      expect(page.metrics.executionMs).toBe(22 * 60000)
+      expect(page.entries).toHaveLength(20)
+      expect(page.before).toBe(3)
+      const current = reader.getGlobal(run.id)!
+      expect(() => reader.save(testAgent(newSession(SessionId('other-session'))), current)).toThrow('another session')
+      current.stages.testing!.history.push(makeExecution(23))
+      reader.save(agent, current)
+      const older = reader.evidence(run.id, page.before)
+      expect(older.metrics.executionMs).toBe(23 * 60000)
+      expect(older.entries.map(entry => entry.seq)).toEqual([2, 1])
+      expect(older.before).toBeUndefined()
+      expect(older.entries[1]?.fact).toMatchObject({
+        kind: 'execution', attempt: 1, outputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        revisions: [{ repository: 'a', revision: 'same' }, { repository: 'b', revision: 'same' }],
+        checks: [{ verification: { callId: 'c' } }], criteria: [{ references: [{ reference: 'unit' }] }],
+      })
+      expect(JSON.stringify(older)).not.toContain('private-')
+      expect(() => reader.evidence(run.id, -1)).toThrow('cursor')
+    } finally { reader.close(); other.close() }
+  })
+
+  it('distinguishes simultaneous human decisions, without rewriting them after a refresh', () => {
+    const store = new RunStore(':memory:')
+    const run = makeRun({ status: 'completed' })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    const decision = { stage: 'design', attempt: 1, outcome: 'completed', repositoryRevisions: {}, decidedAt: run.createdAt }
+    try {
+      run.approvalHistory.push({ ...decision, action: 'rejected', target: 'design' }, { ...decision, attempt: 2, action: 'approved', target: 'development' })
+      store.save(agent, run)
+      store.save(agent, run)
+      run.approvalHistory[0]!.feedback = 'changed after approval'
+      expect(() => store.save(agent, run)).toThrow('Conflicting immutable evidence')
+      expect(store.evidence(run.id).entries).toMatchObject([{ seq: 2, fact: { action: 'approved' } }, { seq: 1, fact: { action: 'rejected' } }])
+    } finally { store.close() }
+  })
+
+  it('rolls back snapshot, cache and new facts on conflicting evidence and rejects direct journal edits', async () => {
+    const path = tempDatabase()
+    const store = new RunStore(path)
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    await store.ensureLoaded(agent)
+    const db = new DatabaseSync(path)
+    try {
+      run.stages.testing!.history = [makeExecution(1, { revision: 'original' })]
+      store.save(agent, run)
+      run.baselineDecisions = [{ sourcePath: 'api', requested: 'release', branch: 'main', head: 'chosen', source: 'human', confirmedAt: run.createdAt }]
+      run.stages.testing!.history[0]!.revision = 'replacement'
+      expect(() => store.save(agent, run)).toThrow('Conflicting immutable evidence')
+      expect(store.evidence(run.id).entries).toHaveLength(1)
+      const restored = store.get(run.sessionId, run.id)!
+      expect(restored.baselineDecisions).toBeUndefined()
+      expect(restored.stages.testing!.history[0]!.revision).toBe('original')
+      restored.baselineDecisions = run.baselineDecisions
+      store.save(agent, restored)
+      expect(store.evidence(run.id).entries[0]?.fact).toMatchObject({ kind: 'baseline', head: 'chosen' })
+      expect(() => db.exec(`UPDATE run_evidence SET payload = '{}'`)).toThrow('immutable')
+      expect(() => db.exec('DELETE FROM run_evidence')).toThrow('Delete the run')
+    } finally { db.close(); store.close() }
+  })
+
+  it('records an interrupted attempt once, not as a completed check', () => {
+    const path = tempDatabase()
+    const writer = new RunStore(path)
+    const run = makeRun({ currentStage: 'testing' })
+    run.stages.testing!.history = [makeExecution(1, { status: 'running' })]
+    try { writer.save(testAgent(newSession(SessionId(run.sessionId))), run) } finally { writer.close() }
+    for (let i = 0; i < 2; i++) {
+      const reader = new RunStore(path)
+      try {
+        expect(reader.evidence(run.id).entries).toMatchObject([{ fact: { kind: 'execution', status: 'failed', error: 'Interrupted by DSH restart.' } }])
+      } finally { reader.close() }
+    }
+  })
+
+  it('preserves a live Git owner, then returns interrupted work to attention on restart', () => {
+    const path = tempDatabase()
+    const run = makeRun({ status: 'completed', deliveryState: 'pending', integration: { action: 'merge', status: 'merging', conflicts: [], fixAttempts: [], attempt: 1 } })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    const active = new RunStore(path)
+    const observer = new RunStore(path)
+    try {
+      const initial = makeRun({ status: 'completed', deliveryState: 'pending' })
+      observer.save(agent, initial)
+      const acquired = active.getGlobal(run.id)!
+      acquired.integration = run.integration!
+      active.save(agent, acquired)
+      const observed = observer.getGlobal(run.id)!
+      expect(observer.foreignIntegrationActive(observed)).toBe(true)
+      expect(() => observer.save(agent, observed)).toThrow(RunConflictError)
+      expect(observer.attentionCount()).toBe(0)
+    } finally { observer.close(); active.close() }
+    const next = new RunStore(path)
+    try {
+      expect(next.listAllItems({ attention: true })).toMatchObject([{ integrationStatus: 'failed', attentionKind: 'recover' }])
+      expect(next.getGlobal(run.id)?.integration?.stage).toBe('interrupted')
+    } finally { next.close() }
+  })
+
+  it('keeps busy integration out of attention and surfaces recovery from the same decision', () => {
+    const store = new RunStore(':memory:')
+    const run = makeRun({ status: 'completed', deliveryState: 'pending', integration: { status: 'merging', conflicts: [], fixAttempts: [], attempt: 1 } })
+    const agent = testAgent(newSession(SessionId(run.sessionId)))
+    try {
+      store.save(agent, run)
+      expect(store.listAllItems()).toMatchObject([{ integrationStatus: 'merging' }])
+      expect(store.attentionCount()).toBe(0)
+      expect(store.listAllItems({ attention: true })).toEqual([])
+      run.integration!.status = 'failed'
+      store.save(agent, run)
+      expect(store.attentionCount()).toBe(1)
+      expect(store.listAllItems({ attention: true })).toMatchObject([{ integrationStatus: 'failed', attentionKind: 'recover' }])
+    } finally { store.close() }
+  })
+})
+
 describe('RunStore optimistic concurrency', () => {
   it('keeps session load working when one recovery write conflicts', async () => {
     const path = tempDatabase()
@@ -143,7 +399,9 @@ describe('RunStore optimistic concurrency', () => {
       current.error = 'newest write'
       first.save(agent, current)
       stale.error = 'stale overwrite'
+      stale.stages.testing!.history.push(makeExecution(1))
       expect(() => second.save(agent, stale)).toThrow(RunConflictError)
+      expect(first.evidence(run.id).entries).toEqual([])
       expect(first.getGlobal(run.id)?.error).toBe('newest write')
       const refreshed = second.get(run.sessionId, run.id)!
       expect(refreshed.error).toBe('newest write')
@@ -392,6 +650,7 @@ describe('RunStore deletion', () => {
       expect(olderEvents.some(event => pluginRecordOf(event)?.type === 'plugin:helios/run')).toBe(true)
       run.deletedAt = new Date().toISOString()
       store.save(agent, run)
+      expect(() => store.evidence(run.id)).toThrow('Unknown run')
       expect(store.get(run.sessionId, run.id)).toBeUndefined()
       expect(store.getGlobal(run.id)).toBeUndefined()
       expect(store.list(run.sessionId)).toEqual([])
@@ -406,6 +665,7 @@ describe('RunStore deletion', () => {
           summary: string | null
         }
         expect(row.task).toBe('[deleted]')
+        expect(database.prepare('SELECT COUNT(*) AS n FROM run_evidence').get()?.n).toBe(0)
         expect(row.workspace).toBe('')
         expect(row.summary).toBeNull()
         expect(row.snapshot).not.toContain('private-content-marker')
@@ -488,7 +748,7 @@ describe('RunStore recovery', () => {
 })
 
 describe('RunStore fork replay isolation', () => {
-  it('imports only records for the current session and never pauses the forked parent', async () => {
+  it('never imports display records as authority, even from the current session', async () => {
     const path = tempDatabase()
     createSchema(path)
     const parent = makeRun({
@@ -516,7 +776,8 @@ describe('RunStore fork replay isolation', () => {
     try {
       await store.ensureLoaded(agent)
       expect(store.getGlobal(parent.id)?.status).toBe('running')
-      expect(store.list('child-session').map(run => run.id)).toEqual([child.id])
+      expect(store.list('child-session')).toEqual([])
+      expect(store.getGlobal(child.id)).toBeUndefined()
       const database = new DatabaseSync(path)
       try {
         const row = database.prepare('SELECT owner, status FROM runs WHERE id = ?').get(parent.id) as { owner: string; status: string }
@@ -549,6 +810,23 @@ describe('RunStore fork replay isolation', () => {
       await store.ensureLoaded(agent)
       expect(store.list('child-session')).toEqual([])
       expect(store.getGlobal(deleted.id)).toBeUndefined()
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('legacy deletion impact', () => {
+  it('reads an unscoped legacy run without weakening the profile-bound token', () => {
+    const path = tempDatabase()
+    createSchema(path)
+    const run = makeRun({ status: 'failed' })
+    seed(path, run, null, null)
+    const store = new RunStore(path, 'legacy-profile')
+    try {
+      const impact = store.deletionImpact(run.id)
+      expect(impact.codes).toEqual([])
+      expect(store.checkDeletion(run.id, impact.token)).toBe(impact.token)
     } finally {
       store.close()
     }

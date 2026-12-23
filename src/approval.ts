@@ -5,10 +5,13 @@ import { assertDeliveryCheckpoint } from './isolation.js'
 import { buildFreeze, hashInterfaces, publishInterfaces } from './publish.js'
 import { captureRevision } from './revision.js'
 import { isDesignStage, isDevelopmentStage } from './stage-kind.js'
-import { approvalGateApplies, isTestingStageId } from './verification.js'
-import { normalizeFeedback, reworkTarget, transition } from './workflow-helpers.js'
+import { isTestingStageId, verificationRoute } from './verification.js'
+import { normalizeFeedback, transition } from './workflow-helpers.js'
+import { rejectionTarget } from './approval-route.js'
 import { openChecklistIds } from './checklist.js'
 import type { HeliosLanguage } from './language.js'
+import { assertApprovalToken } from './approval-token.js'
+import { missingRiskChecks, requiredRiskAcknowledgements, sameRiskReasons } from './risk.js'
 
 export interface ApprovalContext {
   agent: Agent
@@ -37,17 +40,15 @@ async function decisionRevisions(context: ApprovalContext, execution: StageExecu
   return { repositoryRevisions, revision }
 }
 
-export async function rejectApproval(context: ApprovalContext, feedback: string): Promise<RunSnapshot> {
+export async function rejectApproval(context: ApprovalContext, feedback: string, expectedToken: string): Promise<RunSnapshot> {
   const { run } = context
   if (run.status !== 'waiting_approval') throw new Error(`Cannot reject a ${run.status} run.`)
+  assertApprovalToken(run, expectedToken)
   const definition = run.workflow.stages[run.currentStage]
   const stage = run.stages[run.currentStage]
   const execution = stage?.history.findLast(item => item.output)
   if (!definition || !stage || !execution?.output) throw new Error('Approval stage has no output.')
-  // An implicit deferred-criteria gate has no configured rejection target;
-  // send the rejection through the stage's rework transition instead.
-  const target = definition.rejectTo
-    ?? (approvalGateApplies(definition, execution.output.outcome) ? undefined : reworkTarget(definition, execution.output.outcome))
+  const target = rejectionTarget(run, definition, execution.output.outcome)
   if (!target) throw new Error('This stage has no rejection target.')
   const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback ?? 'User requested changes.'
   const { repositoryRevisions, revision } = await decisionRevisions(context, execution)
@@ -56,6 +57,7 @@ export async function rejectApproval(context: ApprovalContext, feedback: string)
     stage: run.currentStage,
     attempt: execution.attempt,
     action: 'rejected',
+    approvalBasis: expectedToken,
     outcome: execution.output.outcome,
     target,
     feedback: decisionFeedback,
@@ -87,6 +89,8 @@ export async function skipTesting(context: ApprovalContext, reason?: string): Pr
   const stage = run.stages[stageId]
   if (!definition || !stage) throw new Error(`Unknown workflow stage: ${stageId}`)
   if (!isTestingStageId(run, stageId)) throw new Error('Only the testing stage can be skipped. Use approve, reject or cancel for other stages.')
+  if (run.risk?.level === 'L4') throw new Error('L4 专项测试不能跳过。L4 verification cannot be skipped; resume or retry testing.')
+  if (run.deliveryState === 'discarded') throw new Error('The isolated delivery was discarded; start a new run instead of skipping its testing stage.')
   if (run.status === 'running' || run.status === 'queued') {
     throw new Error('The testing stage is still running. Run /helios pause first, then /helios skip.')
   }
@@ -213,9 +217,14 @@ async function staleStage(context: ApprovalContext): Promise<string | undefined>
   return undefined
 }
 
-export async function approveApproval(context: ApprovalContext, feedback?: string): Promise<RunSnapshot> {
+export async function approveApproval(context: ApprovalContext, feedback: string | undefined, expectedToken: string, acknowledged?: string[]): Promise<RunSnapshot> {
   const { run } = context
   if (run.status !== 'waiting_approval') throw new Error(`Cannot approve a ${run.status} run.`)
+  assertApprovalToken(run, expectedToken)
+  const required = requiredRiskAcknowledgements(run)
+  if (!sameRiskReasons(required, acknowledged)) {
+    throw new Error('RISK_CONFIRMATION: 请逐项核对当前风险后确认。Review each current risk before approving. /helios approve')
+  }
   const stageId = run.currentStage
   const definition = run.workflow.stages[stageId]
   const stage = run.stages[stageId]
@@ -225,14 +234,27 @@ export async function approveApproval(context: ApprovalContext, feedback?: strin
   if (run.clarifications.some(item => item.status === 'answered' && item.answer !== item.default)) {
     throw new Error('Changed clarification choices require rework. Reject this gate so the workflow can incorporate them.')
   }
+  // A later stage or a refreshed diff can add risks after testing passed.
+  const missingEvidence = required.length ? verificationRoute(run).find(({ stage, kind }) => {
+    if (kind !== 'testing') return false
+    const latest = stage.history.at(-1)
+    return stage.skip || latest?.status !== 'completed' || latest.output?.outcome !== 'passed'
+      || missingRiskChecks(run.risk, latest.output.checks).length > 0
+  }) : undefined
   const recheck = await changedCheckpoint(context, execution)
-    ?? (definition.finalCheck ? await staleStage(context) : undefined)
+    ?? missingEvidence?.id
+    ?? (definition.finalCheck || required.length ? await staleStage(context) : undefined)
   if (recheck) {
-    run.feedback = 'The working tree changed after a previous check; revalidate the current revision.'
+    run.feedback = missingEvidence?.id === recheck
+      ? 'Revalidate all current L4 risks. The earlier test result does not cover them.'
+      : 'The working tree changed after a previous check; revalidate the current revision.'
     run.currentStage = recheck
     run.status = 'running'
     const recheckStage = run.stages[recheck]
-    if (recheckStage) recheckStage.status = 'pending'
+    if (recheckStage) {
+      if (missingEvidence?.id === recheck) delete recheckStage.skip
+      recheckStage.status = 'pending'
+    }
     if (recheck !== stageId) {
       const approvalStage = run.stages[stageId]
       if (approvalStage) approvalStage.status = 'pending'
@@ -259,6 +281,8 @@ export async function approveApproval(context: ApprovalContext, feedback?: strin
     stage: stageId,
     attempt: execution.attempt,
     action: 'approved',
+    approvalBasis: expectedToken,
+    ...(required.length ? { riskAcknowledgements: required } : {}),
     outcome: output.outcome,
     target,
     ...(decisionFeedback ? { feedback: decisionFeedback } : {}),

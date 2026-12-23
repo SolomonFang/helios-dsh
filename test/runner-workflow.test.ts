@@ -7,6 +7,9 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { coverageSchema, type RunSnapshot } from '../src/domain.js'
 import { HeliosService, stageArtifactPath } from '../src/runner.js'
+import { approvalTokenFor } from '../src/approval-token.js'
+import { deliveryTokenFor } from '../src/delivery-confirmation.js'
+import { verificationBlock, verificationResult } from '../src/verification.js'
 import * as repository from '../src/repository.js'
 import { approveProjectConfig, makeRun, startTestRun } from './helpers.js'
 
@@ -66,6 +69,11 @@ describe('HeliosService workflow contracts', () => {
   let childIds: string[]
   let listenersDuringActivation = 0
 
+  async function approveCurrent(id: string, feedback?: string) {
+    const run = await service!.get(agent, id)
+    return service!.approve(agent, id, feedback, approvalTokenFor(run)!)
+  }
+
   const hookCount = (): number => {
     const hooks = (ctx.events as unknown as { _hooks?: Record<string, unknown[]> })._hooks?.['session/event']
     return hooks?.length ?? 0
@@ -108,6 +116,11 @@ describe('HeliosService workflow contracts', () => {
     cwd: string
     childId: string
   }
+
+  const usageEvent = { type: 'assistant/message', seq: 1, data: {
+    turn: 1, step: 1, message: { source: { provider: 'test-provider', model: 'test-model' } },
+    usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+  } }
 
   /** Default child behavior: a testing stage records one successful shell run. */
   const defaultChildScript = (input: ChildScriptInput): ChildScript => input.id === 'testing'
@@ -201,7 +214,7 @@ describe('HeliosService workflow contracts', () => {
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     expect(design.stages.requirements?.visits).toBe(1)
 
-    await service!.approve(agent, design.id, 'design accepted')
+    await approveCurrent(design.id, 'design accepted')
     const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
     expect(testing.stages.development?.visits).toBe(2)
     expect(testing.stages.review?.visits).toBe(2)
@@ -212,7 +225,7 @@ describe('HeliosService workflow contracts', () => {
       outputHash: expect.any(String),
     })
 
-    await service!.approve(agent, testing.id, 'delivery accepted')
+    await approveCurrent(testing.id, 'delivery accepted')
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design', 'testing'])
     expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
@@ -250,7 +263,7 @@ describe('HeliosService workflow contracts', () => {
     setup(successfulResponses(), true, {}, false, () => ({ events: [] }))
     const started = await startTestRun(service!, agent, 'deliver a feature')
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
     const paused = await waitFor(started.id, run => run.status === 'paused')
     expect(paused.currentStage).toBe('testing')
     const execution = paused.stages.testing!.history.at(-1)!
@@ -282,7 +295,7 @@ describe('HeliosService workflow contracts', () => {
       ? {}
       : {
         stopReason: 'error',
-        events: [{
+        events: [usageEvent, {
           type: 'turn/end',
           data: cwd.endsWith('sibling')
             ? { turn: 1, reason: { kind: 'error', error: { code: 'STREAM_CLOSED', message: 'stream closed by the provider' } } }
@@ -293,6 +306,7 @@ describe('HeliosService workflow contracts', () => {
     const paused = await waitFor(started.id, run => run.status === 'paused')
     const executions = paused.stages.design!.history[0]!.repositoryExecutions
     expect(executions).toHaveLength(2)
+    expect(paused.stages.design!.history[0]!.usage).toMatchObject({ activations: 2, measured: 2, totalTokens: 200 })
     const errors = executions.map(item => item.error ?? '')
     expect(errors.filter(error => error.includes('MALFORMED_RESPONSE: DeepSeek Messages stream: tool input is invalid JSON'))).toHaveLength(1)
     expect(errors.filter(error => error.includes('STREAM_CLOSED: stream closed by the provider'))).toHaveLength(1)
@@ -370,18 +384,20 @@ describe('HeliosService workflow contracts', () => {
     expect(paused.repositoryTargets).toEqual([])
     expect(paused.error).toContain('no change repositories')
     expect(calls).toEqual(['requirements'])
+    await expect(service!.resume(agent, undefined, paused.id)).rejects.toThrow(/answer the clarification/)
+    expect(await service!.get(agent, paused.id)).toMatchObject({ status: 'paused', currentStage: 'requirements' })
   })
 
   it('does not accumulate session/event listeners across stages', async () => {
     setup(successfulResponses(), true)
     const started = await startTestRun(service!, agent, 'deliver a feature')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
     // Stages ran sequentially: one live subscription per activation, never more.
     expect(listenersDuringActivation).toBe(1)
     expect(hookCount()).toBe(0)
-    await service!.approve(agent, testing.id)
+    await approveCurrent(testing.id)
     await waitFor(started.id, run => run.status === 'completed')
     expect(hookCount()).toBe(0)
   })
@@ -405,7 +421,7 @@ describe('HeliosService workflow contracts', () => {
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'clarify mid batch')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const paused = await waitFor(started.id, run => run.status === 'paused')
     expect(paused.error ?? '').toBe('')
     const attempt = paused.stages.development!.history.at(-1)!
@@ -441,7 +457,7 @@ describe('HeliosService workflow contracts', () => {
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     // The design stage reports the gap without blocking by default.
     expect(design.stages.design?.history.at(-1)?.output?.findings.some(finding => finding.message.includes('没有任何任务承接'))).toBe(true)
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const developed = await waitFor(started.id, run =>
       Boolean(run.stages.development?.history.at(-1)?.output)
       && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
@@ -476,7 +492,7 @@ describe('HeliosService workflow contracts', () => {
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'isolated batched development')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     // Drain the run so no background work leaks into the next test.
     const settled = await waitFor(started.id, run =>
       Boolean(run.stages.development?.history.at(-1)?.output)
@@ -511,10 +527,10 @@ describe('HeliosService workflow contracts', () => {
       acceptanceCriteria: criteria('met').map(item => ({ ...item, evidence: [...item.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })),
     }]
     writeProjectConfig('batches:\n  maxTasks: 1\n')
-    setup(responses)
+    setup(responses, false, {}, false, ({ id }) => id === 'development' ? { events: [usageEvent] } : {})
     const started = await startTestRun(service!, agent, 'resume a failed batch')
     await waitFor(started.id, run => run.status === 'waiting_approval')
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
     const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
     expect(paused.stages.development!.history.at(-1)!.batches?.map(batch => batch.status)).toEqual(['completed', 'failed'])
     responses.development!.push(completed([criteria('met')[1]!]), completed([criteria('met')[1]!]))
@@ -526,7 +542,45 @@ describe('HeliosService workflow contracts', () => {
     expect(attempt.batches?.map(batch => batch.status)).toEqual(['reused', 'completed'])
     expect(attempt.batches?.[0]?.reusedFromAttempt).toBe(1)
     expect(attempt.batches?.every(batch => batch.output)).toBe(true)
+    expect(attempt.usage).toMatchObject({ activations: 1, measured: 1, totalTokens: 100 })
+    expect(service!.store.evidence(started.id).metrics.usage).toMatchObject({ measured: 2, totalTokens: 200 })
     expect(calls.filter(id => id === 'development')).toHaveLength(3)
+  })
+
+  it('does not reuse completed batches when the task plan hash changes', async () => {
+    const responses = successfulResponses()
+    const criteria = (status: 'pending' | 'met') => [
+      { id: 'AC-001', text: 'first behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/a.ts' }] : [] },
+      { id: 'AC-002', text: 'second behavior', status, evidence: status === 'met' ? [{ kind: 'code', detail: 'impl', reference: 'src/b.ts' }] : [] },
+    ]
+    responses.requirements = [completed(criteria('pending'))]
+    responses.design = [{
+      ...completed(criteria('pending')),
+      tasks: [
+        { id: 'T001', title: '第一段', acceptance: ['AC-001'] },
+        { id: 'T002', title: '第二段', acceptance: ['AC-002'] },
+      ],
+    }]
+    responses.development = [completed([criteria('met')[0]!])]
+    responses.review = [{ outcome: 'approved', summary: 'approved', artifact: '# approved',
+      acceptanceCriteria: criteria('met').map(item => ({ ...item, evidence: [...item.evidence, { kind: 'review', detail: 'checked', reference: 'src' }] })) }]
+    writeProjectConfig('batches:\n  maxTasks: 1\n')
+    setup(responses, false, {}, false, ({ id }) => id === 'development' ? { events: [usageEvent] } : {})
+    const started = await startTestRun(service!, agent, 'replan a failed batch')
+    await waitFor(started.id, run => run.status === 'waiting_approval')
+    await approveCurrent(started.id)
+    const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
+    paused.stages.development!.history.at(-1)!.taskPlanHash = 'different-plan'
+    service!.store.save(agent, paused)
+    responses.development!.push(completed([criteria('met')[0]!]), completed([criteria('met')[0]!]), completed([criteria('met')[1]!]))
+
+    await service!.resume(agent, undefined, started.id)
+    const developed = await waitFor(started.id, run => run.status === 'completed' || run.status === 'paused')
+    expect(developed.error).toBeUndefined()
+    const attempt = developed.stages.development!.history.at(-1)!
+    expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'completed'])
+    expect(attempt.batches?.every(batch => batch.reusedFromAttempt === undefined)).toBe(true)
+    expect(calls.filter(id => id === 'development')).toHaveLength(4)
   })
 
   it('reworks only affected batches and reuses unaffected outputs', async () => {
@@ -562,7 +616,7 @@ describe('HeliosService workflow contracts', () => {
     setup(responses)
     const started = await startTestRun(service!, agent, 'selective batch rework')
     await waitFor(started.id, run => run.status === 'waiting_approval')
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
     const finished = await waitFor(started.id, run => run.status === 'completed')
     const attempt = finished.stages.development!.history.at(-1)!
     expect(attempt.batches?.map(batch => batch.status)).toEqual(['completed', 'reused'])
@@ -587,12 +641,12 @@ describe('HeliosService workflow contracts', () => {
     const started = await startTestRun(service!, agent, 'redesign without tasks')
     const firstDesign = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     expect(firstDesign.tasks).toHaveLength(2)
-    await service!.reject(agent, 'change the approach', firstDesign.id)
+    await service!.reject(agent, 'change the approach', firstDesign.id, approvalTokenFor(firstDesign)!)
     const redesign = await waitFor(started.id, run =>
       run.status === 'waiting_approval' && run.currentStage === 'design' && (run.stages.design?.visits ?? 0) === 2)
     // The approved plan is the new one, even though it declares no breakdown.
     expect(redesign.tasks).toEqual([])
-    await service!.approve(agent, redesign.id)
+    await approveCurrent(redesign.id)
     const settled = await waitFor(started.id, run =>
       Boolean(run.stages.development?.history.at(-1)?.output)
       && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
@@ -626,7 +680,7 @@ describe('HeliosService workflow contracts', () => {
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'batched development')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const developed = await waitFor(started.id, run =>
       Boolean(run.stages.development?.history.at(-1)?.output)
       && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
@@ -670,7 +724,7 @@ describe('HeliosService workflow contracts', () => {
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'out of scope batch')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const paused = await waitFor(started.id, run => run.status === 'paused')
     expect(paused.error).toContain('批次 2/2')
     expect(paused.error).toContain('AC-001')
@@ -690,7 +744,7 @@ describe('HeliosService workflow contracts', () => {
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'unbatched development')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const developed = await waitFor(started.id, run =>
       (run.stages.development?.history.length ?? 0) > 0
       && (run.status === 'waiting_approval' || run.status === 'completed' || run.status === 'paused'))
@@ -775,8 +829,12 @@ describe('HeliosService workflow contracts', () => {
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'reject the design')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.reject(agent, 'tighten the design', design.id)
+    const token = (await service!.inspectRun(agent, design.id)).approvalToken!
+    await service!.reject(agent, 'tighten the design', design.id, token)
     const rework = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design' && run.stages.design?.visits === 2)
+    await expect(service!.approve(agent, design.id, undefined, token)).rejects.toThrow(/STALE_APPROVAL/)
+    await expect(service!.reject(agent, 'again', design.id, token)).rejects.toThrow(/STALE_APPROVAL/)
+    await expect(service!.approve(agent, design.id, undefined, '')).rejects.toThrow(/STALE_APPROVAL/)
     expect(rework.approvalHistory).toHaveLength(1)
     expect(rework.approvalHistory[0]).toMatchObject({
       action: 'rejected',
@@ -792,10 +850,10 @@ describe('HeliosService workflow contracts', () => {
     const started = await startTestRun(service!, agent, 'confirm clarification defaults')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     design.clarifications = [{ id: 'CL-1', question: 'What should happen?', options: ['默认行为', '替代行为'], default: '默认行为', status: 'assumed', answer: '' }]
-    const confirmed = await service!.clarify(agent, '{"CL-1":"默认行为"}', design.id)
+    const confirmed = await service!.clarify(agent, '{"CL-1":"默认行为"}', design.id, approvalTokenFor(design)!)
     expect(confirmed.status).toBe('waiting_approval')
     expect(confirmed.clarifications[0]).toMatchObject({ status: 'answered', answer: '默认行为' })
-    const approved = await service!.approve(agent, design.id)
+    const approved = await approveCurrent(design.id)
     expect(approved.approvalHistory.at(-1)?.feedback).toContain('CL-1: 默认行为')
   })
 
@@ -806,9 +864,9 @@ describe('HeliosService workflow contracts', () => {
     const started = await startTestRun(service!, agent, 'change a clarification choice')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     design.clarifications = [{ id: 'CL-1', question: 'What should happen?', options: ['默认行为', '替代行为'], default: '默认行为', status: 'assumed', answer: '' }]
-    await service!.clarify(agent, '{"CL-1":"替代行为"}', design.id)
-    await expect(service!.approve(agent, design.id)).rejects.toThrow(/Changed clarification choices require rework/)
-    const rejected = await service!.reject(agent, '', design.id)
+    await service!.clarify(agent, '{"CL-1":"替代行为"}', design.id, approvalTokenFor(design)!)
+    await expect(approveCurrent(design.id)).rejects.toThrow(/Changed clarification choices require rework/)
+    const rejected = await service!.reject(agent, '', design.id, approvalTokenFor(design)!)
     expect(rejected.approvalHistory.at(-1)?.feedback).toContain('CL-1: 替代行为')
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design' && run.stages.design?.visits === 2)
   })
@@ -819,7 +877,7 @@ describe('HeliosService workflow contracts', () => {
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     const cancelled = await service!.cancel(agent, design.id)
     expect(cancelled.status).toBe('cancelled')
-    await expect(service!.approve(agent, design.id)).rejects.toThrow(/Cannot approve a cancelled run/)
+    await expect(approveCurrent(design.id)).rejects.toThrow(/Cannot approve a cancelled run/)
   })
 
 
@@ -860,6 +918,42 @@ describe('HeliosService workflow contracts', () => {
     expect(ready.isolationBlockedPaths).toBeUndefined()
     expect(ready.originalWorkspaceConsent).toEqual(decision === 'retry' ? undefined : blockedPaths)
     expect(calls).toEqual(['requirements', 'design'])
+  })
+
+  it('resumes one missing baseline at a time without rerunning requirements or inheriting another repository choice', async () => {
+    const siblings = ['first', 'second'].map(name => join(root, name))
+    writeProjectConfig('repositoryRoots: [../first, ../second]\n')
+    initRepository()
+    for (const path of siblings) {
+      mkdirSync(path)
+      initRepository(path)
+      git(path, 'branch', '-m', 'other')
+    }
+    required = true
+    const responses = successfulResponses()
+    responses.requirements = [{ ...completed(), repositoryPaths: siblings, repositoryRoles: changeRoles(...siblings) }]
+    responses.design!.push(completed())
+    setup(responses)
+    const started = await startTestRun(service!, agent, 'confirm each baseline')
+    const wait = () => waitFor(started.id, r => r.status === 'paused')
+    const first = (await wait()).baselineBlock!
+    expect(first.sourcePath).toMatch(/first$/)
+    expect(service!.store.listAllItems({ attention: true })).toMatchObject([{ id: started.id, attentionKind: 'baseline' }])
+    await expect(service!.resume(agent, undefined, started.id)).rejects.toThrow(/--refresh-baseline/)
+    await service!.resume(agent, `--refresh-baseline ${first.id}`, started.id)
+    const refreshed = (await wait()).baselineBlock!
+    await expect(service!.resume(agent, `--refresh-baseline ${first.id}`, started.id)).rejects.toThrow(/Stale/)
+    await expect(service!.resume(agent, `--baseline ${first.id} 1`, started.id)).rejects.toThrow(/Stale/)
+    await service!.resume(agent, `--baseline ${refreshed.id} 1`, started.id)
+    const second = (await wait()).baselineBlock!
+    expect(second.sourcePath).toMatch(/second$/)
+    await expect(service!.resume(agent, `--refresh-baseline ${refreshed.id}`, started.id)).rejects.toThrow(/Stale/)
+    expect(calls).toEqual(['requirements'])
+    await service!.resume(agent, `--baseline ${second.id} 1`, started.id)
+    const ready = await waitFor(started.id, r => r.status === 'waiting_approval')
+    expect(ready.repositoryTargets.map(target => target.baseBranch)).toEqual(['other', 'other'])
+    expect(ready.baselineDecisions?.map(item => item.sourcePath)).toEqual([first.sourcePath, second.sourcePath])
+    expect(calls).toEqual(['requirements', 'design', 'design'])
   })
 
   it('limits original-workspace consent to paths displayed when the run paused', async () => {
@@ -1034,7 +1128,7 @@ describe('HeliosService workflow contracts', () => {
     expect(developmentPrompt).toContain('开发阶段只实现前端代码和前端测试')
     expect(calls).toEqual(['requirements', 'design', 'development'])
 
-    await service!.merge(agent, finished.id)
+    await service!.merge(agent, finished.id, deliveryTokenFor(finished))
     expect(finished.deliveryState).toBe('applied')
     expect(git(workspace, 'rev-parse', 'refs/heads/release/next')).toBe(target.deliveryHead)
     expect(git(workspace, 'branch', '--show-current')).toBe('main')
@@ -1058,16 +1152,31 @@ describe('HeliosService workflow contracts', () => {
         on: {completed: '@complete'}
 `)
     initRepository()
-    setup({ requirements: [completed()], development: [completed([criterion('met', ['code'])])] })
+    setup({ requirements: [completed()], development: [completed([criterion('met', ['code'])]), completed([criterion('met', ['code'])])] })
     const run = await startTestRun(service!, agent, 'er-123456【260100】【APP】修复支付回调重复入账', 'delivery')
-    const finished = await waitFor(run.id, candidate => candidate.status === 'completed')
+    const gate = await waitFor(run.id, candidate => candidate.status === 'waiting_approval')
+    expect(gate.currentStage).toBe('development')
+    await expect(approveCurrent(run.id)).rejects.toThrow('RISK_CONFIRMATION')
+    const originalToken = approvalTokenFor(gate)!
+    const finished = await service!.approve(agent, run.id, undefined, originalToken, ['money'])
+    expect(finished.status).toBe('completed')
     const target = finished.repositoryTargets[0]!
     expect(target.deliveryBranch).toBe('helios-er-123456')
     expect(git(target.path, 'log', '-1', '--pretty=%B')).toBe('feat(er-123456): 修复支付回调重复入账')
 
-    await service!.merge(agent, run.id)
+    writeFileSync(join(workspace, 'upstream.txt'), 'advanced\n')
+    git(workspace, 'add', 'upstream.txt')
+    git(workspace, 'commit', '-qm', 'advance source before applying')
+    await service!.rebase(agent, run.id, undefined, deliveryTokenFor(run))
+    await expect(service!.merge(agent, run.id, deliveryTokenFor(run))).rejects.toThrow(/confirmed/)
+    await service!.revalidate(agent, run.id, deliveryTokenFor(run))
+    const next = await waitFor(run.id, r => r.status === 'waiting_approval')
+    expect(next.stages.development!.visits).toBe(2)
+    await expect(service!.approve(agent, run.id, undefined, originalToken, ['money'])).rejects.toThrow('STALE_APPROVAL')
+    await service!.approve(agent, run.id, undefined, approvalTokenFor(next)!, ['money'])
+    await service!.merge(agent, run.id, deliveryTokenFor(next))
 
-    expect(git(workspace, 'rev-parse', 'HEAD')).toBe(target.deliveryHead)
+    expect(git(workspace, 'rev-parse', 'HEAD')).toBe(next.repositoryTargets[0]!.deliveryHead)
     expect(git(workspace, 'log', '-1', '--pretty=%B')).toBe('feat(er-123456): 修复支付回调重复入账')
   })
 
@@ -1099,11 +1208,11 @@ describe('HeliosService workflow contracts', () => {
 
     const branches = await service!.refreshBranches(agent, run.id)
     expect(branches.repositoryTargets[0]?.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'release']))
-    const rebased = await service!.rebase(agent, run.id, ['release'])
+    const rebased = await service!.rebase(agent, run.id, ['release'], deliveryTokenFor(run))
     expect(rebased.integration?.status).toBe('succeeded')
     expect(git(workspace, 'branch', '--show-current')).toBe('release')
     expect(rebased.repositoryTargets[0]?.deliveryBase).toBe(releaseHead)
-    await expect(service!.revalidate(agent, run.id)).rejects.toThrow(/no rebase result waiting/)
+    await expect(service!.revalidate(agent, run.id, deliveryTokenFor(run))).rejects.toThrow(/no rebase result waiting/)
   })
 
   it('pauses for human approval when review defers a criterion, then completes', async () => {
@@ -1129,10 +1238,10 @@ describe('HeliosService workflow contracts', () => {
     })
     const started = await startTestRun(service!, agent, 'defer a manual check')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const paused = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
     expect(paused.stages.review?.status).toBe('waiting_approval')
-    const approved = await service!.approve(agent, paused.id)
+    const approved = await approveCurrent(paused.id)
     expect(approved.status).toBe('completed')
   })
 
@@ -1159,9 +1268,9 @@ describe('HeliosService workflow contracts', () => {
     })
     const started = await startTestRun(service!, agent, 'reject a deferred approval')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id)
+    await approveCurrent(design.id)
     const paused = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
-    const rejected = await service!.reject(agent, 'manual check is not acceptable', paused.id)
+    const rejected = await service!.reject(agent, 'manual check is not acceptable', paused.id, approvalTokenFor(paused)!)
     expect(rejected.currentStage).toBe('development')
     expect(rejected.approvalHistory.at(-1)).toMatchObject({ stage: 'review', action: 'rejected', target: 'development' })
     await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
@@ -1220,10 +1329,14 @@ workflows:
     const responses = successfulResponses()
     responses.requirements = [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }]
     responses.design = [completed()]
-    setup(responses)
+    mkdirSync(process.env.DSH_HOME!, { recursive: true })
+    const pricing = join(process.env.DSH_HOME!, 'helios.yml')
+    writeFileSync(pricing, 'tokenPricesUsdPerMillion: [{ provider: test-provider, model: test-model, input: 1, output: 1 }]\n')
+    setup(responses, false, {}, false, ({ id }) => id === 'design' ? { events: [usageEvent] } : {})
     const started = await startTestRun(service!, agent, 'resume one repository')
     const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'design')
     expect(paused.stages.design!.history.at(-1)!.repositoryExecutions.map(item => item.status)).toEqual(['completed', 'failed'])
+    writeFileSync(pricing, 'tokenPricesUsdPerMillion: [{ provider: test-provider, model: test-model, input: 10, output: 10 }]\n')
     responses.design!.push(completed(), completed())
 
     await service!.resume(agent, undefined, started.id)
@@ -1232,6 +1345,20 @@ workflows:
     expect(attempt.repositoryExecutions.map(item => item.status)).toEqual(['completed', 'completed'])
     expect(attempt.repositoryExecutions[0]?.reusedFromAttempt).toBe(1)
     expect(attempt.repositoryExecutions[1]?.reusedFromAttempt).toBeUndefined()
+    expect(attempt.usage).toMatchObject({ activations: 1, totalTokens: 100, estimatedUsd: 0.001 })
+    const page = service!.store.evidence(started.id)
+    const design = page.metrics.stages.find(row => row.stage === 'design')
+    const receipts = page.entries.flatMap(({ fact }) => fact.kind === 'execution' && fact.stage === 'design' ? fact.usageRoutes ?? [] : [])
+    expect(receipts).toMatchObject([
+      { provider: 'test-provider', model: 'test-model', ratesUsdPerMillion: { input: 10 }, pricedInput: 80, pricedOutput: 20 },
+      { provider: 'test-provider', model: 'test-model', ratesUsdPerMillion: { input: 1 }, pricedInput: 80, pricedOutput: 20 },
+    ])
+    expect(design).toMatchObject({ agent: 'design', attempts: 2, usage: { activations: 2, measured: 2, priced: 2, totalTokens: 200 } })
+    expect(design?.usage?.estimatedUsd).toBeCloseTo(0.0011, 10)
+    const pilot = service!.store.pilot({ days: 1 })
+    expect(pilot.total.usage).toEqual(page.metrics.usage)
+    expect(pilot.byRisk[0]?.usage).toEqual(page.metrics.usage)
+    expect(JSON.stringify(pilot)).not.toMatch(/test-provider|test-model/)
     expect(calls.filter(id => id === 'design')).toHaveLength(3)
     await service!.cancel(agent, started.id)
   })
@@ -1300,7 +1427,7 @@ workflows:
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     started.coverage = coverageSchema.parse({ cells: [{ end: 'frontend', decision: 'change', reason: 'A frontend file must change' }] })
     service!.store.save(agent, started)
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
 
     const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'review')
     expect(paused.error).toContain('checks.onMismatch=block')
@@ -1322,9 +1449,9 @@ workflows:
     setup(responses, true)
     const started = await startTestRun(service!, agent, 'multi-repository delivery')
     await waitFor(started.id, r => r.status === 'waiting_approval')
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
     await waitFor(started.id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
-    const approved = await service!.approve(agent, started.id)
+    const approved = await approveCurrent(started.id)
     const revisions = Object.fromEntries(approved.repositoryTargets.map(target => [target.sourcePath, git(target.path, 'rev-parse', 'HEAD')]))
     expect(new Set(Object.values(revisions)).size).toBe(2)
     expect(approved.approvalHistory.at(-1)?.repositoryRevisions).toEqual(revisions)
@@ -1340,6 +1467,155 @@ workflows:
     ])
   })
 
+  it('escalates from the real diff, retries missing L4 evidence and binds each acknowledgement to the tested version', async () => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!]
+    responses.testing!.push({ ...responses.testing![0], checks: ['access', 'money'].map(reason => ({
+      name: `[risk:${reason}] boundary cases`, status: 'passed', command: 'pnpm test',
+    })) })
+    setup(responses, true, {}, false, input => {
+      if (input.id === 'development') writeFileSync(join(input.cwd, 'feature'), 'checkPermissions(paymentAmount)\n')
+      return defaultChildScript(input)
+    })
+    const { id } = await startTestRun(service!, agent, 'improve the form')
+    const design = await waitFor(id, r => r.status === 'waiting_approval')
+    expect(design.risk?.level).toBe('L3')
+    await approveCurrent(id)
+    const paused = await waitFor(id, r => r.status === 'paused')
+    expect(paused.error).toContain('[risk:access], [risk:money]')
+    expect(paused.stages.testing?.history[0]?.output).toBeUndefined()
+    expect(paused.stages.review?.history[0]?.risk).toEqual({ level: 'L4', reasons: ['access', 'money'] })
+    expect(paused.stages.testing?.history[0]?.status).toBe('failed')
+    await expect(service!.skip(agent, 'skip', id)).rejects.toThrow('L4')
+    await service!.resume(agent, undefined, id)
+    const waiting = await waitFor(id, r => r.status === 'waiting_approval')
+    expect(calls.filter(item => item === 'testing')).toHaveLength(2)
+    const token = approvalTokenFor(waiting)!
+    for (const keys of [undefined, ['access'], ['money', 'money'], ['money', 'access', 'sensitive']]) {
+      await expect(service!.approve(agent, id, 'looks good', token, keys)).rejects.toThrow('RISK_CONFIRMATION')
+    }
+    expect(waiting.approvalHistory).toHaveLength(1)
+    const done = await service!.approve(agent, id, 'checked boundaries', token, ['money', 'access'])
+    expect(done.status).toBe('completed')
+    expect(done.approvalHistory.at(-1)?.riskAcknowledgements).toEqual(['access', 'money'])
+    const activity = await service!.activity(agent, { runId: id })
+    expect(activity.entries[0]?.fact).toMatchObject({ kind: 'decision', riskAcknowledgements: ['access', 'money'] })
+    expect(activity.entries[2]?.fact).toMatchObject({ kind: 'execution', risk: { level: 'L4' }, attempt: 2 })
+    const altered = structuredClone(done)
+    altered.approvalHistory.at(-1)!.riskAcknowledgements = ['money']
+    expect(verificationBlock(altered)).toBe('verificationRequired')
+    const missing = structuredClone(done)
+    missing.stages.testing!.history.at(-1)!.output!.checks.pop()
+    expect(verificationBlock(missing)).toBe('verificationRequired')
+    expect((await service!.apply(agent, id, deliveryTokenFor(done))).deliveryState).toBe('applied')
+  })
+
+  it('requires an explicit final decision even if testing was disabled in an L4 workflow', async () => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!]
+    setup(responses, false)
+    const { id } = await startTestRun(service!, agent, 'adjust access permissions')
+    await waitFor(id, r => r.status === 'waiting_approval')
+    await approveCurrent(id)
+    const waiting = await waitFor(id, r => r.status === 'waiting_approval' || r.status === 'completed')
+    expect(waiting.currentStage).toBe('review')
+    await expect(approveCurrent(id)).rejects.toThrow('RISK_CONFIRMATION')
+    await service!.approve(agent, id, undefined, approvalTokenFor(waiting)!, ['access'])
+    const done = await waitFor(id, r => r.status === 'completed')
+    expect(verificationResult(done)).toMatchObject({ finalApproval: 'performed', testing: 'skipped' })
+    expect(calls).not.toContain('testing')
+  })
+
+  it('cannot apply a skipped isolated test until review, testing and final approval finish', async () => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!, responses.review![1]!]
+    responses.testing!.push(responses.testing![0]!)
+    setup(responses, true, {}, false, input => input.id === 'testing' && input.attempt === 1 ? {} : defaultChildScript(input))
+    const { id } = await startTestRun(service!, agent, 'verify skipped delivery')
+    await waitFor(id, r => r.status === 'waiting_approval' && r.currentStage === 'design')
+    await approveCurrent(id)
+    await waitFor(id, r => r.status === 'paused' && r.currentStage === 'testing')
+    const skipped = await service!.skip(agent, 'Missing shell evidence', id)
+    expect(verificationResult(skipped).testing).toBe('skipped')
+    await expect(service!.apply(agent, id, deliveryTokenFor(skipped))).rejects.toThrow('/helios revalidate')
+    await expect(service!.merge(agent, id, deliveryTokenFor(skipped))).rejects.toThrow('/helios revalidate')
+    expect(existsSync(join(workspace, 'feature'))).toBe(false)
+    await service!.revalidate(agent, id, deliveryTokenFor(skipped))
+    const waiting = await waitFor(id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
+    expect(waiting.approvalHistory.at(-1)?.action).toBe('skipped')
+    expect(waiting.stages.testing!.skip).toBeUndefined()
+    expect(waiting.stages.review!.visits).toBe(2)
+    expect(verificationResult(waiting).testing).toBe('passed')
+    await approveCurrent(id)
+    expect((await service!.apply(agent, id, deliveryTokenFor(await service!.get(agent, id)))).deliveryState).toBe('applied')
+  })
+
+  it('reruns review, testing and final approval on the new base without rewriting any earlier evidence', async () => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!, responses.review![1]!]
+    responses.testing!.push(responses.testing![0]!)
+    setup(responses, true)
+    const { id } = await startTestRun(service!, agent, 'verify replayed delivery')
+    await waitFor(id, r => r.status === 'waiting_approval' && r.currentStage === 'design')
+    await approveCurrent(id)
+    await waitFor(id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
+    const original = await approveCurrent(id)
+    const evidence = structuredClone(original.stages.testing!.history[0])
+    const decision = structuredClone(original.approvalHistory.at(-1))
+    const before = await service!.evidence(agent, id)
+    expect(original.workflowCompletedAt).toBeDefined()
+    expect(before.metrics).toMatchObject({ decisions: 2, firstAcceptance: 'approved', approvalWaitMs: expect.any(Number), reworkRequests: 0 })
+    expect(before.entries[0]?.fact).toMatchObject({ kind: 'decision', stage: 'testing', action: 'approved', attempt: 1, approvalBasis: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    writeFileSync(join(workspace, 'upstream.txt'), 'new base\n')
+    git(workspace, 'add', 'upstream.txt')
+    git(workspace, 'commit', '-qm', 'advance base')
+    const replay = await service!.rebase(agent, id, undefined, deliveryTokenFor(original))
+    expect(verificationResult(replay)).toEqual({ testing: 'stale', finalApproval: 'stale' })
+    await expect(service!.apply(agent, id, deliveryTokenFor(replay))).rejects.toThrow(/must be confirmed/)
+    await service!.revalidate(agent, id, deliveryTokenFor(replay))
+    const waiting = await waitFor(id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
+    expect(waiting.stages.review!.visits).toBe(2)
+    expect(waiting.stages.testing!.history[0]).toEqual(evidence)
+    expect(waiting.approvalHistory.at(-1)).toEqual(decision)
+    expect(verificationResult(waiting)).toEqual({ testing: 'passed', finalApproval: 'stale' })
+    const accepted = await approveCurrent(id)
+    expect(verificationResult(accepted)).toEqual({ testing: 'passed', finalApproval: 'performed' })
+    expect(await service!.apply(agent, id, deliveryTokenFor(accepted))).toMatchObject({ deliveryState: 'applied', workflowCompletedAt: accepted.workflowCompletedAt })
+    const after = await service!.evidence(agent, id)
+    expect(after.entries.slice(-before.entries.length)).toEqual(before.entries)
+    expect(after.entries.slice(0, 7).map(item => item.fact.kind)).toEqual(['delivery', 'decision', 'approval_requested', 'execution', 'execution', 'accept_rebase', 'rebase'])
+    expect(after.entries[3]?.fact).toMatchObject({ stage: 'testing', attempt: 2, revision: accepted.repositoryTargets[0]!.deliveryHead })
+    expect(after.entries[6]?.fact).toMatchObject({ fromHead: evidence!.revision, toHead: accepted.repositoryTargets[0]!.deliveryHead })
+    const activity = await service!.activity(agent, { runId: id })
+    expect(activity.entries[0]?.fact).toMatchObject({ kind: 'delivery', state: 'applied', revisions: [{ revision: accepted.repositoryTargets[0]!.deliveryHead }] })
+    expect(activity.metrics).toMatchObject({ decisions: 5, firstAcceptance: 'approved', reworkRequests: 0 })
+    expect(activity.entries[0]?.fact).toMatchObject({ verified: true })
+    expect((await service!.pilot(agent, { days: 7 })).total).toMatchObject({
+      applied: 1, verifiedApplied: 1, unratedApplied: 0, firstApproved: 1, timed: 1, decisions: 5, reworkRequests: 0,
+    })
+    await expect(service!.pilot({ session: { id: 'child' } } as Agent, { days: 7 })).rejects.toThrow('Nested agents')
+    const childAgent = { session: { id: 'child' } } as Agent
+    const create = { action: 'create', code: 'B1', days: 30 } as const
+    await expect(service!.cohort(childAgent, create)).rejects.toThrow('Nested agents')
+    expect((await service!.cohort(agent, create)).report?.helios.verifiedApplied).toBe(1)
+    await expect(service!.quality(childAgent, { action: 'confirm', runId: id, revision: 0 })).rejects.toThrow('Nested agents')
+    await expect(service!.dueReviews(childAgent)).rejects.toThrow('Nested agents')
+    expect((await service!.quality(agent, { action: 'show', runId: id })).status).toBe('observing')
+    expect((await service!.dueReviews(agent)).items).toHaveLength(0)
+    const entry = { action: 'add', runId: id, category: 'delivery', seconds: 90, revision: 0 } as const
+    await expect(service!.effort({ session: { id: 'child' } } as Agent, entry)).rejects.toThrow('Nested agents')
+    const logged = await service!.effort(agent, entry)
+    expect(logged.confirmed).toBe(false)
+    await service!.effort(agent, { action: 'confirm', runId: id, revision: logged.revision, runVersion: logged.runVersion })
+    expect((await service!.pilot(agent, { days: 7 })).total.effort).toMatchObject({ secondsPerVerifiedApply: 90, confirmedSamples: 1 })
+    expect((await service!.activity(agent, { runId: id })).metrics.decisions).toBe(5)
+    expect(activity.entries[3]?.fact).not.toHaveProperty('repositories')
+  })
+
   it.each(['dirty', 'head'])('revalidates development after %s drift before final approval', async drift => {
     initRepository()
     const responses = successfulResponses()
@@ -1348,7 +1624,7 @@ workflows:
     setup(responses, true)
     const run = await startTestRun(service!, agent, 'checkpoint delivery')
     await waitFor(run.id, r => r.status === 'waiting_approval' && r.currentStage === 'design')
-    await service!.approve(agent, run.id)
+    await approveCurrent(run.id)
     const waiting = await waitFor(run.id, r => r.status === 'waiting_approval' && r.currentStage === 'testing')
     const target = waiting.repositoryTargets[0]!
     const initial = git(target.path, 'rev-parse', 'HEAD')
@@ -1360,7 +1636,7 @@ workflows:
       git(target.path, 'add', 'extra')
       git(target.path, 'commit', '-qm', 'unexpected advance')
     }
-    const rework = await service!.approve(agent, run.id)
+    const rework = await approveCurrent(run.id)
     expect(rework.currentStage).toBe('development')
     expect(rework.approvalHistory.map(item => item.stage)).toEqual(['design'])
     if (drift === 'head') {
@@ -1376,7 +1652,7 @@ workflows:
     for (const stage of ['development', 'review', 'testing']) {
       expect(verified.stages[stage]!.history.map(item => item.repositoryRevisions[target.sourcePath])).toEqual([initial, finalHead])
     }
-    const approved = await service!.approve(agent, run.id)
+    const approved = await approveCurrent(run.id)
     expect(approved.approvalHistory.at(-1)?.repositoryRevisions[target.sourcePath]).toBe(finalHead)
     expect(approved.status).toBe('completed')
   })
@@ -1385,10 +1661,10 @@ workflows:
     setup(successfulResponses(), undefined, {}, true)
     const started = await startTestRun(service!, agent, 'standard delivery with quality gates')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, design.id, 'design accepted')
+    await approveCurrent(design.id, 'design accepted')
     const testing = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
     expect(testing.stages.testing?.visits).toBe(1)
-    await service!.approve(agent, testing.id, 'delivery accepted')
+    await approveCurrent(testing.id, 'delivery accepted')
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.approvalHistory.map(decision => decision.stage)).toEqual(['design', 'testing'])
     expect(calls).toEqual(['requirements', 'design', 'development', 'review', 'development', 'review', 'testing'])
@@ -1399,7 +1675,7 @@ workflows:
     const started = await startTestRun(service!, agent, 'deliver a feature')
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
 
-    await service!.approve(agent, design.id, 'design accepted')
+    await approveCurrent(design.id, 'design accepted')
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
 
     expect(completedRun.stages.testing?.visits).toBe(0)
@@ -1415,7 +1691,7 @@ workflows:
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
     await expect(service!.delete(agent, started.id)).rejects.toThrow(/Cancel it first/)
 
-    await service!.approve(agent, design.id, 'design accepted')
+    await approveCurrent(design.id, 'design accepted')
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     completedRun.deliveryState = 'pending'
     service!.store.save(agent, completedRun)
@@ -1423,7 +1699,8 @@ workflows:
 
     completedRun.deliveryState = 'discarded'
     service!.store.save(agent, completedRun)
-    const deleted = await service!.delete(agent, started.id)
+    const impact = await service!.deletionImpact(agent, started.id)
+    const deleted = await service!.delete(agent, started.id, impact.token)
     expect(deleted.deletedAt).toBeDefined()
     await expect(service!.get(agent, started.id)).rejects.toThrow(/Unknown run/)
     expect(await service!.listRuns(agent)).toEqual([])
@@ -1461,7 +1738,7 @@ workflows:
     setup(responses)
     const started = await startTestRun(service!, agent, 'deliver a feature')
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
 
     const blocked = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'review')
     expect(blocked.error).toMatch(/验收标准必须沿用需求基线/)
@@ -1545,7 +1822,7 @@ workflows:
     expect(promptText('development')).toContain('本次流程未启用技术设计阶段')
     expect(promptText('review')).toContain('本次流程未启用技术设计阶段')
 
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
     const completed = await waitFor(started.id, run => run.status === 'completed')
     expect(completed.stages.testing?.history.at(-1)?.output?.outcome).toBe('passed')
   })
@@ -1554,7 +1831,7 @@ workflows:
     setup(successfulResponses(), undefined, { testing: false })
     const started = await startTestRun(service!, agent, 'explicit testing skip')
     await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    await service!.approve(agent, started.id)
+    await approveCurrent(started.id)
     const completedRun = await waitFor(started.id, run => run.status === 'completed')
     expect(completedRun.stages.testing?.visits).toBe(0)
     expect(calls).not.toContain('testing')
@@ -1644,6 +1921,6 @@ workflows:
       }],
     }
     service!.store.save(agent, run)
-    await expect(service!.discard(agent, run.id)).rejects.toThrow(/rollback|recover/i)
+    await expect(service!.discard(agent, run.id, undefined)).rejects.toThrow(/rollback|recover/i)
   })
 })

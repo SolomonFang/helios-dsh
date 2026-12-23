@@ -21,6 +21,38 @@ afterEach(() => {
 })
 
 describe('target preparation profiles', () => {
+  it.each(['before', 'after', 'unrelated', 'consent'] as const)('protects selected baselines at creation: %s', async scenario => {
+    const folder = join(root, 'secondary')
+    mkdirSync(folder)
+    const sourcePath = realpathSync(folder)
+    const run = makeRun({
+      baseBranch: 'main',
+      repositoryDiscovery: { roots: [root], complete: true, warnings: [], repositories: [{ name: 'secondary', path: sourcePath, primary: false }] },
+      baselineDecisions: [{ sourcePath, requested: 'main', branch: 'release', head: 'old', source: 'human', confirmedAt: new Date().toISOString() }],
+    })
+    vi.spyOn(revision, 'captureWorkspaceBaseline').mockResolvedValue({ dirty: false, revision: 'base' })
+    vi.spyOn(isolation, 'localBranchHead').mockResolvedValueOnce('old').mockResolvedValue(scenario === 'after' ? 'new' : 'old')
+    const create = vi.spyOn(isolation, 'createRepositoryTarget')
+    if (scenario === 'before') create.mockRejectedValue(new isolation.BaselineChangedError('moved'))
+    else if (scenario === 'unrelated') create.mockRejectedValue(new Error('no disk space'))
+    else create.mockResolvedValue({ sourcePath, path: join(root, 'worktree'), isolated: scenario !== 'consent' })
+    const cleanup = vi.fn(async () => {})
+    const profileFor = vi.fn(() => undefined)
+    const result = prepareRunTargets({
+      agent: {} as Agent, run, workspace: () => root, isolationEnabled: () => true,
+      isolationRequired: () => scenario === 'consent', canPrepare: () => true, save: vi.fn(), cleanup, profileFor,
+    }, [sourcePath])
+    if (scenario === 'unrelated') await expect(result).rejects.toThrow('no disk space')
+    else if (scenario === 'consent') await expect(result).rejects.toThrow('lacks isolation consent')
+    else {
+      expect(await result).toBe(false)
+      expect(run.baselineBlock).toMatchObject({ sourcePath, reason: 'changed' })
+      expect(profileFor).not.toHaveBeenCalled()
+    }
+    expect(run.repositoryTargets).toEqual([])
+    expect(cleanup).toHaveBeenCalledTimes(scenario === 'after' || scenario === 'consent' ? 1 : 0)
+  })
+
   it('copies and initializes a selected repository through its registered profile', async () => {
     const source = join(root, 'source')
     const worktree = join(root, 'worktree')

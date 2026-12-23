@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { attentionKindOf, buildDeliverySummary, commandWithRunId, publicRun, renderRun } from '../src/format.js'
+import { attentionKindOf, buildDeliverySummary, commandWithRunId, publicRun, renderRun, runCenterItem } from '../src/format.js'
+import { detailAction } from '../src/client/delivery-overview.js'
+import type { IntegrationState } from '../src/domain.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 describe('commandWithRunId', () => {
@@ -68,14 +70,14 @@ describe('verification reporting', () => {
     run.approvalHistory.push({ stage: 'qa', attempt: 1, action: 'approved', outcome: 'passed', target: 'cleanup', repositoryRevisions: {}, decidedAt: run.updatedAt })
     run.status = 'completed'
     expect(publicRun(run).verificationResult?.finalApproval).toBe('performed')
-    expect(publicRun(run).verificationResult?.testing).toBe('skipped')
+    expect(publicRun(run).verificationResult?.testing).toBe('not_run')
   })
 })
 
 describe('attentionKindOf', () => {
   it('classifies the states that need a human', () => {
     expect(attentionKindOf(makeRun({ status: 'waiting_approval' }))).toBe('approval')
-    expect(attentionKindOf(makeRun({ status: 'completed', deliveryState: 'pending' }))).toBe('apply')
+    expect(attentionKindOf(makeRun({ status: 'completed', deliveryState: 'pending', repositoryTargets: [{ sourcePath: '/repo', path: '/tree', isolated: true }] }))).toBe('apply')
     expect(attentionKindOf(makeRun({ status: 'failed' }))).toBe('retry')
     expect(attentionKindOf(makeRun({ status: 'paused', error: 'boom' }))).toBe('retry')
     expect(attentionKindOf(makeRun({ status: 'paused' }))).toBe('paused')
@@ -90,6 +92,49 @@ describe('attentionKindOf', () => {
       history: [makeExecution(1, { output: { outcome: 'needs_clarification', summary: 's', artifact: 'a', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] } })],
     }
     expect(attentionKindOf(run)).toBe('clarification')
+  })
+})
+
+describe('delivery guidance', () => {
+  function delivery(integration: Partial<IntegrationState>) {
+    return makeRun({ status: 'completed', deliveryState: 'pending', repositoryTargets: [{ sourcePath: '/repo', path: '/tree', isolated: true }],
+      integration: { status: 'idle', action: 'rebase', attempt: 1, conflicts: [], fixAttempts: [], ...integration } })
+  }
+
+  it('only suggests available conflict actions, pinned to this run', () => {
+    const run = delivery({ status: 'conflict' })
+    expect(runCenterItem(run)).toMatchObject({ attentionKind: 'recover', integrationStatus: 'conflict' })
+    expect(detailAction(run)).toBe('card.inspectBlock')
+    expect(renderRun(run)).toContain(`/helios fix --run ${run.id}`)
+    run.integration!.fixAttempts = Array.from({ length: 3 }, () => ({ status: 'failed', startedAt: run.updatedAt }))
+    expect(renderRun(run).match(/\/helios \w+/g)).toEqual(['/helios abort'])
+    expect(buildDeliverySummary(run, 'en')).toContain('delivery blocked')
+  })
+
+  it('separates retryable failure from incomplete rollback', () => {
+    const run = delivery({ status: 'failed', action: 'merge' })
+    expect(attentionKindOf(run)).toBe('recover')
+    expect(detailAction(run)).toBe('card.inspectBlock')
+    expect(renderRun(run).match(/\/helios \w+/g)).toEqual(['/helios merge', '/helios abort'])
+    run.integration!.rollback = { attempted: true, complete: false, errors: ['stopped'] }
+    expect(renderRun(run).match(/\/helios \w+/g)).toEqual(['/helios abort'])
+  })
+
+  it.each(['rebasing', 'merging', 'fixing'] as const)('reports %s as active rather than actionable', status => {
+    const run = delivery({ status })
+    expect(attentionKindOf(run)).toBeUndefined()
+    expect(detailAction(run)).toBe('card.inspect')
+    expect(renderRun(run).match(/\/helios \w+/g)).toEqual(['/helios status'])
+  })
+
+  it('never suggests application for missing evidence or missing isolation', () => {
+    const run = delivery({})
+    run.repositoryTargets[0]!.checkpointed = true
+    expect(attentionKindOf(run)).toBe('verify')
+    expect(renderRun(run).match(/\/helios \w+/g)).toEqual(['/helios revalidate', '/helios discard'])
+    run.repositoryTargets = []
+    expect(attentionKindOf(run)).toBe('recover')
+    expect(renderRun(run).match(/\/helios \w+/g)).toEqual(['/helios summary'])
   })
 })
 

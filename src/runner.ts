@@ -10,22 +10,26 @@ import { changeRepositoryPaths, validateEvidence } from './evidence.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
 import { loadResolvedConfig } from './config.js'
+import { emptyUsage } from './usage.js'
 import { userRoleSchema, workflowDefinitionSchema, RepositoryTarget, RunSnapshot, StageExecution, UserRole } from './domain.js'
 import { RunCenterItem } from './format.js'
 import { RequirementIdentityInput } from './identity.js'
 import { runGitResult } from './git.js'
+import { checkWorkspace } from './start-check.js'
+import type { WorkspaceBranchesState } from './start-check-schema.js'
 import { normalizeUserRole } from './roles.js'
 import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage, runStageKind } from './stage-kind.js'
-import { applyClarificationAnswers, formatClarificationFeedback, withClarificationRecord } from './clarify.js'
+import { withClarificationRecord } from './clarify.js'
 import { discoverRecentRepositories, findRepositoryRecord } from './projects.js'
 import { parseProjectRegistry, ProjectRegistry, RecentRepository } from './project-schema.js'
 import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
-import { prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
+import { confirmBaseline, prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
 import { reconcileInterruptedIntegration, refreshChanges, IntegrationDependencies } from './integration.js'
 import { historicalFileDiff, FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, RunQuery } from './run-store.js'
 import { approvalGateApplies, isTestingStageId } from './verification.js'
 import { pick, HeliosLanguage } from './language.js'
+import { clarificationPause, noChangeTarget, stageAttemptLimit, stageRecovery } from './stage-recovery.js'
 import { flagUnverifiedCrossEnd, mapConcurrent, normalizeFeedback, pauseInterruptedStage, transition } from './workflow-helpers.js'
 import { StageGateContext } from './stage-gates.js'
 import { runGatePipeline, PolicyGate } from './core/gate-pipeline.js'
@@ -43,7 +47,17 @@ import { StageExecutor, ActiveRun } from './core/stage-executor.js'
 export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
 export { defaultDeliveryGates } from './policy/delivery-gates.js'
 import { taskPlanHash } from './batches.js'
-import { approveApproval, changedCheckpoint, rejectApproval, skipTesting, ApprovalContext } from './approval.js'
+import { changedCheckpoint, type ApprovalContext } from './approval.js'
+import { ApprovalOperations, assertPublishingSettled } from './approval-operations.js'
+import { approvalTokenFor } from './approval-token.js'
+import { deliveryTokenFor } from './delivery-confirmation.js'
+import { assessRisk, missingRiskChecks, riskGateApplies } from './risk.js'
+import type { ActivityQuery } from './activity.js'
+import type { PilotQuery, PilotReport } from './pilot.js'
+import type { EffortQuery, EffortReport } from './effort.js'
+import type { QualityQuery, QualityReport } from './quality.js'
+import type { CohortQuery, CohortResult } from './cohort.js'
+import { activityPreview } from './run-evidence.js'
 export { pauseInterruptedStage } from './workflow-helpers.js'
 export type { InterruptionReason } from './workflow-helpers.js'
 
@@ -138,6 +152,7 @@ export class HeliosService extends TypertRemoteService {
   private readonly parents = new Map<string, Agent>()
   private readonly queues = new Map<string, Promise<void>>()
   private readonly delivery: DeliveryOperations
+  private readonly approvals: ApprovalOperations
   private readonly executor: StageExecutor
   private readonly preflights = new Map<string, { run: RunSnapshot; done: Promise<void> }>()
   private readonly preflightDone = new Set<string>()
@@ -155,8 +170,14 @@ export class HeliosService extends TypertRemoteService {
     // Mid-stage lookup is only legacy recovery for runs created before intake
     // fetched facts at start. Never re-run it for pipelines that omitted the hook.
     this.recoverExternalContext = options.intakeHooks === undefined || this.intakeHooks.some(hook => hook.name === 'external-context')
+    this.approvals = new ApprovalOperations({
+      serialized: (agent, operation) => this.serialized(agent, operation),
+      read: (agent, runId) => this.read(agent, runId),
+      context: (agent, run) => this.approvalContext(agent, run),
+    })
     this.delivery = new DeliveryOperations({
       ctx,
+      drive: (agent, run) => this.drive(agent, run),
       store: this.store,
       language: () => this.language(),
       config: (agent, workspace) => this.config(agent, workspace),
@@ -173,10 +194,11 @@ export class HeliosService extends TypertRemoteService {
       config: (agent, workspace) => this.config(agent, workspace),
       workspaceFor: (agent, run) => this.workspaceFor(agent, run),
     })
-    ctx.effect(() => () => {
+    ctx.effect(() => async () => {
       this.stopping = true
       for (const entry of this.active.values()) entry.controller.abort()
-      this.delivery.close()
+      await Promise.allSettled([...this.active.values()].map(entry => entry.done))
+      await this.delivery.close()
       this.preflights.clear()
       this.preflightDone.clear()
       this.store.close()
@@ -212,18 +234,17 @@ export class HeliosService extends TypertRemoteService {
     return this.sessionStartOptions(agent)
   }
 
-  /** Local branches of the session workspace for the pre-start branch picker. */
-  async workspaceBranches(agent: Agent): Promise<{ currentBranch: string | null; branches: string[] }> {
-    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios session settings.')
+  /** Resolve only the root session's workspace and saved branch, never a client-supplied path. */
+  async workspaceBranches(agent: Agent): Promise<WorkspaceBranchesState> {
+    const { baseBranch } = this.sessionStartOptions(agent)
     const workspace = sessionCwd(this.ctx, agent)
-    const [current, list] = await Promise.all([
-      runGitResult(workspace, ['symbolic-ref', '--short', '-q', 'HEAD']),
-      runGitResult(workspace, ['for-each-ref', 'refs/heads', '--format=%(refname:short)', '--count=500']),
-    ])
-    const branches = [...new Set(list.ok ? list.stdout.split('\n').map(line => line.trim()).filter(Boolean) : [])]
-      .sort((left, right) => left.localeCompare(right))
-    const currentBranch = current.ok && current.stdout.trim() ? current.stdout.trim() : null
-    return { currentBranch, branches }
+    const isolation = !(this.options.isolationEnabled?.() ?? true) ? 'off' : this.options.isolationRequired?.() ? 'required' : 'optional'
+    let configuration: WorkspaceBranchesState['configuration'] = 'invalid'
+    try {
+      const config = this.config(agent, workspace)
+      if (config.workflows.default) configuration = config.untrusted.length || config.promptOverrides.length ? 'review' : 'valid'
+    } catch { /* Never send YAML, prompt text or parser diagnostics to the composer. */ }
+    return checkWorkspace({ workspace, checkedBranch: baseBranch, isolation, configuration })
   }
 
   /** The workspace captured by a run, or the session's current directory for host-level operations. */
@@ -431,31 +452,13 @@ export class HeliosService extends TypertRemoteService {
     const run = runId ? this.store.get(String(agent.session.id), runId) : this.store.latest(String(agent.session.id))
     if (!run) throw new Error(runId ? `Unknown run: ${runId}` : 'No Helios run in this session.')
     this.parents.set(run.id, agent)
-    this.recoverInterruptedPublish(agent, run)
-    if (reconcileInterruptedIntegration(run, this.delivery.hasActiveFix(run.id))) this.store.save(agent, run)
+    this.approvals.recoverInterruptedPublish(agent, run)
+    if (!this.store.foreignIntegrationActive(run) && reconcileInterruptedIntegration(run, this.delivery.hasActiveFix(run.id))) this.store.save(agent, run)
+    const deliveryToken = deliveryTokenFor(run)
+    if (deliveryToken) run.deliveryToken = deliveryToken
+    else delete run.deliveryToken
     this.pump()
     return run
-  }
-
-  private recoverInterruptedPublish(agent: Agent, run: RunSnapshot): void {
-    const publish = run.publish
-    if (publish?.status !== 'publishing') return
-    const startedAt = Date.parse(publish.checkedAt)
-    const timeoutMs = this.config(agent, this.workspaceFor(agent, run)).publish.timeoutMs
-    if (Number.isFinite(startedAt) && Date.now() - startedAt <= timeoutMs * 4 + 5000) return
-    run.publish = {
-      ...publish,
-      status: 'failed',
-      reason: 'Interface publishing was interrupted. Verify the target document and approve again; an already-written matching contract will be reused.',
-      checkedAt: new Date().toISOString(),
-    }
-    this.store.save(agent, run)
-  }
-
-  private assertPublishingSettled(run: RunSnapshot): void {
-    if (run.publish?.status === 'publishing') {
-      throw new Error('Interface publishing is in progress; wait for it to finish before changing the approval or run state.')
-    }
   }
 
   async get(agent: Agent, runId?: string): Promise<RunSnapshot> {
@@ -480,10 +483,61 @@ export class HeliosService extends TypertRemoteService {
     return this.store.listAllItems(query)
   }
 
+  async runCenterPage(agent: Agent, query?: RunQuery) {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
+    return this.store.runCenterPage(query)
+  }
+
+  async evidence(agent: Agent, runId: string, before?: number) {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
+    return this.store.evidence(runId, before)
+  }
+
+  async activity(agent: Agent, query: ActivityQuery) {
+    return activityPreview(await this.evidence(agent, query.runId, query.before))
+  }
+
+  async pilot(agent: Agent, query: PilotQuery): Promise<PilotReport> {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
+    return this.store.pilot(query)
+  }
+
+  async effort(agent: Agent, query: EffortQuery): Promise<EffortReport> {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios effort records.')
+    return this.store.effort(query)
+  }
+
+  async quality(agent: Agent, query: QualityQuery): Promise<QualityReport> {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios quality records.')
+    return this.store.quality(query)
+  }
+
+  async dueReviews(agent: Agent, after?: string) {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios quality records.')
+    return this.store.dueReviews(after)
+  }
+
+  async cohort(agent: Agent, query: CohortQuery): Promise<CohortResult> {
+    if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios pilot cohorts.')
+    return this.store.cohort(query)
+  }
+
+  async deletionImpact(agent: Agent, runId: string) {
+    const run = await this.inspectRun(agent, runId)
+    this.assertDeletable(run)
+    return this.store.deletionImpact(runId)
+  }
+
   async inspectRun(agent: Agent, runId: string): Promise<RunSnapshot> {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
     const run = this.store.getGlobal(runId)
     if (!run) throw new Error(`Unknown run: ${runId}`)
+    const token = approvalTokenFor(run)
+    if (token) run.approvalToken = token
+    else delete run.approvalToken
+    const deliveryToken = deliveryTokenFor(run)
+    if (deliveryToken) run.deliveryToken = deliveryToken
+    else delete run.deliveryToken
     return run
   }
 
@@ -575,40 +629,40 @@ export class HeliosService extends TypertRemoteService {
     return this.delivery.integrationDeps(agent, run)
   }
 
-  async rebase(agent: Agent, runId?: string, branches?: string[]): Promise<RunSnapshot> {
-    return this.delivery.rebase(agent, runId, branches)
+  async rebase(agent: Agent, runId: string | undefined, branches: string[] | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.rebase(agent, runId, branches, expectedToken)
   }
 
-  async revalidate(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.delivery.revalidate(agent, runId)
+  async revalidate(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.revalidate(agent, runId, expectedToken)
   }
 
   async refreshBranches(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.delivery.refreshBranches(agent, runId)
   }
 
-  async merge(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.delivery.merge(agent, runId)
+  async merge(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.merge(agent, runId, expectedToken)
   }
 
-  async abort(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.delivery.abort(agent, runId)
+  async abort(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.abort(agent, runId, expectedToken)
   }
 
   async refreshChanges(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.delivery.refreshChanges(agent, runId)
   }
 
-  async fix(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.delivery.fix(agent, runId)
+  async fix(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.fix(agent, runId, expectedToken)
   }
 
-  async apply(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.delivery.apply(agent, runId)
+  async apply(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.apply(agent, runId, expectedToken)
   }
 
-  async discard(agent: Agent, runId?: string): Promise<RunSnapshot> {
-    return this.delivery.discard(agent, runId)
+  async discard(agent: Agent, runId: string | undefined, expectedToken: string | undefined): Promise<RunSnapshot> {
+    return this.delivery.discard(agent, runId, expectedToken)
   }
 
   /** Refresh the changed-file list in the background, still through the queue. */
@@ -621,7 +675,7 @@ export class HeliosService extends TypertRemoteService {
   async pause(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      this.assertPublishingSettled(run)
+      assertPublishingSettled(run)
       if (run.status !== 'running' && run.status !== 'waiting_approval') throw new Error(`Cannot pause a ${run.status} run.`)
       run.status = 'paused'
       delete run.error
@@ -638,7 +692,7 @@ export class HeliosService extends TypertRemoteService {
   async cancel(agent: Agent, runId?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      this.assertPublishingSettled(run)
+      assertPublishingSettled(run)
       if (['completed', 'cancelled', 'failed'].includes(run.status)) throw new Error(`Cannot cancel a ${run.status} run.`)
       run.status = 'cancelled'
       const active = this.active.get(run.id)
@@ -651,14 +705,19 @@ export class HeliosService extends TypertRemoteService {
     })
   }
 
-  async delete(agent: Agent, runId?: string): Promise<RunSnapshot> {
+  private assertDeletable(run: RunSnapshot) {
+    if (!['completed', 'cancelled', 'failed'].includes(run.status)) throw new Error(`Cannot delete a ${run.status} run. Cancel it first.`)
+    if (run.deliveryState === 'pending') throw new Error('Apply or discard the isolated changes before deleting this run.')
+    if (run.integration?.rollback && (!run.integration.rollback.complete || run.integration.rollback.errors.length)) {
+      throw new Error('Recover the incomplete delivery rollback before deleting this run.')
+    }
+  }
+
+  async delete(agent: Agent, runId: string, deletionToken?: string): Promise<RunSnapshot> {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
-      if (!['completed', 'cancelled', 'failed'].includes(run.status)) throw new Error(`Cannot delete a ${run.status} run. Cancel it first.`)
-      if (run.deliveryState === 'pending') throw new Error('Apply or discard the isolated changes before deleting this run.')
-      if (run.integration?.rollback && (!run.integration.rollback.complete || run.integration.rollback.errors.length)) {
-        throw new Error('Recover the incomplete delivery rollback before deleting this run.')
-      }
+      this.assertDeletable(run)
+      const checkedToken = this.store.checkDeletion(run.id, deletionToken)
       try {
         // Idempotent: worktrees already removed by apply/discard are skipped,
         // while a cleanup that failed during apply is retried here.
@@ -667,7 +726,7 @@ export class HeliosService extends TypertRemoteService {
         throw new Error(`Cannot delete this run because its isolated worktrees could not be removed: ${error instanceof Error ? error.message : String(error)}`)
       }
       run.deletedAt = new Date().toISOString()
-      this.store.save(agent, run)
+      this.store.save(agent, run, { deletionToken: checkedToken })
       this.parents.delete(run.id)
       await rm(stageArtifactDirectory(run.id), { recursive: true, force: true }).catch(error =>
         this.ctx.logger.warn('Helios could not remove artifacts for %s: %o', run.id, error))
@@ -680,7 +739,11 @@ export class HeliosService extends TypertRemoteService {
       const run = await this.read(agent, runId)
       if (run.status !== 'paused') throw new Error(`Cannot resume a ${run.status} run.`)
       let normalizedFeedback = normalizeFeedback(feedback)
-      if (normalizedFeedback?.split(/\s+/, 1)[0] === '--allow-original') {
+      const baselinePause = Boolean(run.baselineBlock)
+      if (baselinePause || /^--(?:refresh-)?baseline(?:\s|$)/.test(normalizedFeedback ?? '')) {
+        confirmBaseline(run, normalizedFeedback)
+        normalizedFeedback = undefined
+      } else if (normalizedFeedback?.split(/\s+/, 1)[0] === '--allow-original') {
         if (!run.isolationBlockedPaths?.length || !run.isolationBlockId || normalizedFeedback !== `--allow-original ${run.isolationBlockId}`) {
           throw new Error('Stale or incomplete isolation consent. Review the current pause and use its --allow-original command.')
         }
@@ -691,17 +754,21 @@ export class HeliosService extends TypertRemoteService {
       }
       const stage = run.stages[run.currentStage]
       const definition = run.workflow.stages[run.currentStage]
+      const recovery = stageRecovery(run)
       const latest = stage?.history.findLast(execution => execution.output)?.output
-      const needsClarification = latest?.outcome === 'needs_clarification' && run.feedback === latest.artifact
+      const needsClarification = clarificationPause(run)
       // A custom workflow may map any outcome to `@pause`. Without resetting the
       // stage, resume reuses the completed output and immediately pauses again.
       const pausedByTransition = Boolean(definition && latest && definition.on[latest.outcome] === '@pause')
-      if (needsClarification && !normalizedFeedback) {
+      if (recovery && ['limit', 'cycle', 'discarded'].includes(recovery.kind)) {
+        throw new Error(`This run cannot be resumed after ${recovery.kind}; start a new run instead.`)
+      }
+      if ((needsClarification || recovery?.kind === 'target') && !normalizedFeedback) {
         throw new Error('Please answer the clarification questions before resuming.')
       }
-      const failure = run.isolationBlockedPaths?.length ? undefined : run.error
-      if (failure && definition && stage && stage.status !== 'waiting_approval') {
-        definition.maxVisits = Math.min(100, Math.max(definition.maxVisits, stage.visits + 1))
+      const failure = baselinePause || run.isolationBlockedPaths?.length ? undefined : run.error
+      if (failure && definition && stage && recovery?.kind !== 'carry' && stage.status !== 'waiting_approval') {
+        definition.maxVisits = Math.min(stageAttemptLimit, Math.max(definition.maxVisits, stage.visits + 1))
       }
       if (normalizedFeedback) run.feedback = normalizedFeedback
       // A fresh child starts without the failed attempt's conversation. Give it
@@ -727,7 +794,10 @@ export class HeliosService extends TypertRemoteService {
       const definition = run.workflow.stages[run.currentStage]
       const stage = run.stages[run.currentStage]
       if (!definition || !stage) throw new Error(`Unknown workflow stage: ${run.currentStage}`)
-      if (stage.visits >= 100) throw new Error('Stage attempt limit (100) reached; start a new run instead.')
+      const recovery = stageRecovery(run)
+      if (recovery && ['limit', 'cycle', 'discarded'].includes(recovery.kind)) {
+        throw new Error(`This failed run cannot be retried after ${recovery.kind}; start a new run instead.`)
+      }
       const normalizedFeedback = normalizeFeedback(feedback)
       if (normalizedFeedback) run.feedback = normalizedFeedback
       else if (run.error) run.feedback = run.error
@@ -748,45 +818,25 @@ export class HeliosService extends TypertRemoteService {
    * only a person can decide to finish without a testing verdict.
    */
   async skip(agent: Agent, feedback?: string, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      this.assertPublishingSettled(run)
-      return skipTesting(this.approvalContext(agent, run), feedback)
-    })
+    return this.approvals.skip(agent, feedback, runId)
   }
 
-  async clarify(agent: Agent, feedback: string, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      this.assertPublishingSettled(run)
-      if (run.status !== 'waiting_approval') throw new Error(`Cannot record clarifications for a ${run.status} run.`)
-      if (!run.clarifications.length) throw new Error('This run has no clarification choices to record.')
-      applyClarificationAnswers(run.clarifications, feedback)
-      run.feedback = formatClarificationFeedback(run.clarifications, this.language())
-      this.store.save(agent, run)
-      return run
-    })
+  async clarify(agent: Agent, feedback: string, runId: string, expectedToken: string, requestRework = false): Promise<RunSnapshot> {
+    return this.approvals.clarify(agent, feedback, runId, expectedToken, requestRework)
   }
 
-  async reject(agent: Agent, feedback: string, runId?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      this.assertPublishingSettled(run)
-      return rejectApproval(this.approvalContext(agent, run), feedback)
-    })
+  async reject(agent: Agent, feedback: string, runId: string, expectedToken: string): Promise<RunSnapshot> {
+    return this.approvals.reject(agent, feedback, runId, expectedToken)
   }
 
-  async approve(agent: Agent, runId?: string, feedback?: string): Promise<RunSnapshot> {
-    return this.serialized(agent, async () => {
-      const run = await this.read(agent, runId)
-      this.assertPublishingSettled(run)
-      return approveApproval(this.approvalContext(agent, run), feedback)
-    })
+  async approve(agent: Agent, runId: string, feedback: string | undefined, expectedToken: string, acknowledged?: string[]): Promise<RunSnapshot> {
+    return this.approvals.approve(agent, runId, feedback, expectedToken, acknowledged)
   }
 
   private applyTarget(agent: Agent, run: RunSnapshot, target: string): void {
     if (target === '@complete') {
       run.status = 'completed'
+      run.workflowCompletedAt = new Date().toISOString()
     } else if (target === '@pause') {
       run.status = 'paused'
     } else if (target === '@fail') {
@@ -884,8 +934,11 @@ export class HeliosService extends TypertRemoteService {
       const definition = run.workflow.stages[stageId]
       const stage = run.stages[stageId]
       if (!definition || !stage) throw new Error(`Unknown workflow stage: ${stageId}`)
-      // A human skip is permanent for this run: a custom workflow that leads
-      // back into the skipped stage must not run it again.
+      // A prior manual skip cannot waive a later escalation to L4.
+      if (stage.skip && definition.enabled && run.risk?.level === 'L4') {
+        delete stage.skip
+        stage.status = 'pending'
+      }
       if (stage.skip) {
         if (appliedSkips.has(stageId)) {
           run.status = 'failed'
@@ -917,7 +970,9 @@ export class HeliosService extends TypertRemoteService {
       if (!output) {
         if (stage.visits >= definition.maxVisits) {
           run.status = 'failed'
-          run.error = isTestingStageId(run, stageId)
+          run.error = stage.visits >= stageAttemptLimit
+            ? `Stage ${stageId} reached the attempt limit (${stageAttemptLimit}); start a new run with the retained context instead.`
+            : isTestingStageId(run, stageId) && run.risk?.level !== 'L4' && definition.skipTo !== stageId
             ? `Stage ${stageId} reached maxVisits=${definition.maxVisits}; retry to add one attempt, use /helios skip to finish without a testing verdict, or start a new run.`
             : `Stage ${stageId} reached maxVisits=${definition.maxVisits}; retry to add one attempt or start a new run.`
           this.store.save(agent, run)
@@ -948,7 +1003,7 @@ export class HeliosService extends TypertRemoteService {
         // An explicit all-baseline/excluded selection means there is no code
         // target. Do not fall back to the primary checkout and spawn a design
         // child for a repository the requirements stage marked unchanged.
-        if ((output.repositoryRoles?.length ?? 0) > 0 && selectedPaths.length === 0) {
+        if (noChangeTarget(output) && selectedPaths.length === 0) {
           stage.status = 'pending'
           run.status = 'paused'
           run.error = 'Requirements selected no change repositories; nothing to design. Add a change target in feedback and resume, or cancel the run.'
@@ -966,7 +1021,7 @@ export class HeliosService extends TypertRemoteService {
       const deferredGate = output.acceptanceCriteria.some(criterion => criterion.status === 'deferred')
         && ((isReviewStage(stageId, preset, definition.kind) && output.outcome === 'approved')
           || (isTestingStage(stageId, preset, definition.kind) && output.outcome === 'passed'))
-      if (deferredGate || approvalGateApplies(definition, output.outcome)) {
+      if (deferredGate || approvalGateApplies(definition, output.outcome) || riskGateApplies(run, definition.on[output.outcome])) {
         stage.status = 'waiting_approval'
         run.status = 'waiting_approval'
         this.store.save(agent, run)
@@ -1006,7 +1061,7 @@ export class HeliosService extends TypertRemoteService {
     if (stage.history.length >= maxStageHistory) {
       const removed = stage.history.splice(0, stage.history.length - maxStageHistory + 1)
       if (run.preflight && removed.length) {
-        run.preflight.warnings = [...new Set([...run.preflight.warnings, `阶段 ${stageId} 历史执行超过 ${maxStageHistory} 条，已丢弃 ${removed.length} 条最旧记录。`])]
+        run.preflight.warnings = [...new Set([...run.preflight.warnings, `阶段 ${stageId} 仅展示最近 ${maxStageHistory} 次执行；更早的证据可通过 /helios evidence ${run.id} 查看。`])]
       }
     }
     const previousExecution = stage.history.at(-1)
@@ -1015,6 +1070,7 @@ export class HeliosService extends TypertRemoteService {
       : undefined
     const execution: StageExecution = {
       attempt: stage.visits,
+      usage: emptyUsage(),
       status: 'running',
       repositoryExecutions: [],
       repositoryRevisions: {},
@@ -1038,16 +1094,21 @@ export class HeliosService extends TypertRemoteService {
       return true
     }
     try {
+      const config = this.config(agent, this.workspaceFor(agent, run))
+      const stageEntry = { ...entry, tokenPrices: config.tokenPricesUsdPerMillion }
       await runBeforeStageHooks(this.beforeStageHooks, {
         run,
         stageId,
-        config: this.config(agent, this.workspaceFor(agent, run)),
+        config,
         language: this.language(),
       })
+      // Freeze one policy for every repository/batch in this attempt. Later
+      // changes to the diff affect the next attempt, not the historical policy.
+      execution.risk = assessRisk(run)
       await writeRunContextArtifact(run)
       if (await returnToDevelopment()) return false
       await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
-        await this.executor.executeRepository(entry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
+        await this.executor.executeRepository(stageEntry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
       }, entry.controller.signal)
       const outputs = execution.repositoryExecutions.flatMap(item => item.output ? [item.output] : [])
       if (outputs.length !== targets.length) throw new Error(`Stage ${stageId} did not produce output for every repository.`)
@@ -1085,26 +1146,41 @@ export class HeliosService extends TypertRemoteService {
         }
       }
       execution.output = aggregated.output
+      if (kind === 'testing' && execution.output.outcome === 'passed') {
+        // Include signals first observed in the new output. Check every row,
+        // even if the aggregated display has clipped the list to 50 checks.
+        const risk = assessRisk(run)
+        const missing = missingRiskChecks(risk, outputs.flatMap(output => output.checks))
+        if (missing.length) {
+          // Keep per-repository diagnostics, not a passing aggregate verdict.
+          run.risk = risk
+          delete execution.output
+          const tags = missing.map(reason => `[risk:${reason}]`).join(', ')
+          throw new Error(pick(this.language(),
+            `L4 专项检查缺失或未通过：${tags}。请恢复测试，执行对应命令并以这些标记开头记录检查。`,
+            `Missing or unsuccessful L4 checks: ${tags}. Resume testing, run the relevant commands and prefix each check name with its tag.`))
+        }
+      }
       if (!await writeStageArtifact(run.id, stageId, execution.attempt, execution.output.artifact)) {
         this.ctx.logger.warn('Helios could not persist the stage artifact for %s/%s', run.id, stageId)
       }
       if (aggregated.warnings.length && run.preflight) {
         run.preflight.warnings = [...new Set([...run.preflight.warnings, ...aggregated.warnings])]
       }
-      execution.status = 'completed'
       const firstChildId = execution.repositoryExecutions[0]?.childSessionId
       if (firstChildId) execution.childSessionId = firstChildId
       execution.repositoryRevisions = Object.fromEntries(execution.repositoryExecutions.flatMap(item => item.revision ? [[item.sourcePath, item.revision]] : []))
       const revision = execution.repositoryExecutions[0]?.revision
       if (revision) execution.revision = revision
-      execution.endedAt = new Date().toISOString()
-      stage.status = 'completed'
-      this.store.save(agent, run)
-      // Review must never race the change collection and silently skip its
-      // coverage check. Capture the real file list before advancing the stage.
+      // Change collection can still fail. Do not seal this attempt as completed
+      // until all fallible stage work has finished.
       if (isDevelopmentStage(stageId, profile.preset, definition.kind)) {
         await refreshChanges(run, this.integrationDeps(agent, run), { throwOnError: true })
       }
+      execution.status = 'completed'
+      execution.endedAt = new Date().toISOString()
+      stage.status = 'completed'
+      this.store.save(agent, run)
       return true
     } catch (error) {
       execution.status = 'failed'

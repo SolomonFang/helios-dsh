@@ -75,6 +75,12 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   const fullArtifact = executions.map(item => `${zh ? '## 仓库：' : '## Repository: '}${item.sourcePath}\n\n${item.output?.artifact ?? (zh ? '无产物' : 'no artifact')}`).join('\n\n---\n\n')
   const allFindings = executions.flatMap(item => item.output?.findings.map(finding => ({ ...finding, repository: item.sourcePath })) ?? [])
   const allChecks = executions.flatMap(item => item.output?.checks.map(check => ({ ...check, repository: item.sourcePath })) ?? [])
+  // Preserve a witness for each risk in the bounded aggregate and journal.
+  if (allChecks.length > 50) {
+    const first = new Set(['access', 'money', 'migration', 'sensitive'].map(reason =>
+      allChecks.find(check => check.name.startsWith(`[risk:${reason}]`))))
+    allChecks.sort((a, b) => Number(first.has(b)) - Number(first.has(a)))
+  }
   const repositoryPaths = [...new Set(outputs.flatMap(output => output.repositoryPaths))]
   const repositoryRoles = outputs.flatMap(output => output.repositoryRoles ?? [])
     .filter((entry, index, all) => all.findIndex(candidate => candidate.path === entry.path && candidate.role === entry.role) === index)

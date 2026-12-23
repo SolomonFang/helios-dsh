@@ -16,17 +16,20 @@ export function stageContextArtifactPath(runId: string): string {
   return join(stageArtifactDirectory(runId), 'requirement-context.md')
 }
 
-export async function writeRunContextArtifact(run: RunSnapshot): Promise<string | undefined> {
-  const sections = [
+export function runContextText(run: RunSnapshot): string {
+  return [
     `# Original task\n\n${run.task}`,
     run.externalContext ? `# External facts\n\n${run.externalContext.text}` : '',
     run.spec?.content ? `# PRD\n\n${run.spec.content}` : '',
     run.spec?.interfaceContent ? `# Interface design\n\n${run.spec.interfaceContent}` : '',
-  ].filter(Boolean)
+  ].filter(Boolean).join('\n\n---\n\n')
+}
+
+export async function writeRunContextArtifact(run: RunSnapshot): Promise<string | undefined> {
   const path = stageContextArtifactPath(run.id)
   try {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-    await writeFile(path, sections.join('\n\n---\n\n'), { mode: 0o600 })
+    await writeFile(path, runContextText(run), { mode: 0o600 })
     return path
   } catch {
     return undefined

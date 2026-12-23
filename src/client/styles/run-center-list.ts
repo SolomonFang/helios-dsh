@@ -104,10 +104,6 @@ export const runCenterListStyles = `
   gap: 6px;
   cursor: pointer;
 }
-.helios-run-center-filters button[data-active='true'] {
-  border-color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
-  color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
-}
 .helios-run-center-empty {
   display: grid;
   justify-items: center;

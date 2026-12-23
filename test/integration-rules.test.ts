@@ -1,14 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  abortAvailability,
   changesVisibility,
-  discardAvailability,
-  fixAvailability,
+  deliveryDecision,
   integrationBlockMessage,
-  integrationNoticeKind,
-  mergeAvailability,
-  rebaseAvailability,
-  revalidateAvailability,
 } from '../src/integration-rules.js'
 import type { RepositoryTarget, RunSnapshot } from '../src/domain.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -32,20 +26,69 @@ function completedRun(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
 }
 
 describe('button availability', () => {
-  it('enables rebase, merge and discard for a completed isolated delivery', () => {
-    const run = completedRun()
-    expect(rebaseAvailability(run)).toEqual({ enabled: true })
-    expect(mergeAvailability(run)).toEqual({ enabled: true })
-    expect(discardAvailability(run)).toEqual({ enabled: true })
-    expect(abortAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
-    expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
+  it('requires current results and the exact decision for every mandatory check, including renamed stages', () => {
+    const run = completedRun({ repositoryTargets: [{ ...target, checkpointed: true, deliveryHead: 'B' }] })
+    const repositoryRevisions = { [target.sourcePath]: 'B' }
+    const output = { outcome: 'passed', summary: 'checks', artifact: 'details', findings: [], checks: [], acceptanceCriteria: [], repositoryPaths: [] }
+    run.workflow.stages.qa = { ...run.workflow.stages.testing!, kind: 'testing' }
+    delete run.workflow.stages.testing
+    run.workflow.stages.review!.on.approved = 'qa'
+    run.stages.qa = { status: 'completed', visits: 2, history: [makeExecution(2, { repositoryRevisions, output })] }
+    expect(deliveryDecision(run).actions.merge.reason).toBe('verificationRequired')
+    run.stages.review!.history.push(makeExecution(1, { repositoryRevisions, output: { ...output, outcome: 'approved' } }))
+    expect(deliveryDecision(run).actions.merge.reason).toBe('verificationRequired')
+    const approval = { stage: 'qa', attempt: 1, action: 'approved' as const, outcome: 'passed', target: '@complete', decidedAt: run.updatedAt, repositoryRevisions }
+    run.approvalHistory.push(approval)
+    expect(deliveryDecision(run).actions.merge.reason).toBe('verificationRequired')
+    run.approvalHistory.push({ ...approval, attempt: 2 })
+    expect(deliveryDecision(run).actions.merge.enabled).toBe(true)
+    run.stages.qa.skip = { target: '@complete', at: run.updatedAt }
+    expect(deliveryDecision(run).actions.merge.reason).toBe('verificationRequired')
+    expect(deliveryDecision(run).actions.revalidate.enabled).toBe(true)
   })
 
-  it('rebases checkpointed deliveries and requires confirmation only when content changed', () => {
+  it('never treats completion alone as L4 acceptance, even outside checkpointed repositories', () => {
+    const run = completedRun({ risk: { level: 'L4', reasons: ['access'] } })
+    expect(deliveryDecision(run)).toMatchObject({ attention: 'verify', actions: {
+      merge: { enabled: false, reason: 'verificationRequired' }, discard: { enabled: true },
+    } })
+  })
+
+  it('enables rebase, merge and discard for a completed isolated delivery', () => {
+    const run = completedRun({ risk: { level: 'L3', reasons: ['incomplete'] } })
+    const snapshot = structuredClone(run)
+    const { actions, attention, risk, recoveryActions } = deliveryDecision(run)
+    expect(attention).toBe('apply')
+    expect(risk).toEqual(run.risk)
+    expect(recoveryActions).toEqual([])
+    expect(actions.rebase).toEqual({ enabled: true })
+    expect(actions.merge).toEqual({ enabled: true })
+    expect(actions.discard).toEqual({ enabled: true })
+    expect(actions.abort).toEqual({ enabled: false, reason: 'noActiveOperation' })
+    expect(actions.fix).toEqual({ enabled: false, reason: 'noActiveOperation' })
+    expect(run).toEqual(snapshot)
+  })
+
+  it('protects an interrupted abort journal even before a rollback result is recorded', () => {
+    const run = completedRun({ integration: {
+      status: 'aborted', action: 'merge', attempt: 1, conflicts: [], fixAttempts: [],
+      resumePoints: [{ action: 'merge', sourcePath: target.sourcePath, worktree: target.path,
+        copiedFiles: [], recordedAt: '2026-12-01T00:00:00.000Z', patchState: 'started' }],
+    } })
+    const { actions, attention, notice, recoveryActions } = deliveryDecision(run)
+    expect(attention).toBe('recover')
+    expect(notice).toBe('mergeFailed')
+    expect(recoveryActions).toEqual(['abort'])
+    for (const [name, result] of Object.entries(actions)) {
+      expect(result).toEqual(name === 'abort' ? { enabled: true } : { enabled: false, reason: 'recoveryRequired' })
+    }
+  })
+
+  it('requires missing verification or pending rebase confirmation before applying', () => {
     const run = completedRun({ repositoryTargets: [{ ...target, checkpointed: true }] })
-    expect(rebaseAvailability(run)).toEqual({ enabled: true })
-    expect(mergeAvailability(run)).toEqual({ enabled: true })
-    expect(revalidateAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
+    expect(deliveryDecision(run).actions.rebase).toEqual({ enabled: true })
+    expect(deliveryDecision(run).actions.merge).toEqual({ enabled: false, reason: 'verificationRequired' })
+    expect(deliveryDecision(run).actions.revalidate).toEqual({ enabled: true })
 
     const pending = completedRun({
       repositoryTargets: [{
@@ -55,44 +98,54 @@ describe('button availability', () => {
           fromHead: 'old',
           toHead: 'new',
           contentChanged: true,
+          requiresChecks: true,
           recordedAt: '2026-12-01T00:00:00.000Z',
         },
       }],
     })
-    expect(rebaseAvailability(pending)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
-    expect(mergeAvailability(pending)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
-    expect(revalidateAvailability(pending)).toEqual({ enabled: true })
+    expect(deliveryDecision(pending).actions.rebase).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+    expect(deliveryDecision(pending).actions.merge).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+    expect(deliveryDecision(pending).actions.revalidate).toEqual({ enabled: true })
     expect(integrationBlockMessage('reapprovalRequired', 'merge')).toContain('confirmed')
   })
 
   it('blocks everything until the run completes', () => {
     const run = makeRun({ status: 'running', repositoryTargets: [target] })
-    expect(rebaseAvailability(run).reason).toBe('runNotCompleted')
-    expect(mergeAvailability(run).reason).toBe('runNotCompleted')
-    expect(discardAvailability(run).reason).toBe('runNotCompleted')
+    expect(deliveryDecision(run).actions.rebase.reason).toBe('runNotCompleted')
+    expect(deliveryDecision(run).actions.merge.reason).toBe('runNotCompleted')
+    expect(deliveryDecision(run).actions.discard.reason).toBe('runNotCompleted')
   })
 
   it('reports missing isolation with a readable reason', () => {
     const run = completedRun({ deliveryState: undefined, repositoryTargets: [{ sourcePath: '/repo/source', path: '/repo/source', isolated: false }] })
-    expect(rebaseAvailability(run)).toEqual({ enabled: false, reason: 'noIsolation' })
-    expect(mergeAvailability(run)).toEqual({ enabled: false, reason: 'noIsolation' })
-    expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
-    expect(abortAvailability(run)).toEqual({ enabled: false, reason: 'noIsolation' })
+    expect(deliveryDecision(run).actions.rebase).toEqual({ enabled: false, reason: 'noIsolation' })
+    expect(deliveryDecision(run).actions.merge).toEqual({ enabled: false, reason: 'noIsolation' })
+    expect(deliveryDecision(run).actions.fix).toEqual({ enabled: false, reason: 'noIsolation' })
+    expect(deliveryDecision(run).actions.abort).toEqual({ enabled: false, reason: 'noIsolation' })
   })
 
   it('reports applied and discarded deliveries', () => {
-    expect(rebaseAvailability(completedRun({ deliveryState: 'applied' }))).toEqual({ enabled: false, reason: 'deliveryApplied' })
-    expect(mergeAvailability(completedRun({ deliveryState: 'discarded' }))).toEqual({ enabled: false, reason: 'deliveryDiscarded' })
-    expect(discardAvailability(completedRun({ deliveryState: 'applied' }))).toEqual({ enabled: false, reason: 'deliveryApplied' })
+    for (const deliveryState of ['applied', 'discarded'] as const) {
+      const decision = deliveryDecision(completedRun({
+        deliveryState,
+        integration: { action: 'rebase', status: 'conflict', attempt: 1, conflicts: [], fixAttempts: [] },
+      }))
+      expect(decision.attention).toBeUndefined()
+      expect(decision.notice).toBe('none')
+      expect(decision.recoveryActions).toEqual([])
+      for (const action of Object.values(decision.actions)) {
+        expect(action).toEqual({ enabled: false, reason: deliveryState === 'applied' ? 'deliveryApplied' : 'deliveryDiscarded' })
+      }
+    }
   })
 
   it('gates on an operation in progress', () => {
     const run = completedRun({ integration: { action: 'rebase', status: 'rebasing', attempt: 1, conflicts: [], fixAttempts: [] } })
-    expect(rebaseAvailability(run).reason).toBe('operationInProgress')
-    expect(mergeAvailability(run).reason).toBe('operationInProgress')
-    expect(discardAvailability(run).reason).toBe('operationInProgress')
-    expect(fixAvailability(run).reason).toBe('operationInProgress')
-    expect(abortAvailability(run).reason).toBe('operationInProgress')
+    expect(deliveryDecision(run).actions.rebase.reason).toBe('operationInProgress')
+    expect(deliveryDecision(run).actions.merge.reason).toBe('operationInProgress')
+    expect(deliveryDecision(run).actions.discard.reason).toBe('operationInProgress')
+    expect(deliveryDecision(run).actions.fix.reason).toBe('operationInProgress')
+    expect(deliveryDecision(run).actions.abort.reason).toBe('operationInProgress')
   })
 
   it('offers AI fix and cancel edit for a rebase conflict', () => {
@@ -105,10 +158,10 @@ describe('button availability', () => {
         fixAttempts: [],
       },
     })
-    expect(rebaseAvailability(run)).toEqual({ enabled: false, reason: 'resolveConflictFirst' })
-    expect(mergeAvailability(run)).toEqual({ enabled: false, reason: 'resolveConflictFirst' })
-    expect(fixAvailability(run)).toEqual({ enabled: true })
-    expect(abortAvailability(run)).toEqual({ enabled: true })
+    expect(deliveryDecision(run).actions.rebase).toEqual({ enabled: false, reason: 'resolveConflictFirst' })
+    expect(deliveryDecision(run).actions.merge).toEqual({ enabled: false, reason: 'resolveConflictFirst' })
+    expect(deliveryDecision(run).actions.fix).toEqual({ enabled: true })
+    expect(deliveryDecision(run).actions.abort).toEqual({ enabled: true })
   })
 
   it('stops offering AI fix after the attempt limit', () => {
@@ -125,17 +178,17 @@ describe('button availability', () => {
         ],
       },
     })
-    expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'fixLimitReached' })
+    expect(deliveryDecision(run).actions.fix).toEqual({ enabled: false, reason: 'fixLimitReached' })
   })
 
   it('allows retrying a failed merge but not an AI fix', () => {
     const run = completedRun({
       integration: { action: 'merge', status: 'failed', attempt: 1, conflicts: [], fixAttempts: [] },
     })
-    expect(mergeAvailability(run)).toEqual({ enabled: true })
-    expect(rebaseAvailability(run)).toEqual({ enabled: true })
-    expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'noActiveOperation' })
-    expect(abortAvailability(run)).toEqual({ enabled: true })
+    expect(deliveryDecision(run).actions.merge).toEqual({ enabled: true })
+    expect(deliveryDecision(run).actions.rebase).toEqual({ enabled: true })
+    expect(deliveryDecision(run).actions.fix).toEqual({ enabled: false, reason: 'noActiveOperation' })
+    expect(deliveryDecision(run).actions.abort).toEqual({ enabled: true })
   })
 })
 
@@ -196,7 +249,7 @@ describe('changes visibility', () => {
 describe('integration notice', () => {
   it('maps every integration status to a notice kind', () => {
     const kindOf = (status: 'rebasing' | 'merging' | 'fixing' | 'conflict' | 'failed' | 'succeeded' | 'aborted' | 'idle') =>
-      integrationNoticeKind(completedRun({ integration: { action: 'rebase', status, attempt: 1, conflicts: [], fixAttempts: [] } }))
+      deliveryDecision(completedRun({ integration: { action: 'rebase', status, attempt: 1, conflicts: [], fixAttempts: [] } })).notice
     expect(kindOf('rebasing')).toBe('inProgress')
     expect(kindOf('merging')).toBe('inProgress')
     expect(kindOf('fixing')).toBe('inProgress')
@@ -211,10 +264,10 @@ describe('integration notice', () => {
     const rebase = completedRun({ integration: { action: 'rebase', status: 'failed', attempt: 1, conflicts: [], fixAttempts: [] } })
     const merge = completedRun({ integration: { action: 'merge', status: 'failed', attempt: 1, conflicts: [], fixAttempts: [] } })
     const legacy = completedRun({ integration: { status: 'failed', attempt: 1, conflicts: [], fixAttempts: [] } })
-    expect(integrationNoticeKind(rebase)).toBe('rebaseFailed')
-    expect(integrationNoticeKind(merge)).toBe('mergeFailed')
+    expect(deliveryDecision(rebase).notice).toBe('rebaseFailed')
+    expect(deliveryDecision(merge).notice).toBe('mergeFailed')
     // Records written before the action was tracked keep the previous wording.
-    expect(integrationNoticeKind(legacy)).toBe('mergeFailed')
+    expect(deliveryDecision(legacy).notice).toBe('mergeFailed')
   })
 
   it('reports a failed conflict fix as fixFailed', () => {
@@ -227,13 +280,13 @@ describe('integration notice', () => {
         fixAttempts: [{ status: 'failed', startedAt: '2026-12-01T00:00:00.000Z', error: 'boom' }],
       },
     })
-    expect(integrationNoticeKind(run)).toBe('fixFailed')
+    expect(deliveryDecision(run).notice).toBe('fixFailed')
   })
 
   it('returns an actionable host message for every reason', () => {
     expect(integrationBlockMessage('noIsolation', 'rebase')).toMatch(/no isolated worktree/)
-    expect(integrationBlockMessage('resolveConflictFirst', 'merge')).toMatch(/AI fix or cancel/)
+    expect(integrationBlockMessage('resolveConflictFirst', 'merge')).toMatch(/conflict or cancel/)
     expect(integrationBlockMessage('operationInProgress', 'fix')).toMatch(/still running/)
-    expect(integrationBlockMessage(undefined, 'abort')).toMatch(/Cannot abort/)
+    expect(integrationBlockMessage('noActiveOperation', 'abort')).toMatch(/Cannot abort/)
   })
 })

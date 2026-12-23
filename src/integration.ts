@@ -1,17 +1,19 @@
 import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { agentStopDetail, errorMessage } from './agent-failure.js'
 import type { AgentDefinition, ChangeList, IntegrationAction, IntegrationResumePoint, IntegrationState, RepositoryTarget, RunSnapshot } from './domain.js'
 import { collectRunChanges } from './changes.js'
+import { nextEnabled, runStageKind } from './stage-kind.js'
+import { verificationRoute } from './verification.js'
 import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
 import { deliveryCommitMessage, deliveryRequirementId } from './delivery.js'
 import {
-  abortAvailability,
-  fixAvailability,
+  deliveryDecision,
+  deliveryRevalidationRequired,
   integrationBlockMessage,
+  integrationBusy,
   isolatedTargets,
-  mergeAvailability,
-  rebaseAvailability,
-  revalidateAvailability,
+  requireDeliveryAction,
 } from './integration-rules.js'
 import {
   abortRepositoryRebase,
@@ -209,41 +211,20 @@ async function selectRebaseBranches(targets: RepositoryTarget[], branches: strin
   }
 }
 
-/** Point recorded stage/approval revisions at the replayed commit. */
-function reanchorDeliveryRevisions(run: RunSnapshot, target: RepositoryTarget, fromHead: string, toHead: string): void {
-  if (fromHead === toHead) return
-  // `revision` is the first repository's revision in the decision/execution
-  // record. Only re-anchor it when this target really is that first repository,
-  // so another repository that happens to share the same commit SHA is untouched.
-  const primary = run.repositoryTargets[0]?.sourcePath
-  const reanchorPrimary = target.sourcePath === primary
-  for (const stage of Object.values(run.stages)) {
-    for (const execution of stage.history) {
-      if (execution.repositoryRevisions[target.sourcePath] === fromHead) {
-        execution.repositoryRevisions[target.sourcePath] = toHead
-      }
-      if (reanchorPrimary && execution.revision === fromHead) execution.revision = toHead
-      for (const item of execution.repositoryExecutions) {
-        if (item.sourcePath === target.sourcePath && item.revision === fromHead) item.revision = toHead
-      }
-    }
+/** Only development provenance can follow a replay. Tests and decisions cannot. */
+function derivesFromDevelopment(target: RepositoryTarget, revision: string | undefined): boolean {
+  if (!revision || !target.deliveryHead) return false
+  let head = target.deliveryHead
+  const transitions = [...(target.deliveryRebaseHistory ?? []), target.deliveryRebase]
+  for (const transition of transitions.reverse()) {
+    if (revision === head) return true
+    if (!transition || transition.toHead !== head || (transition.contentChanged && !transition.revalidatedAt)) return false
+    head = transition.fromHead
   }
-  for (const decision of run.approvalHistory) {
-    if (decision.repositoryRevisions[target.sourcePath] === fromHead) {
-      decision.repositoryRevisions[target.sourcePath] = toHead
-    }
-    if (reanchorPrimary && decision.revision === fromHead) decision.revision = toHead
-  }
+  return revision === head
 }
 
-/**
- * Record the outcome of a checkpointed delivery rebase.
- *
- * When the patch is unchanged the approval evidence stays valid and is
- * re-anchored to the new commit. Conflict resolution that changes the patch
- * leaves approvals pinned to the old commit and blocks apply until the user
- * confirms the rebase result.
- */
+/** Keep the original evidence even when the patch is byte-for-byte identical. */
 async function finalizeCheckpointedRebase(
   run: RunSnapshot,
   target: RepositoryTarget,
@@ -281,18 +262,18 @@ async function finalizeCheckpointedRebase(
   delete target.checkedOutBranch
   delete target.pendingDeliveryHead
   if (revisionAfter) target.deliveryBaseRevision = revisionAfter
+  if (target.deliveryRebase) (target.deliveryRebaseHistory ??= []).push(target.deliveryRebase)
   target.deliveryRebase = {
     fromHead: previousHead,
     ...(previousBase ? { fromBase: previousBase } : {}),
     toHead: newHead,
     toBase: sourceHead,
     contentChanged,
+    requiresChecks: previousHead !== newHead && (run.risk?.level === 'L4' || verificationRoute(run).length > 0),
     recordedAt: nowIso(deps),
   }
   if (contentChanged) {
     setMessage(state, `The rebase changed the approved delivery while resolving conflicts. Confirm the rebase result before applying: ${target.sourcePath}`)
-  } else {
-    reanchorDeliveryRevisions(run, target, previousHead, newHead)
   }
   return contentChanged
 }
@@ -311,8 +292,7 @@ export interface RebaseRunOptions {
  * explanation.
  */
 export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies, options: RebaseRunOptions = {}): Promise<void> {
-  const availability = rebaseAvailability(run)
-  if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'rebase'))
+  requireDeliveryAction(run, 'rebase')
   const state = ensureIntegration(run)
   state.action = 'rebase'
   state.status = 'rebasing'
@@ -499,13 +479,14 @@ function assertAuthorizedCommit(run: RunSnapshot, target: RepositoryTarget): voi
     const definition = run.workflow.stages[id]
     return execution && definition ? [{ id, execution, definition }] : []
   })
-  const development = executions.filter(({ id, definition }) => id === 'development' || run.agents[definition.agent]?.preset === 'helios-development')
+  const development = executions.filter(({ id }) => runStageKind(run, id) === 'development')
     .sort((a, b) => b.execution.startedAt.localeCompare(a.execution.startedAt))[0]
-  if (!development || development.execution.status !== 'completed' || development.execution.repositoryRevisions[target.sourcePath] !== target.deliveryHead) {
+  if (!development || development.execution.status !== 'completed' || !derivesFromDevelopment(target, development.execution.repositoryRevisions[target.sourcePath])) {
     throw new Error(`Delivery commit differs from the completed development checkpoint: ${target.sourcePath}`)
   }
   for (const { id, definition, execution } of executions) {
-    if (execution.startedAt < development.execution.startedAt || !definition.approval || !execution.output) continue
+    if (execution.startedAt < development.execution.startedAt || run.stages[id]?.skip) continue
+    if (!definition.approval || !execution.output) continue
     if (definition.approvalOn && !definition.approvalOn.includes(execution.output.outcome)) continue
     const decision = run.approvalHistory.findLast(item => item.stage === id && item.attempt === execution.attempt)
     if (decision?.action !== 'approved' || decision.repositoryRevisions[target.sourcePath] !== target.deliveryHead) {
@@ -516,8 +497,7 @@ function assertAuthorizedCommit(run: RunSnapshot, target: RepositoryTarget): voi
 
 /** Journal and apply either a reviewed fast-forward or a legacy working-tree patch. */
 export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
-  const availability = mergeAvailability(run)
-  if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'merge'))
+  requireDeliveryAction(run, 'merge')
   const targets = isolatedTargets(run)
   const state = ensureIntegration(run)
   const attempts = [...state.fixAttempts]
@@ -638,8 +618,10 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
  * their changes stay so the operation can be retried later.
  */
 export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
-  const availability = abortAvailability(run)
-  if (!availability.enabled && availability.reason !== 'noActiveOperation') {
+  const availability = deliveryDecision(run).actions.abort
+  if (!availability.enabled) {
+    // A repeated abort must preserve the journal of the completed rollback.
+    if (availability.reason === 'noActiveOperation' && run.integration?.status === 'aborted') return
     throw new Error(integrationBlockMessage(availability.reason, 'abort'))
   }
   const targets = isolatedTargets(run)
@@ -760,35 +742,63 @@ export async function abortRun(run: RunSnapshot, deps: IntegrationDependencies):
 export function reconcileInterruptedIntegration(run: RunSnapshot, activeFix: boolean): boolean {
   const state = run.integration
   const status = state?.status
-  if (!state || (status !== 'rebasing' && status !== 'merging' && status !== 'fixing')) return false
+  if (!state || !integrationBusy(status)) return false
   if (status === 'fixing' && activeFix) return false
   state.status = status === 'fixing' ? 'conflict' : 'failed'
   state.stage = 'interrupted'
   state.endedAt = new Date().toISOString()
   setMessage(state, status === 'fixing'
-    ? 'The conflict fix was interrupted before it finished. Retry AI fix or cancel the edit.'
-    : 'The previous integration operation was interrupted before it finished. Retry it or cancel the edit to recover.')
+    ? 'The conflict fix was interrupted before it finished.'
+    : 'The previous integration operation was interrupted before it finished.')
   return true
 }
 
-/**
- * Confirm that a conflict-resolved rebase may replace the approved delivery
- * with the replayed commit. This is the explicit re-approval that keeps apply
- * available without rerunning every stage.
- */
+/** Confirm the replay, then re-enter the workflow before persisting. Never grant a verdict here. */
 export async function revalidateRun(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
-  const availability = revalidateAvailability(run)
-  if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'revalidate'))
+  requireDeliveryAction(run, 'revalidate')
   const state = ensureIntegration(run)
+  const pending = isolatedTargets(run).filter(deliveryRevalidationRequired)
   for (const target of isolatedTargets(run)) {
-    const rebase = target.deliveryRebase
-    if (!rebase?.contentChanged || rebase.revalidatedAt) continue
-    await assertDeliveryCheckpoint(target)
+    if (target.checkpointed) await assertDeliveryCheckpoint(target)
+  }
+  for (const target of pending) {
+    const rebase = target.deliveryRebase!
     if (rebase.toHead !== target.deliveryHead) {
       throw new Error(`The recorded rebase result no longer matches the delivery commit: ${target.sourcePath}`)
     }
-    reanchorDeliveryRevisions(run, target, rebase.fromHead, rebase.toHead)
-    rebase.revalidatedAt = nowIso(deps)
+  }
+  const route = verificationRoute(run)
+  // A custom workflow can end directly in development. After a rebase, never
+  // rebind its historical approval or leave revalidation as a silent no-op.
+  const restart: Array<{ id: string; stage: RunSnapshot['stages'][string] }> = [...route]
+  if (!restart.length && run.risk?.level === 'L4') {
+    const final = Object.entries(run.stages).filter(([id, stage]) => {
+      const latest = stage.history.at(-1)
+      const definition = run.workflow.stages[id]
+      const target = latest?.output && definition?.on[latest.output.outcome]
+      return definition?.enabled && latest?.status === 'completed' && target && nextEnabled(run, target) === '@complete'
+    }).sort(([, a], [, b]) => b.history.at(-1)!.startedAt.localeCompare(a.history.at(-1)!.startedAt))[0]
+    if (!final) throw new Error('No final L4 stage available for fresh acceptance. Start a new run.')
+    restart.push({ id: final[0], stage: final[1] })
+  }
+  const confirmedAt = nowIso(deps)
+  const confirmationId = randomUUID()
+  for (const target of pending) {
+    target.deliveryRebase = { ...target.deliveryRebase!, revalidatedAt: confirmedAt, confirmationId }
+  }
+  if (restart[0]) {
+    for (const { id, stage } of restart) {
+      // Previous skips remain in the decision log, not as a bypass for new code.
+      run.stages[id] = stage
+      delete stage.skip
+      stage.status = 'pending'
+      const definition = run.workflow.stages[id]!
+      definition.maxVisits = Math.min(100, Math.max(definition.maxVisits, stage.visits + 1))
+    }
+    run.currentStage = restart[0].id
+    run.status = 'running'
+    delete run.workflowCompletedAt
+    delete run.feedback
   }
   if (state.message?.startsWith('The rebase changed the approved delivery while resolving conflicts.')) {
     setMessage(state, undefined)
@@ -856,8 +866,7 @@ export interface FixResolution {
 
 /** Validate and mark the run as fixing; the caller then runs the child agent. */
 export async function startConflictFix(run: RunSnapshot, deps: IntegrationDependencies): Promise<void> {
-  const availability = fixAvailability(run)
-  if (!availability.enabled) throw new Error(integrationBlockMessage(availability.reason, 'fix'))
+  requireDeliveryAction(run, 'fix')
   const state = ensureIntegration(run)
   state.status = 'fixing'
   state.stage = 'fix'

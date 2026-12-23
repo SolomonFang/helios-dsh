@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { RecentRepository } from '../project-schema.js'
 import type { HeliosTranslate } from './copy.js'
@@ -48,6 +48,35 @@ const panelStyle: CSSProperties = {
   padding: '14px 16px',
   background: theme.settingsCard,
   color: theme.primary,
+}
+
+const settingRow: CSSProperties = { ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }
+const settingCopy: CSSProperties = { flex: '1 1 240px', minWidth: 0 }
+const settingSelect: CSSProperties = {
+  minHeight: 38, maxWidth: '100%', minWidth: 0, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall,
+  padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12,
+}
+const disclosure: CSSProperties = { color: theme.primary, fontSize: 13, fontWeight: 600, minHeight: 36 }
+
+// These are configuration choices, not the results of repository or run checks.
+function WorkflowSafety({ value, t }: { value: HeliosSettingsValue; t: HeliosTranslate }) {
+  const guide = settingsGuideState(value)
+  const warnings = [
+    guide.isolation === 'attention' ? t(value.worktreeIsolation ? 'settings.guide.safety.optional' : 'settings.guide.safety.off') : '',
+    guide.quality === 'attention' ? t('settings.warning.testing') : '',
+    value.designEnabled === false ? t('settings.warning.design') : '',
+    value.developmentEnabled === false ? t('settings.warning.development') : '',
+    value.reviewEnabled === false ? t('settings.warning.review') : '',
+  ].filter(Boolean)
+  return <aside style={{ ...panelStyle, display: 'grid', gap: 5, fontSize: 12, lineHeight: 1.65, color: theme.secondary }}>
+    <strong style={{ color: theme.primary }}>{t('settings.guide.safety.title')}</strong>
+    <div aria-live="polite">
+      {warnings.map(text => <div key={text} style={{ display: 'flex', gap: 6, alignItems: 'baseline', color: theme.warning }}><Icon name="alert" size={13} /><span>{text}</span></div>)}
+      {guide.isolation === 'ready' && <div>{t('settings.guide.safety.ready')}</div>}
+      {guide.quality !== 'attention' && <div>{t(`settings.guide.quality.${guide.quality}`)}</div>}
+    </div>
+    <div role="note" style={{ borderInlineStart: `2px solid ${theme.warning}`, paddingInlineStart: 8 }}>{t('settings.guide.safety.shell')}</div>
+  </aside>
 }
 
 interface Notice {
@@ -112,6 +141,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   const [notice, setNotice] = useState<Notice>({ text: '', error: false, tab: 'hero' })
   const [tab, setTab] = useState<SettingsTab>(() => initialDraft?.promptsDirty ? 'agents' : 'guide')
   const tabIdPrefix = useId()
+  const tabList = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!snapshot.value || draftValidated) return
@@ -172,13 +202,6 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
   const value = snapshot.value
   const concurrencyOptions = [...new Set([1, 2, 3, 4, 6, 8, value.maxConcurrentRuns ?? 2])].sort((left, right) => left - right)
-  const guide = settingsGuideState(value)
-  const guideRows = [
-    { id: 'quality', icon: 'check', title: t('settings.guide.quality.title'), description: t(`settings.guide.quality.${guide.quality}`), state: guide.quality, target: 'workflow' },
-    { id: 'repositories', icon: 'file', title: t('settings.guide.repositories.title'), description: t('settings.guide.repositories.description'), state: 'ready', target: 'repositories' },
-    { id: 'integrations', icon: 'sparkles', title: t('settings.guide.integrations.title'), description: t('settings.guide.integrations.description'), state: 'manual', target: undefined },
-    { id: 'safety', icon: 'alert', title: t('settings.guide.safety.title'), description: t(`settings.guide.safety.${guide.isolation}`), state: guide.isolation, target: 'workflow' },
-  ] as const
 
   const showNotice = (text: string, error: boolean, targetTab: SettingsTab | 'hero' = tab) => {
     setNotice({ text, error, tab: targetTab })
@@ -271,16 +294,10 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
 
   const changeTab = (nextTab: SettingsTab) => {
     setTab(nextTab)
+    tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[settingsTabs.indexOf(nextTab)]?.focus()
   }
 
-  const warnings = [
-    value.designEnabled === false ? t('settings.warning.design') : '',
-    value.developmentEnabled === false ? t('settings.warning.development') : '',
-    value.reviewEnabled === false ? t('settings.warning.review') : '',
-    value.testingEnabled === false ? t('settings.warning.testing') : '',
-  ].filter(Boolean)
-
-  const currentNotice = notice.tab === tab || notice.tab === 'hero' ? notice : null
+  const currentNotice = notice.tab === tab ? notice : null
   const agentNotice = notice.tab === 'agents' ? notice : null
   const staleDraftTab = staleDraft?.promptsDirty ? 'agents' : 'repositories'
   const renderStaleDraftNotice = (targetTab: SettingsTab) => {
@@ -295,10 +312,10 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   }
 
   return (
-    <div className="helios-themed" style={{ display: 'grid', gap: 16, maxWidth: 760, color: theme.primary }}>
+    <div className="helios-themed" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16, maxWidth: 760, minWidth: 0, overflowWrap: 'anywhere', color: theme.primary }}>
       <section className="helios-settings-hero">
         <div className="helios-settings-hero-main" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, minWidth: 230, flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, minWidth: 0, flex: '1 1 230px' }}>
             <span className="helios-brand"><Icon name="workflow" size={19} /></span>
             <div>
               <div className="helios-eyebrow">{t('settings.hero.eyebrow')}</div>
@@ -323,7 +340,9 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
       {renderStaleDraftNotice(staleDraftTab)}
 
       <div
+        ref={tabList}
         className="helios-tabs"
+        style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(132px, 100%), 1fr))' }}
         role="tablist"
         aria-label={t('settings.tabs.label')}
         onKeyDown={event => {
@@ -332,8 +351,6 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
           const currentIndex = settingsTabs.indexOf(tab)
           const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? settingsTabs.length - 1 : event.key === 'ArrowLeft' ? (currentIndex + settingsTabs.length - 1) % settingsTabs.length : (currentIndex + 1) % settingsTabs.length
           changeTab(settingsTabs[nextIndex] ?? 'workflow')
-          const tabs = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-          tabs[nextIndex]?.focus()
         }}
       >
         <button className="helios-tab" id={`${tabIdPrefix}-guide-tab`} type="button" role="tab" aria-selected={tab === 'guide'} aria-controls={`${tabIdPrefix}-guide-panel`} tabIndex={tab === 'guide' ? 0 : -1} onClick={() => changeTab('guide')}><span className="helios-button-content"><Icon name="play" size={14} />{t('settings.tabs.guide')}</span></button>
@@ -350,27 +367,25 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
       ) : null}
       {tab === 'guide' ? (
         <section className="helios-tab-panel" id={`${tabIdPrefix}-guide-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-guide-tab`} style={{ display: 'grid', gap: 12 }}>
-          <div style={{ padding: '0 2px' }}>
-            <h3 style={{ margin: '0 0 5px', fontSize: 15, fontWeight: 650 }}>{t('settings.guide.title')}</h3>
-            <p style={{ margin: 0, fontSize: 12, color: theme.tertiary, lineHeight: 1.65 }}>{t('settings.guide.description')}</p>
+          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650 }}>{t('settings.guide.title')}</h3>
+          <ol style={{ display: 'grid', gap: 8, margin: 0, paddingInlineStart: 22, fontSize: 13, lineHeight: 1.65 }}>
+            <li>{t('settings.guide.start')}</li>
+            <li>{t('settings.guide.branch')}</li>
+            <li>{t('settings.guide.input')}
+              <blockquote style={{ margin: '6px 0 0', padding: '8px 12px', borderInlineStart: `2px solid ${theme.business}`, background: theme.inset }}>{t('settings.guide.example')}</blockquote>
+            </li>
+            <li>{t('settings.guide.delivery')}</li>
+          </ol>
+          <WorkflowSafety value={value} t={t} />
+          <div style={{ fontSize: 12, color: theme.secondary, lineHeight: 1.65 }}>{t('settings.guide.repositories.description')}</div>
+          <div style={{ display: 'flex', gap: '6px 18px', flexWrap: 'wrap' }}>
+            <button type="button" className="helios-link-button" onClick={() => changeTab('workflow')}>{t('settings.guide.action')}<Icon name="arrow" size={13} /></button>
+            <button type="button" className="helios-link-button" onClick={() => changeTab('repositories')}>{t('settings.guide.repositories.title')}<Icon name="arrow" size={13} /></button>
           </div>
-          {guideRows.map(row => {
-            const attention = row.state !== 'ready'
-            return (
-              <section key={row.id} style={{ ...panelStyle, display: 'grid', gap: 10 }}>
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                  <span style={{ color: attention ? theme.warning : theme.success, flexShrink: 0, marginTop: 2 }}><Icon name={row.icon} size={17} /></span>
-                  <div style={{ flex: 1, minWidth: 220 }}>
-                    <strong style={{ fontSize: 14 }}>{row.title}</strong>
-                    <p style={{ margin: '5px 0 0', color: theme.secondary, fontSize: 12, lineHeight: 1.7 }}>{row.description}</p>
-                  </div>
-                  <span style={{ flexShrink: 0, borderRadius: 999, padding: '3px 8px', color: attention ? theme.warning : theme.success, background: tone(attention ? theme.warning : theme.success, 8), fontSize: 11 }}>{t(`settings.guide.state.${row.state}`)}</span>
-                </div>
-                {row.target ? <div><button type="button" className="helios-link-button" onClick={() => changeTab(row.target)}>{t('settings.guide.action')}<Icon name="arrow" size={13} /></button></div> : null}
-                {row.id === 'safety' ? <div role="note" style={{ padding: 10, borderRadius: theme.radiusSmall, color: theme.warning, background: tone(theme.warning, 6), fontSize: 11, lineHeight: 1.7 }}>{t('settings.guide.safety.shell')}</div> : null}
-              </section>
-            )
-          })}
+          <details className="helios-details">
+            <summary><Icon className="helios-chevron" name="chevron" size={13} />{t('settings.guide.integrations.title')}</summary>
+            <div className="helios-details-body" style={{ fontSize: 12, lineHeight: 1.65, color: theme.secondary }}>{t('settings.guide.integrations.description')}</div>
+          </details>
         </section>
       ) : tab === 'workflow' ? (
         <section className="helios-tab-panel" id={`${tabIdPrefix}-workflow-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-workflow-tab`} style={{ display: 'grid', gap: 12 }}>
@@ -380,8 +395,8 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
               {t('settings.workflow.description')}
             </p>
           </div>
-          <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ flex: 1, minWidth: 240 }}>
+          <div style={settingRow}>
+            <div style={settingCopy}>
               <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.defaultRole.title')}</h4>
               <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.defaultRole.description')}</div>
             </div>
@@ -393,7 +408,7 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
                 const selected = event.currentTarget.value
                 void saveField('defaultRole', selected || null)
               }}
-              style={{ minHeight: 38, minWidth: 180, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}
+              style={settingSelect}
             >
               {defaultRoles.map(id => (
                 <option key={id} value={id}>
@@ -403,88 +418,89 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
             </select>
             {savingFields.has('defaultRole') ? <span role="status" className="helios-icon-label" style={{ width: '100%', justifyContent: 'flex-end', color: theme.tertiary, fontSize: 11 }}><span className="helios-spinner" />{t('settings.defaultRole.saving')}</span> : null}
           </div>
-          <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ flex: 1, minWidth: 240 }}>
-              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.worktree.title')}</h4>
-              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.worktree.description')}</div>
-            </div>
-            <label className="helios-switch">
-              <input role="switch" aria-checked={value.worktreeIsolation} aria-label={t('settings.worktree.title')} type="checkbox" checked={value.worktreeIsolation} disabled={!snapshot.writable || savingFields.has('worktreeIsolation')} onChange={event => void saveField('worktreeIsolation', event.currentTarget.checked)} />
-              <span className="helios-switch-track" />
-              <span>{savingFields.has('worktreeIsolation') ? t('settings.saving') : value.worktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
-            </label>
-          </div>
-          {value.worktreeIsolation && <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ flex: 1, minWidth: 240 }}>
-              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.worktree.requireTitle')}</h4>
-              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.worktree.requireDescription')}</div>
-            </div>
-            <label className="helios-switch">
-              <input type="checkbox" role="switch" aria-label={t('settings.worktree.requireTitle')} checked={Boolean(value.requireWorktreeIsolation)} disabled={!snapshot.writable || savingFields.has('requireWorktreeIsolation')} onChange={event => void saveField('requireWorktreeIsolation', event.currentTarget.checked)} />
-              <span className="helios-switch-track" />
-              <span>{savingFields.has('requireWorktreeIsolation') ? t('settings.saving') : value.requireWorktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
-            </label>
-          </div>}
-          <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ flex: 1, minWidth: 240 }}>
-              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.concurrency.title')}</h4>
-              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.concurrency.description')}</div>
-            </div>
-            <select aria-label={t('settings.concurrency.selectLabel')} value={value.maxConcurrentRuns ?? 2} disabled={!snapshot.writable || savingFields.has('maxConcurrentRuns')} onChange={event => void saveField('maxConcurrentRuns', Number(event.currentTarget.value))} style={{ minHeight: 38, minWidth: 112, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}>
-              {concurrencyOptions.map(count => <option key={count} value={count}>{t('settings.concurrency.option', { count })}</option>)}
-            </select>
-          </div>
-          <div style={{ ...panelStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ flex: 1, minWidth: 240 }}>
+          <div style={settingRow}>
+            <div style={settingCopy}>
               <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.language.title')}</h4>
               <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.language.description')}</div>
             </div>
-            <select aria-label={t('settings.language.selectLabel')} value={value.language ?? 'auto'} disabled={!snapshot.writable || savingFields.has('language')} onChange={event => void saveField('language', event.currentTarget.value)} style={{ minHeight: 38, minWidth: 132, border: `1px solid ${theme.borderStrong}`, borderRadius: theme.radiusSmall, padding: '7px 10px', background: theme.input, color: theme.primary, font: 'inherit', fontSize: 12 }}>
+            <select aria-label={t('settings.language.selectLabel')} value={value.language ?? 'auto'} disabled={!snapshot.writable || savingFields.has('language')} onChange={event => void saveField('language', event.currentTarget.value)} style={settingSelect}>
               {(['auto', 'zh', 'en'] as const).map(id => <option key={id} value={id}>{t(`settings.language.option.${id}`)}</option>)}
             </select>
           </div>
-          <div className="helios-workflow-list">
-            {agents.map((id, index) => {
-              const field = `${id}Enabled` as const
-              const setting = value[field]
-              const saving = savingFields.has(field)
-              const label = t(`settings.agents.${id}.label`)
-              const description = t(`settings.agents.${id}.description`)
-              return (
-                <div className="helios-workflow-item" key={id} style={{ ...panelStyle, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', opacity: setting === false ? 0.66 : 1, animationDelay: `${index * 45}ms` }}>
-                  <span style={{ width: 28, height: 28, flexShrink: 0, borderRadius: 9, display: 'grid', placeItems: 'center', border: `1px solid ${setting === false ? theme.border : tone(theme.business, 18)}`, background: setting === false ? theme.hover : tone(theme.business, 8), color: setting === false ? theme.tertiary : theme.business, fontWeight: 650, fontSize: 11 }}>{index + 1}</span>
-                  <div style={{ flex: 1, minWidth: 180 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, lineHeight: '21px' }}>{label}</div>
-                    <div style={{ marginTop: 2, fontSize: 11, lineHeight: '17px', color: theme.tertiary }}>{description}</div>
-                  </div>
-                  <select
-                    aria-label={t('settings.agents.nodeSetting', { agent: label })}
-                    value={setting == null ? 'inherit' : String(setting)}
-                    disabled={!snapshot.writable || saving}
-                    aria-busy={saving}
-                    onChange={event => {
-                      const selected = event.currentTarget.value
-                      void saveField(field, selected === 'inherit' ? null : selected === 'true')
-                    }}
-                    style={{ minHeight: 36, minWidth: 112, flexShrink: 0, border: `1px solid ${setting == null ? theme.borderStrong : tone(theme.business, 28)}`, borderRadius: theme.radiusSmall, padding: '7px 9px', background: theme.input, color: setting === false ? theme.tertiary : theme.primary, font: 'inherit', fontSize: 12, opacity: saving ? 0.5 : 1 }}
-                  >
-                    <option value="inherit">{t('settings.agents.inherit')}</option>
-                    <option value="true">{t('settings.agents.enable')}</option>
-                    <option value="false">{t('settings.agents.skip')}</option>
-                  </select>
-                  {saving ? <span role="status" className="helios-icon-label" style={{ width: '100%', justifyContent: 'flex-end', fontSize: 11, color: theme.tertiary }}><span className="helios-spinner" />{t('settings.agents.saving', { agent: label })}</span> : null}
+          <WorkflowSafety value={value} t={t} />
+          <details className="helios-details">
+            <summary style={disclosure}><Icon className="helios-chevron" name="chevron" size={13} />{t('settings.workflow.execution')}</summary>
+            <div className="helios-details-body" style={{ display: 'grid', gap: 8 }}>
+              <div style={settingRow}>
+                <div style={settingCopy}>
+                  <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.worktree.title')}</h4>
+                  <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.worktree.description')}</div>
                 </div>
-              )
-            })}
-          </div>
-          {warnings.length ? (
-            <details open className="helios-details" style={{ ...panelStyle, background: tone(theme.warning, 6), borderColor: tone(theme.warning, 24), color: theme.warning }}>
-              <summary style={{ color: theme.warning, fontWeight: 600 }}><Icon className="helios-chevron" name="chevron" size={13} /><Icon name="alert" size={15} />{t('settings.warning.summary', { count: warnings.length })}</summary>
-              <div className="helios-details-body" style={{ marginTop: 8, paddingLeft: 21, fontSize: 12, lineHeight: 1.65 }}>
-                {warnings.map(warning => <div key={warning} style={{ marginTop: 4 }}>{warning}</div>)}
+                <label className="helios-switch">
+                  <input role="switch" aria-checked={value.worktreeIsolation} aria-label={t('settings.worktree.title')} type="checkbox" checked={value.worktreeIsolation} disabled={!snapshot.writable || savingFields.has('worktreeIsolation')} onChange={event => void saveField('worktreeIsolation', event.currentTarget.checked)} />
+                  <span className="helios-switch-track" />
+                  <span>{savingFields.has('worktreeIsolation') ? t('settings.saving') : value.worktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
+                </label>
               </div>
-            </details>
-          ) : null}
+              {value.worktreeIsolation && <div style={settingRow}>
+                <div style={settingCopy}>
+                  <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.worktree.requireTitle')}</h4>
+                  <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.worktree.requireDescription')}</div>
+                </div>
+                <label className="helios-switch">
+                  <input type="checkbox" role="switch" aria-label={t('settings.worktree.requireTitle')} checked={Boolean(value.requireWorktreeIsolation)} disabled={!snapshot.writable || savingFields.has('requireWorktreeIsolation')} onChange={event => void saveField('requireWorktreeIsolation', event.currentTarget.checked)} />
+                  <span className="helios-switch-track" />
+                  <span>{savingFields.has('requireWorktreeIsolation') ? t('settings.saving') : value.requireWorktreeIsolation ? t('settings.worktree.enabled') : t('settings.worktree.disabled')}</span>
+                </label>
+              </div>}
+              <div style={settingRow}>
+                <div style={settingCopy}>
+                  <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.concurrency.title')}</h4>
+                  <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.concurrency.description')}</div>
+                </div>
+                <select aria-label={t('settings.concurrency.selectLabel')} value={value.maxConcurrentRuns ?? 2} disabled={!snapshot.writable || savingFields.has('maxConcurrentRuns')} onChange={event => void saveField('maxConcurrentRuns', Number(event.currentTarget.value))} style={settingSelect}>
+                  {concurrencyOptions.map(count => <option key={count} value={count}>{t('settings.concurrency.option', { count })}</option>)}
+                </select>
+              </div>
+            </div>
+          </details>
+          <details className="helios-details">
+            <summary style={disclosure}><Icon className="helios-chevron" name="chevron" size={13} />{t('settings.workflow.stages')}</summary>
+            <div className="helios-workflow-list helios-details-body">
+              {agents.map((id, index) => {
+                const field = `${id}Enabled` as const
+                const setting = value[field]
+                const saving = savingFields.has(field)
+                const label = t(`settings.agents.${id}.label`)
+                const description = t(`settings.agents.${id}.description`)
+                return (
+                  <div className="helios-workflow-item" key={id} style={{ ...panelStyle, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', opacity: setting === false ? 0.66 : 1, animationDelay: `${index * 45}ms` }}>
+                    <span style={{ width: 28, height: 28, flexShrink: 0, borderRadius: 9, display: 'grid', placeItems: 'center', border: `1px solid ${setting === false ? theme.border : tone(theme.business, 18)}`, background: setting === false ? theme.hover : tone(theme.business, 8), color: setting === false ? theme.tertiary : theme.business, fontWeight: 650, fontSize: 11 }}>{index + 1}</span>
+                    <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+                      <div style={{ fontSize: 14, fontWeight: 600, lineHeight: '21px' }}>{label}</div>
+                      <div style={{ marginTop: 2, fontSize: 11, lineHeight: '17px', color: theme.tertiary }}>{description}</div>
+                    </div>
+                    <select
+                      aria-label={t('settings.agents.nodeSetting', { agent: label })}
+                      value={setting == null ? 'inherit' : String(setting)}
+                      disabled={!snapshot.writable || saving}
+                      aria-busy={saving}
+                      onChange={event => {
+                        const selected = event.currentTarget.value
+                        void saveField(field, selected === 'inherit' ? null : selected === 'true')
+                      }}
+                      style={{ ...settingSelect, borderColor: setting == null ? theme.borderStrong : tone(theme.business, 28), color: setting === false ? theme.tertiary : theme.primary, opacity: saving ? 0.5 : 1 }}
+                    >
+                      <option value="inherit">{t('settings.agents.inherit')}</option>
+                      <option value="true">{t('settings.agents.enable')}</option>
+                      <option value="false">{t('settings.agents.skip')}</option>
+                    </select>
+                    {saving ? <span role="status" className="helios-icon-label" style={{ width: '100%', justifyContent: 'flex-end', fontSize: 11, color: theme.tertiary }}><span className="helios-spinner" />{t('settings.agents.saving', { agent: label })}</span> : null}
+                  </div>
+                )
+              })}
+            </div>
+          </details>
           <details className="helios-details" style={{ ...panelStyle, background: theme.inset, color: theme.tertiary }}>
             <summary><Icon className="helios-chevron" name="chevron" size={13} />{t('settings.builtin.summary')}</summary>
             <div className="helios-details-body" style={{ marginTop: 7, fontSize: 12, lineHeight: 1.7 }}>

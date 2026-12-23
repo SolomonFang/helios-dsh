@@ -176,10 +176,16 @@ describe('external context in a run', () => {
     return agent
   }
 
-  const waitForPrompt = async (): Promise<void> => {
+  const waitForPrompt = async (runId?: string): Promise<void> => {
     for (let attempt = 0; attempt < 1000 && !prompts.length; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 5))
     }
+    if (!runId) return
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      if ((await service!.store.getGlobal(runId))?.status === 'paused') return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error(`Run did not pause: ${runId}`)
   }
 
   beforeEach(() => {
@@ -211,7 +217,7 @@ describe('external context in a run', () => {
     ])
     const agent = setup()
     const run = await startTestRun(service!, agent, task)
-    await waitForPrompt()
+    await waitForPrompt(run.id)
     expect(prompts[0]).toContain('外部系统事实')
     expect(prompts[0]).toContain('示例页面文案重复（示例）')
     expect(prompts[0]).toContain('少调 /example-service/api/demo/aliases/{vendorType}/{code} er-1001')
@@ -230,7 +236,7 @@ describe('external context in a run', () => {
     ])
     const agent = setup()
     const run = await startTestRun(service!, agent, '修复缺陷：er-1001 现象：中控示例文案显示重复')
-    await waitForPrompt()
+    await waitForPrompt(run.id)
     expect(prompts[0]).toContain('外部系统事实')
     expect(prompts[0]).toContain('er-1001')
     const stored = await service!.get(agent, run.id)
@@ -247,8 +253,8 @@ describe('external context in a run', () => {
       '  project: DEMO',
     ])
     const agent = setup()
-    await startTestRun(service!, agent, '修复bug：er-1001 APP正常，中控不正常')
-    await waitForPrompt()
+    const run = await startTestRun(service!, agent, '修复bug：er-1001 APP正常，中控不正常')
+    await waitForPrompt(run.id)
     expect(prompts[0]).toContain('端间差异')
     expect(prompts[0]).toContain('/example-service/api/demo/aliases/{vendorType}/{code}')
     expect(prompts[0]).toContain('repositoryExclusions')
@@ -257,7 +263,7 @@ describe('external context in a run', () => {
   it('flags an unverified cross-platform gap when the stage pauses for a human', async () => {
     const agent = setup()
     const run = await startTestRun(service!, agent, '修复bug：er-1001 APP正常，中控不正常')
-    await waitForPrompt()
+    await waitForPrompt(run.id)
     for (let attempt = 0; attempt < 1000; attempt += 1) {
       const current = await service!.get(agent, run.id)
       if (current?.status !== 'running') {
@@ -279,7 +285,7 @@ describe('external context in a run', () => {
     ])
     const agent = setup()
     const run = await startTestRun(service!, agent, task)
-    await waitForPrompt()
+    await waitForPrompt(run.id)
     expect(prompts[0]).toContain('查询失败')
     const stored = await service!.get(agent, run.id)
     expect(stored?.externalContext?.status).toBe('failed')
@@ -298,8 +304,8 @@ describe('external context in a run', () => {
 
   it('leaves the prompt untouched when the lookup is disabled', async () => {
     const agent = setup()
-    await startTestRun(service!, agent, task)
-    await waitForPrompt()
+    const run = await startTestRun(service!, agent, task)
+    await waitForPrompt(run.id)
     expect(prompts[0]).not.toContain('外部系统事实')
   })
 })

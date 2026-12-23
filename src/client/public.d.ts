@@ -27,6 +27,7 @@ export declare function HeliosRunCardContent(props: {
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   initialFeedback?: string | undefined
   onFeedbackChange?: ((value: string) => void) | undefined
+  refreshPending?: boolean | undefined
   t: Translate
 }): ReactElement | null
 
@@ -96,12 +97,24 @@ export interface SessionStartOptionsPatch {
   baseBranch?: string | null
 }
 
+export interface WorkspaceBranchesState {
+  workspace: string
+  repository: string | null
+  currentBranch: string | null
+  branches: string[]
+  truncated: boolean
+  checkedBranch: string | null
+  baseline: 'unknown' | 'missing' | 'verified' | 'mismatch'
+  isolation: 'off' | 'optional' | 'required'
+  configuration: 'valid' | 'review' | 'invalid'
+}
+
 /** Role and base-branch controls rendered in the composer tool row for Helios sessions. */
 export declare function HeliosSessionInputs(props: {
   sessionId: string
   useSessions?: unknown
   load: (sessionId: string) => Promise<SessionStartOptionsState>
   save: (sessionId: string, patch: SessionStartOptionsPatch) => Promise<SessionStartOptionsState>
-  branches: (sessionId: string) => Promise<{ currentBranch: string | null; branches: string[] }>
+  branches: (sessionId: string) => Promise<WorkspaceBranchesState>
   t: Translate
 }): ReactElement | null

@@ -11,6 +11,11 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { runSnapshotSchema, type RunSnapshot } from '../domain.js'
+import { activityPageSchema, type ActivityPage, type ActivityQuery } from '../activity.js'
+import { pilotReportSchema, type PilotQuery, type PilotReport } from '../pilot.js'
+import { effortReportSchema, type EffortQuery, type EffortReport } from '../effort.js'
+import { dueReviewPageSchema, qualityReportSchema, type DueReviewPage, type QualityQuery, type QualityReport } from '../quality.js'
+import { cohortResultSchema, type CohortQuery, type CohortResult, type DeletionImpact } from '../cohort.js'
 import type { RecentRepository } from '../project-schema.js'
 import heliosRemoteContribution from '../remote.js'
 import { setActiveLocale, type HeliosTranslate } from './copy.js'
@@ -36,7 +41,15 @@ export {
 
 interface HeliosRemote {
   listAllRunItems(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<CenterItem[]>>
+  runCenterPage(agentId: SessionId, query: RunCenterQuery | undefined): Promise<RemoteResult<{ runs: CenterItem[]; total: number; truncated: boolean; workspaces: string[]; repositories: string[] }>>
   inspectRun(agentId: SessionId, runId: string): Promise<RemoteResult<RunSnapshot>>
+  deletionImpact(agentId: SessionId, runId: string): Promise<RemoteResult<DeletionImpact>>
+  activity(agentId: SessionId, query: ActivityQuery): Promise<RemoteResult<ActivityPage>>
+  pilot(agentId: SessionId, query: PilotQuery): Promise<RemoteResult<PilotReport>>
+  effort(agentId: SessionId, query: EffortQuery): Promise<RemoteResult<EffortReport>>
+  quality(agentId: SessionId, query: QualityQuery): Promise<RemoteResult<QualityReport>>
+  dueReviews(agentId: SessionId, after?: string): Promise<RemoteResult<DueReviewPage>>
+  cohort(agentId: SessionId, query: CohortQuery): Promise<RemoteResult<CohortResult>>
   fileDiff(agentId: SessionId, query: { runId: string; sourcePath: string; path: string }): Promise<RemoteResult<string>>
   attentionCount(agentId: SessionId): Promise<RemoteResult<number>>
   sessionStartOptions(agentId: SessionId): Promise<RemoteResult<SessionStartOptionsState>>
@@ -210,13 +223,41 @@ export function apply(ctx: Context): void {
   const runCenterDriver: RunCenterDriver = {
     execute: executeText,
     loadFileDiff,
+    deletionImpact: async (sessionId, runId) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return unwrap(await heliosRemote.deletionImpact(sessionId as SessionId, runId))
+    },
+    activity: async (sessionId, runId, before) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return activityPageSchema.parse(unwrap(await heliosRemote.activity(sessionId as SessionId, { runId, before })))
+    },
+    effort: async (sessionId, query) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return effortReportSchema.parse(unwrap(await heliosRemote.effort(sessionId as SessionId, query)))
+    },
+    quality: async (sessionId, query) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return qualityReportSchema.parse(unwrap(await heliosRemote.quality(sessionId as SessionId, query)))
+    },
+    dueReviews: async (sessionId, after) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return dueReviewPageSchema.parse(unwrap(await heliosRemote.dueReviews(sessionId as SessionId, after)))
+    },
+    cohort: async (sessionId, query) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return cohortResultSchema.parse(unwrap(await heliosRemote.cohort(sessionId as SessionId, query)))
+    },
+    pilot: async (sessionId, query) => {
+      if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
+      return pilotReportSchema.parse(unwrap(await heliosRemote.pilot(sessionId as SessionId, query)))
+    },
     query: async (sessionId, query, includeCount = true) => {
       if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
       const remote = heliosRemote
-      const runs = await remote.listAllRunItems(sessionId as SessionId, query)
-      if (!includeCount) return { runs: unwrap(runs) }
+      const page = await remote.runCenterPage(sessionId as SessionId, query)
+      if (!includeCount) return unwrap(page)
       const attentionCount = await remote.attentionCount(sessionId as SessionId)
-      return { runs: unwrap(runs), attentionCount: unwrap(attentionCount) }
+      return { ...unwrap(page), attentionCount: unwrap(attentionCount) }
     },
     attentionCount: async (sessionId) => {
       if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))

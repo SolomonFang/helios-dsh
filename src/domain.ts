@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { DEFAULT_BRANCH_PATTERNS, DEFAULT_IDENTITY_PATTERN, compileIdentityPattern } from './identity.js'
 import { userRoles } from './roles.js'
 import { stageKindSchema } from './stage-kind.js'
+import { tokenPricesSchema, usageRoutesSchema, usageSchema } from './usage.js'
 
 const idSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter')
 const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])])
@@ -253,6 +254,7 @@ export const principlesConfigSchema = z.object({
 })
 
 export const userConfigSchema = z.object({
+  tokenPricesUsdPerMillion: tokenPricesSchema.optional(),
   identity: identityOverrideSchema.optional(),
   checks: z.object({
     enabled: z.boolean().optional(),
@@ -587,7 +589,13 @@ export const stageBatchSchema = z.object({
   endedAt: z.string().datetime().optional(),
 })
 
+export const riskAssessmentSchema = z.object({ level: z.enum(['L1', 'L2', 'L3', 'L4']), reasons: z.array(z.string()) })
+
 export const stageExecutionSchema = z.object({
+  usage: usageSchema.optional(),
+  usageRoutes: usageRoutesSchema.optional(),
+  /** Host policy at dispatch, not the risk reassessed after execution. */
+  risk: riskAssessmentSchema.optional(),
   attempt: z.number().int().positive(),
   status: z.enum(['running', 'completed', 'failed']),
   childSessionId: z.string().optional(),
@@ -646,6 +654,9 @@ export const approvalDecisionSchema = z.object({
   stage: idSchema,
   attempt: z.number().int().positive(),
   action: z.enum(['approved', 'rejected', 'skipped']),
+  /** The exact host-verified artifact and clarification basis; skips have no approval target. */
+  approvalBasis: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  riskAcknowledgements: z.array(z.string()).optional(),
   outcome: z.string().min(1),
   target: targetSchema,
   feedback: z.string().max(200000).optional(),
@@ -666,12 +677,11 @@ export const deliveryRebaseSchema = z.object({
   /** Delivery commit after the rebase; the patch baseline is `toBase`. */
   toHead: z.string().min(1).max(200),
   toBase: z.string().max(200).optional(),
-  /**
-   * True when conflict resolution changed the delivered patch. The approval
-   * records stay pinned to `fromHead` until the user confirms the rebase.
-   */
+  /** Approval and stage records always stay pinned to their original commits. */
   contentChanged: z.boolean(),
+  requiresChecks: z.boolean(),
   revalidatedAt: z.string().datetime().optional(),
+  confirmationId: z.string().uuid().optional(),
   recordedAt: z.string().datetime(),
 })
 
@@ -726,9 +736,8 @@ export const repositoryTargetSchema = z.object({
     }).optional(),
     warnings: z.array(z.string().max(2000)).max(50).default([]),
   }).optional(),
-  // Latest rebase of an approved delivery commit. A rebase that replayed the
-  // same patch keeps approvals valid by re-anchoring them to `toHead`; changed
-  // content waits for an explicit user confirmation (`revalidatedAt`).
+  // Archive superseded transitions so development provenance survives repeated rebases.
+  deliveryRebaseHistory: z.array(deliveryRebaseSchema).optional(),
   deliveryRebase: deliveryRebaseSchema.optional(),
 })
 
@@ -938,6 +947,13 @@ export const runPreflightSchema = z.object({
 
 export const runSnapshotSchema = z.object({
   version: z.literal(1),
+  approvalToken: z.string().optional(),
+  /** Ephemeral Host projection for delivery writes; stripped before persistence. */
+  deliveryToken: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  /** SQLite CAS version for read-back polling; never trusted from a card. */
+  writeVersion: z.number().int().nonnegative().safe().optional(),
+  workflowCompletedAt: z.string().datetime().optional(),
+  risk: riskAssessmentSchema.optional(),
   id: z.string().uuid(),
   sessionId: z.string().min(1),
   workflowId: idSchema,
@@ -969,6 +985,15 @@ export const runSnapshotSchema = z.object({
   isolationBlockId: z.string().uuid().optional(),
   isolationBlockedPaths: z.array(z.string()).optional(),
   originalWorkspaceConsent: z.array(z.string()).optional(),
+  baselineBlock: z.object({
+    id: z.string().uuid(), sourcePath: z.string(), requested: z.string(),
+    reason: z.enum(['missing', 'changed']),
+    choices: z.array(z.object({ branch: z.string(), head: z.string() })),
+  }).optional(),
+  baselineDecisions: z.array(z.object({
+    sourcePath: z.string(), requested: z.string(), branch: z.string(), head: z.string(),
+    source: z.literal('human'), confirmedAt: z.string().datetime(),
+  })).optional(),
   deliveryState: z.enum(['pending', 'applied', 'discarded']).optional(),
   changes: changeListSchema.optional(),
   integration: integrationStateSchema.optional(),
@@ -1059,6 +1084,7 @@ export type RunStageState = z.infer<typeof runStageStateSchema>
 export type RunSnapshot = z.infer<typeof runSnapshotSchema>
 
 export interface ResolvedConfig {
+  tokenPricesUsdPerMillion?: UserConfig['tokenPricesUsdPerMillion']
   identity: IdentityConfig
   spec: SpecConfig
   context: ContextConfig

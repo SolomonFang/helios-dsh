@@ -5,7 +5,8 @@ import type { HeliosKey } from './locales/index.js'
 
 export type HeliosTranslate = TranslateNS<'helios'>
 
-export type DisplayStatus = RunStatus | 'pending' | 'pausedError' | 'needsClarification'
+export type DisplayStatus = RunStatus | 'pending' | 'applied' | 'discarded' | 'pausedError' | 'needsClarification' | 'needsBaseline' | 'needsVerification'
+  | 'integrationConflict' | 'integrationFailed' | 'integrating'
 
 const STATUS_KEYS: Record<DisplayStatus, HeliosKey> = {
   queued: 'status.queued',
@@ -16,8 +17,15 @@ const STATUS_KEYS: Record<DisplayStatus, HeliosKey> = {
   cancelled: 'status.cancelled',
   failed: 'status.failed',
   pending: 'status.pending',
+  applied: 'card.status.applied',
+  discarded: 'card.status.discarded',
   pausedError: 'status.pausedError',
   needsClarification: 'status.needsClarification',
+  needsBaseline: 'card.baseline.title',
+  needsVerification: 'status.needsVerification',
+  integrationConflict: 'card.status.integrationConflict',
+  integrationFailed: 'card.status.integrationFailed',
+  integrating: 'card.status.integrating',
 }
 
 const STAGE_KEYS: Record<string, HeliosKey> = {
@@ -37,7 +45,13 @@ const MODE_KEYS: Record<DeliveryMode, HeliosKey> = {
 const ACTION_KEYS: Record<string, HeliosKey> = {
   approve: 'action.approve',
   reviewApproval: 'action.reviewApproval',
+  reviewBaseline: 'action.reviewBaseline',
+  clarify: 'action.clarify',
+  inspectPause: 'action.inspectPause',
+  reviewChanges: 'action.reviewChanges',
   reviewDelivery: 'action.reviewDelivery',
+  inspectChecks: 'card.inspectChecks',
+  inspectBlock: 'card.inspectBlock',
   reject: 'action.reject',
   apply: 'action.apply',
   merge: 'action.merge',
@@ -82,14 +96,28 @@ export function getActiveLocale(): string {
   return activeLocale
 }
 
+let formatterLocale = ''
+let dateFormatter: Intl.DateTimeFormat | undefined
+
+function currentDateFormatter(): Intl.DateTimeFormat | undefined {
+  if (formatterLocale === activeLocale) return dateFormatter
+  formatterLocale = activeLocale
+  try {
+    dateFormatter = new Intl.DateTimeFormat(activeLocale, {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    })
+  } catch {
+    dateFormatter = undefined
+  }
+  return dateFormatter
+}
+
 export function formatDateTime(t: HeliosTranslate, iso: string | undefined): string {
   if (!iso) return t('time.unknown')
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return t('time.unknown')
   try {
-    return new Intl.DateTimeFormat(activeLocale, {
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).format(date)
+    return currentDateFormatter()?.format(date) ?? date.toISOString()
   } catch {
     return date.toISOString()
   }

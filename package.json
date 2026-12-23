@@ -33,6 +33,7 @@
     "src/client/public.d.ts",
     "locale/*.json",
     "icon.svg",
+    "docs/pilot.md",
     "README.en.md"
   ],
   "engines": {
@@ -44,6 +45,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "perf": "vitest run --config scripts/perf-vitest.config.ts",
     "test:watch": "vitest",
     "check": "pnpm typecheck && pnpm build && pnpm test:coverage && pnpm market:check && pnpm pack:check",
     "prepare": "pnpm build",

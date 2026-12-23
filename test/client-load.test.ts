@@ -34,6 +34,7 @@ function makeContext() {
   const localeSubscriptions: number[] = []
   const heliosRemote = {
     listAllRunItems: async () => ({ ok: true, value: [] }),
+    runCenterPage: async () => ({ ok: true, value: { runs: [], total: 0, truncated: false, workspaces: [], repositories: [] } }),
     inspectRun: async () => ({ ok: true, value: {} }),
     attentionCount: async () => ({ ok: true, value: 0 }),
     sessionStartOptions: async () => ({ ok: true, value: { role: null, baseBranch: null, defaultRole: null } }),
@@ -41,7 +42,10 @@ function makeContext() {
       ok: true,
       value: { role: null, baseBranch: null, defaultRole: null, ...(patch as object) },
     }),
-    workspaceBranches: async () => ({ ok: true, value: { currentBranch: 'main', branches: ['main'] } }),
+    workspaceBranches: async () => ({ ok: true, value: {
+      currentBranch: 'main', branches: ['main'], checkedBranch: null, baseline: 'unknown', truncated: false,
+      workspace: '/repo', repository: '/repo', isolation: 'required', configuration: 'valid',
+    } }),
     discoverRepositories: async () => ({ ok: true, value: { repositories: [], warnings: [] } }),
   }
   const remote = {

@@ -29,6 +29,18 @@ export function runStageKind(run: Pick<RunSnapshot, 'workflow' | 'agents'>, stag
   return stageKindOf(stageId, run.agents[definition.agent]?.preset, definition.kind)
 }
 
+/** Resolve a transition through disabled stages without looping on a bad graph. */
+export function nextEnabled(run: RunSnapshot, target: string): string {
+  const seen = new Set<string>()
+  while (!target.startsWith('@') && !seen.has(target)) {
+    const stage = run.workflow.stages[target]
+    if (!stage || stage.enabled) break
+    seen.add(target)
+    target = stage.skipTo ?? '@pause'
+  }
+  return target
+}
+
 export function isRequirementsStage(stageId: string, preset?: string, kind?: StageKind): boolean {
   return matchKind(stageId, preset, kind, 'requirements')
 }

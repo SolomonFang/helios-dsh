@@ -1,9 +1,11 @@
 /** Locale-aware run result summary; the host command keeps its plain-text form. */
 import type { AcceptanceCriterion, RunSnapshot } from '../domain.js'
-import { acceptanceGaps, verificationResult } from '../verification.js'
+import { acceptanceGaps, reviewResult, verificationResult, type AcceptanceGap } from '../verification.js'
+import { riskReasonText } from '../risk.js'
 import { clarificationValue } from '../clarify.js'
 import type { HeliosKey } from './locales/index.js'
-import { formatDateTime, formatDuration, stageLabel, type HeliosTranslate } from './copy.js'
+import { formatDateTime, formatDuration, getActiveLocale, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
+import { deliveryDisplayStatus } from './run-center-logic.js'
 
 const OUTCOME_KEYS: Record<string, HeliosKey> = {
   completed: 'card.outcome.completed',
@@ -44,10 +46,12 @@ const EVIDENCE_KEYS: Record<string, HeliosKey> = {
   test: 'card.evidence.test',
 }
 
-const DELIVERY_KEYS: Record<string, HeliosKey> = {
-  pending: 'summary.delivery.pending',
-  applied: 'summary.delivery.applied',
-  discarded: 'summary.delivery.discarded',
+export function acceptanceGapLabel(run: RunSnapshot, gap: AcceptanceGap, t: HeliosTranslate) {
+  if (gap === 'delivery') {
+    const status = deliveryDisplayStatus(run)
+    if (status !== 'pending') return statusLabel(t, status)
+  }
+  return t(`summary.gap.${gap}`)
 }
 
 function label(t: HeliosTranslate, keys: Record<string, HeliosKey>, value: string): string {
@@ -65,30 +69,32 @@ function evidenceText(t: HeliosTranslate, criterion: AcceptanceCriterion): strin
 export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): string {
   const actual = verificationResult(run)
   const gaps = acceptanceGaps(run)
-  const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
+  const durationSeconds = (Date.parse(run.workflowCompletedAt ?? '') - Date.parse(run.createdAt)) / 1000
   const revision = Object.values(run.stages)
     .flatMap(stage => stage.history)
     .filter(execution => execution.revision)
     .sort((left, right) => Date.parse(right.endedAt ?? right.startedAt) - Date.parse(left.endedAt ?? left.startedAt))[0]?.revision
   const targets = run.repositoryTargets.length
     ? run.repositoryTargets
-      .map(target => `${target.sourcePath} ${target.isolated ? t('summary.isolatedTarget') : t('summary.workspaceTarget')}`)
+      .map(target => [target.sourcePath, target.sourceBranch?.replace(/^refs\/heads\//, '') ?? target.baseBranch, target.deliveryHead, target.isolated ? t('summary.isolatedTarget') : t('summary.workspaceTarget')].filter(Boolean).join(' '))
       .join(', ')
     : t('summary.mainWorkspace')
   const lines: string[] = [
     `# ${t('summary.title')}`,
     '',
     `- ${t('summary.task')}: ${run.task}`,
+    ...(run.risk ? [`- ${t('card.risk')}: ${run.risk.level} · ${run.risk.reasons.map(key => riskReasonText(key, getActiveLocale().startsWith('zh') ? 'zh' : 'en')).join(t('card.listSeparator'))}`] : []),
+    `- ${t('card.review')}: ${t(`verification.${reviewResult(run)}`)}`,
     `- ${t('summary.workflow')}: ${run.workflowId}`,
     `- ${t('summary.mode')}: ${t(`mode.${run.mode}` as HeliosKey)}`,
-    `- ${t('summary.completedAt')}: ${formatDateTime(t, run.updatedAt)}`,
+    `- ${t('summary.completedAt')}: ${formatDateTime(t, run.workflowCompletedAt)}`,
     `- ${t('verification.testing')}: ${t(`verification.${actual.testing}`)}`,
     `- ${t('verification.finalApproval')}: ${t(`verification.${actual.finalApproval}`)}`,
-    `- ${t('summary.acceptance')}: ${gaps.length ? gaps.map(gap => t(`summary.gap.${gap}` as HeliosKey)).join(t('card.listSeparator')) : t('summary.acceptanceComplete')}`,
+    `- ${t('summary.acceptance')}: ${gaps.length ? gaps.map(gap => acceptanceGapLabel(run, gap, t)).join(t('card.listSeparator')) : t('summary.acceptanceComplete')}`,
     `- ${t('summary.duration')}: ${formatDuration(t, durationSeconds)}`,
     `- ${t('summary.revision')}: ${revision ?? t('summary.noRecord')}`,
     `- ${t('summary.approvals')}: ${run.approvalHistory.length}`,
-    `- ${t('summary.deliveryState')}: ${run.deliveryState ? label(t, DELIVERY_KEYS, run.deliveryState) : t('summary.nonIsolated')}`,
+    `- ${t('summary.deliveryState')}: ${run.deliveryState ? statusLabel(t, deliveryDisplayStatus(run)) : t('summary.nonIsolated')}`,
     `- ${t('summary.targets')}: ${targets}`,
     ...(run.clarifications.length ? [`- ${t('summary.clarifications')}: ${run.clarifications.map(item => `${item.question} → ${clarificationValue(item)}`).join(t('card.listSeparator'))}`] : []),
     '',

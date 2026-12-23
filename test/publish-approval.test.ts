@@ -131,7 +131,10 @@ describe('design approval publishing', () => {
     expect(waiting.publish?.status).toBe('preview')
     expect(state().updates).toBe(0)
 
-    const approved = await service.approve(agent, started.id)
+    const token = (await service.inspectRun(agent, started.id)).approvalToken!
+    await expect(service.approve(agent, started.id, undefined, 'stale')).rejects.toThrow(/STALE_APPROVAL/)
+    expect(state().updates).toBe(0)
+    const approved = await service.approve(agent, started.id, undefined, token)
     expect(approved.publish?.status).toBe('written')
     expect(approved.publish?.revisionAfter).toBe('2')
     expect(approved.contractFreeze?.revision).toBe('2')
@@ -144,7 +147,8 @@ describe('design approval publishing', () => {
     const started = await startTestRun(service, agent, '需求：https://example.feishu.cn/docx/prd')
     await waitForDesign(started.id)
     writeFileSync(statePath, JSON.stringify({ ...state(), failUpdate: true }))
-    await expect(service.approve(agent, started.id)).rejects.toThrow(/接口文档回写失败/)
+    const token = (await service.inspectRun(agent, started.id)).approvalToken!
+    await expect(service.approve(agent, started.id, undefined, token)).rejects.toThrow(/接口文档回写失败/)
     const waiting = await service.get(agent, started.id)
     expect(waiting.status).toBe('waiting_approval')
     expect(waiting.publish?.status).toBe('failed')
@@ -159,14 +163,15 @@ describe('design approval publishing', () => {
     const peerContext = new Context()
     peerContext.provide('subagents', { rootOf: () => agent } as unknown as Context['subagents'])
     const peer = new HeliosService(peerContext, { isolationEnabled: () => false })
-    const approval = service.approve(agent, started.id)
+    const token = (await service.inspectRun(agent, started.id)).approvalToken!
+    const approval = service.approve(agent, started.id, undefined, token)
     try {
       for (let attempt = 0; attempt < 1000 && !existsSync(process.env.FAKE_STARTED!); attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 5))
       }
       expect(existsSync(process.env.FAKE_STARTED!)).toBe(true)
       expect((await peer.get(agent, started.id)).publish?.status).toBe('publishing')
-      await expect(peer.reject(agent, 'competing rejection', started.id)).rejects.toThrow(/publishing is in progress/)
+      await expect(peer.reject(agent, 'competing rejection', started.id, token)).rejects.toThrow(/publishing is in progress/)
       await expect(peer.cancel(agent, started.id)).rejects.toThrow(/publishing is in progress/)
       writeFileSync(process.env.FAKE_RELEASE!, 'release')
       const approved = await approval

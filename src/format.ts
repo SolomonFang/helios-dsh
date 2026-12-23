@@ -5,8 +5,11 @@ import { clarificationValue } from './clarify.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { summariseGaps } from './gaps.js'
 import { roleLabel } from './roles.js'
-import { acceptanceGaps, isTestingStageId, verificationPlan, verificationResult } from './verification.js'
+import { acceptanceGaps, isTestingStageId, reviewResult, verificationPlan, verificationResult } from './verification.js'
+import { deliveryDecision, type DeliveryAction, type DeliveryDecision } from './integration-rules.js'
 import { runStageKind } from './stage-kind.js'
+import { riskReasonText } from './risk.js'
+import { stageRecovery } from './stage-recovery.js'
 
 export function formatAcceptanceCriterion(criterion: AcceptanceCriterion, language: HeliosLanguage = 'zh'): string {
   const evidence = criterion.evidence.map(item => `${item.kind}${item.reference ? `:${item.reference}` : ''}${item.repository ? ` @ ${item.repository}` : ''} ${item.detail}`).join('; ')
@@ -36,13 +39,14 @@ export function commandWithRunId(command: string, runId: string): string {
   return `/helios ${action} --run ${runId}${rest ? ` ${rest}` : ''}`
 }
 
-export function attentionKindOf(run: RunSnapshot): 'approval' | 'apply' | 'retry' | 'clarification' | 'paused' | undefined {
+export function attentionKindOf(run: RunSnapshot): 'approval' | DeliveryDecision['attention'] | 'retry' | 'clarification' | 'baseline' | 'paused' {
+  if (run.status === 'completed') return deliveryDecision(run).attention
+  if (run.status === 'paused' && run.baselineBlock) return 'baseline'
   const output = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
   return run.status === 'waiting_approval' ? 'approval'
-    : run.status === 'completed' && run.deliveryState === 'pending' ? 'apply'
-      : run.status === 'failed' || (run.status === 'paused' && run.error) ? 'retry'
-        : run.status === 'paused' && output?.outcome === 'needs_clarification' ? 'clarification'
-          : run.status === 'paused' ? 'paused' : undefined
+    : run.status === 'failed' || (run.status === 'paused' && run.error) ? 'retry'
+      : run.status === 'paused' && output?.outcome === 'needs_clarification' ? 'clarification'
+        : run.status === 'paused' ? 'paused' : undefined
 }
 
 export function runCenterItem(run: RunSnapshot) {
@@ -64,15 +68,18 @@ export function runCenterItem(run: RunSnapshot) {
     iterationId: run.identity?.iterationId,
     platform: run.identity?.platform,
     deliveryState: run.deliveryState,
+    integrationStatus: run.integration?.status,
     attentionKind,
+    riskLevel: run.risk?.level,
     summary: output?.summary,
     error: run.error,
     updatedAt: run.updatedAt,
     createdAt: run.createdAt,
+    ...(run.writeVersion === undefined ? {} : { writeVersion: run.writeVersion }),
   }
 }
 
-export type RunCenterItem = ReturnType<typeof runCenterItem>
+export type RunCenterItem = ReturnType<typeof runCenterItem> & { attentionSince?: string | undefined; writeVersion?: number | undefined }
 
 /** Tool output must stay JSON: optional fields become null instead of undefined. */
 function identityJson(identity: NonNullable<RunSnapshot['identity']>) {
@@ -119,6 +126,7 @@ export function publicRun(run: RunSnapshot) {
     verificationPlan: verificationPlan(run),
     ...(run.status === 'completed' ? { verificationResult: verificationResult(run) } : {}),
     approvalCount: run.approvalHistory?.length ?? 0,
+    ...(run.risk ? { risk: run.risk } : {}),
     skippedStages: Object.entries(run.stages).flatMap(([id, state]) => state.skip ? [id] : []),
     ...(execution?.output?.summary ? { summary: execution.output.summary } : {}),
     ...(run.error ? { error: run.error } : {}),
@@ -129,13 +137,23 @@ export function publicRun(run: RunSnapshot) {
 export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage = 'zh'): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const actual = verificationResult(run)
+  const { attention, notice, risk } = deliveryDecision(run)
+  const delivery = notice === 'inProgress' ? L('集成中', 'integration in progress')
+    : attention === 'recover' ? L('交付受阻，需检查集成状态', 'delivery blocked; inspect integration')
+      : attention === 'verify' ? L('交付需重新验证', 'delivery requires verification')
+        : L('隔离变更待应用', 'isolated changes await apply')
+  const status = {
+    not_run: L('未执行', 'not run'), running: L('执行中', 'running'), passed: L('已通过', 'passed'),
+    failed: L('未通过', 'failed'), stale: L('已过期', 'stale'), skipped: L('已跳过', 'skipped'),
+    inconclusive: L('证据不足', 'inconclusive'), performed: L('已执行', 'performed'),
+  }
   const gaps = acceptanceGaps(run).map(gap => L(
-    { testing: '未执行测试', finalApproval: '未最终人工验收', delivery: '隔离变更待应用' }[gap],
-    { testing: 'testing was not recorded', finalApproval: 'final human acceptance was not recorded', delivery: 'isolated changes await apply' }[gap],
+    { review: '缺少当前评审通过依据', testing: actual.testing === 'not_run' ? '未执行测试' : `测试${status[actual.testing]}`, finalApproval: '未最终人工验收', delivery }[gap],
+    { review: 'missing current review evidence', testing: actual.testing === 'not_run' ? 'testing was not recorded' : `testing: ${status[actual.testing]}`, finalApproval: 'final human acceptance was not recorded', delivery }[gap],
   ))
-  const durationSeconds = Math.max(0, Math.floor((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000))
+  const durationSeconds = Math.floor((Date.parse(run.workflowCompletedAt ?? '') - Date.parse(run.createdAt)) / 1000)
   const minutes = Math.floor(durationSeconds / 60)
-  const duration = minutes
+  const duration = !(durationSeconds >= 0) ? L('未知', 'Unknown') : minutes
     ? L(`${minutes} 分 ${durationSeconds % 60} 秒`, `${minutes}m ${durationSeconds % 60}s`)
     : L(`${durationSeconds} 秒`, `${durationSeconds}s`)
   const revision = Object.values(run.stages)
@@ -146,6 +164,7 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     L('# Helios 运行结果摘要', '# Helios run result summary'),
     '',
     L(`- 任务：${run.task}`, `- Task: ${run.task}`),
+    ...(risk ? [`- ${L('风险提示', 'Risk')}: ${risk.level} · ${risk.reasons.map(reason => riskReasonText(reason, language)).join('; ')}`] : []),
     L(`- 工作流：${run.workflowId}`, `- Workflow: ${run.workflowId}`),
     ...(() => {
       const coverage = Object.values(run.stages)
@@ -230,17 +249,18 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
     L(`- 交付模式：${run.mode}`, `- Delivery mode: ${run.mode}`),
     ...(run.role ? [L(`- 当前用户角色：${roleLabel(run.role, 'zh')}`, `- Current user role: ${roleLabel(run.role, 'en')}`)] : []),
     ...(run.baseBranch ? [L(`- 开发基线分支：${run.baseBranch}`, `- Base branch for development: ${run.baseBranch}`)] : []),
-    L(`- 完成时间：${run.updatedAt}`, `- Completed at: ${run.updatedAt}`),
-    L(`- 测试阶段：${actual.testing === 'performed' ? '已执行' : '已跳过'}`, `- Testing stage: ${actual.testing === 'performed' ? 'executed' : 'skipped'}`),
-    L(`- 最终人工验收：${actual.finalApproval === 'performed' ? '已执行' : '已跳过'}`, `- Final human acceptance: ${actual.finalApproval === 'performed' ? 'executed' : 'skipped'}`),
+    L(`- 流程完成时间：${run.workflowCompletedAt ?? '未知'}`, `- Workflow completed at: ${run.workflowCompletedAt ?? 'Unknown'}`),
+    L(`- 代码评审：${status[reviewResult(run)]}`, `- Code review: ${status[reviewResult(run)]}`),
+    L(`- 测试阶段：${status[actual.testing]}`, `- Testing stage: ${status[actual.testing]}`),
+    L(`- 最终人工验收：${status[actual.finalApproval]}`, `- Final human acceptance: ${status[actual.finalApproval]}`),
     L(`- 验收缺口：${gaps.length ? gaps.join('、') : '无，测试和最终人工验收均已记录'}`, `- Acceptance gaps: ${gaps.length ? gaps.join(', ') : 'none; testing and final human acceptance are recorded'}`),
-    L(`- 总耗时：${duration}`, `- Duration: ${duration}`),
+    L(`- 流程耗时（含等待）：${duration}`, `- Workflow duration (including waits): ${duration}`),
     L(`- 最后记录代码版本：${revision ?? '无记录'}`, `- Last recorded code revision: ${revision ?? 'none'}`),
-    L(`- 人工决策：${run.approvalHistory?.length ?? 0} 次`, `- Human decisions: ${run.approvalHistory?.length ?? 0}`),
-    L(`- 隔离交付状态：${run.deliveryState ?? '非隔离运行'}`, `- Isolated delivery status: ${run.deliveryState ?? 'not isolated'}`),
+    L(`- 审批及跳过记录：${run.approvalHistory.length} 条`, `- Approval and skip records: ${run.approvalHistory.length}`),
+    `- ${L('隔离交付状态', 'Isolated delivery status')}: ${run.deliveryState === 'pending' ? delivery : run.deliveryState ?? L('非隔离运行', 'not isolated')}`,
     L(
-      `- 目标仓库：${(run.repositoryTargets ?? []).map(target => `${target.sourcePath}${target.isolated ? '（Worktree）' : '（原工作区）'}`).join('、') || '主工作区'}`,
-      `- Target repositories: ${(run.repositoryTargets ?? []).map(target => `${target.sourcePath}${target.isolated ? ' (worktree)' : ' (original workspace)'}`).join(', ') || 'main workspace'}`,
+      `- 目标仓库：${run.repositoryTargets.map(target => [target.sourcePath, target.sourceBranch?.replace(/^refs\/heads\//, '') ?? target.baseBranch, target.deliveryHead, target.isolated ? '（Worktree）' : '（原工作区）'].filter(Boolean).join(' ')).join('、') || '主工作区'}`,
+      `- Target repositories: ${run.repositoryTargets.map(target => [target.sourcePath, target.sourceBranch?.replace(/^refs\/heads\//, '') ?? target.baseBranch, target.deliveryHead, target.isolated ? '(worktree)' : '(original workspace)'].filter(Boolean).join(' ')).join(', ') || 'main workspace'}`,
     ),
     '',
     L('## 阶段结果', '## Stage results'),
@@ -292,6 +312,7 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
         L(`- 时间：${decision.decidedAt}`, `- Time: ${decision.decidedAt}`),
         L(`- 执行次数：第 ${decision.attempt} 次`, `- Attempt: ${decision.attempt}`),
         L(`- 结果与去向：${decision.outcome} → ${decision.target}`, `- Outcome and target: ${decision.outcome} → ${decision.target}`),
+        ...(decision.riskAcknowledgements?.length ? [`- ${L('已确认风险', 'Risks confirmed')}: ${decision.riskAcknowledgements.map(key => riskReasonText(key, language)).join('; ')}`] : []),
         ...(decision.revision ? [L(`- 代码版本：${decision.revision}`, `- Code revision: ${decision.revision}`)] : []),
         ...(decision.feedback ? [L(`- 意见：${decision.feedback}`, `- Feedback: ${decision.feedback}`)] : []),
       )
@@ -303,6 +324,24 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
   return lines.join('\n')
 }
 
+const deliveryHints: Record<DeliveryAction, string> = {
+  merge: 'apply the reviewed delivery',
+  rebase: 'rebase onto the source branch',
+  discard: 'remove the isolated changes',
+  fix: 'resolve the conflict with AI',
+  abort: 'cancel the edit and check recovery',
+  revalidate: 'rerun applicable checks',
+}
+
+function deliveryNext(run: RunSnapshot): string {
+  const { attention, actions, notice, recoveryActions } = deliveryDecision(run)
+  if (notice === 'inProgress') return `Integration is running. Check progress with /helios status ${run.id}.`
+  const next: DeliveryAction[] = attention === 'apply' ? ['merge', 'rebase', 'discard']
+    : attention === 'verify' ? ['revalidate', 'discard'] : recoveryActions
+  const hints = next.filter(key => actions[key].enabled).map(key => `/helios ${key} --run ${run.id} (${deliveryHints[key]})`)
+  return hints.length ? `Next: preview ${hints.join(' or ')}, then repeat the selected command with its returned --confirm token.` : `Delivery is blocked. Inspect the recorded targets with /helios summary ${run.id}.`
+}
+
 export function renderRun(run: RunSnapshot): string {
   const value = publicRun(run)
   const lines = [
@@ -312,6 +351,7 @@ export function renderRun(run: RunSnapshot): string {
     ...(value.role ? [`Role: ${roleLabel(value.role, 'en')}`] : []),
     ...(value.baseBranch ? [`Base branch: ${value.baseBranch}`] : []),
     `Status: ${value.status}`,
+    ...(run.risk ? [`Risk: ${run.risk.level} · ${run.risk.reasons.join(', ')}`] : []),
     `Verification plan: testing stage ${value.verificationPlan.testing}, final human approval ${value.verificationPlan.finalApproval}`,
     ...(value.verificationResult ? [`Verification result: testing stage ${value.verificationResult.testing}, final human approval ${value.verificationResult.finalApproval}`] : []),
     ...(value.skippedStages.length ? [`Skipped stages: ${value.skippedStages.join(', ')}`] : []),
@@ -328,32 +368,31 @@ export function renderRun(run: RunSnapshot): string {
     if (run.integration.message) lines.push(`Integration detail: ${run.integration.message}`)
   }
   if (run.status === 'waiting_approval') lines.push('Next: /helios approve or /helios reject <feedback>')
-  if (run.status === 'paused' && run.isolationBlockedPaths?.length) {
+  if (run.status === 'paused' && run.baselineBlock) {
+    const block = run.baselineBlock
+    lines.push(`Baseline for ${block.sourcePath} (requested ${block.requested}):`)
+    block.choices.forEach(({ branch, head }, i) => lines.push(`  ${branch} @ ${head}: /helios resume --run ${run.id} --baseline ${block.id} ${i + 1}`))
+    lines.push(`Recheck branches and continue if resolved: /helios resume --run ${run.id} --refresh-baseline ${block.id}`)
+  } else if (run.status === 'paused' && run.isolationBlockedPaths?.length) {
     const resume = `/helios resume --run ${run.id}`
     lines.push(`To recheck isolation, run ${resume}`)
     if (run.isolationBlockId) lines.push(`To allow writes in the listed original directories for this run, use ${resume} --allow-original ${run.isolationBlockId}`)
-  } else if (run.status === 'paused') lines.push('Next: /helios resume [feedback], /helios status or /helios cancel')
-  if (run.status === 'failed') lines.push('Next: /helios retry [feedback] or start a new run')
-  if ((run.status === 'paused' || run.status === 'failed')
-    && !(run.status === 'paused' && run.isolationBlockedPaths?.length)
-    && isTestingStageId(run, run.currentStage)) {
+  } else if (run.status === 'paused') {
+    const recovery = stageRecovery(run)
+    if (recovery?.command) lines.push(`Next: /helios ${recovery.command} --run ${run.id}${recovery.feedback === 'required' ? ' <feedback>' : ' [feedback]'}`)
+    else if (recovery) lines.push('This run cannot be resumed automatically; start a new run with the retained evidence.')
+  }
+  if (run.status === 'failed') {
+    const recovery = stageRecovery(run)
+    lines.push(recovery?.command ? `Next: /helios retry --run ${run.id} [feedback] or start a new run` : 'This failed run cannot be retried; start a new run with the retained evidence.')
+  }
+  const recovery = stageRecovery(run)
+  if (recovery?.skipTarget) {
     lines.push(`To finish without a testing verdict, run /helios skip --run ${run.id} [reason]`)
   }
-  if (run.integration?.status === 'conflict') lines.push('Next: /helios fix to resolve the conflict with AI, or /helios abort to cancel the edit.')
-  else if (run.integration?.status === 'failed') lines.push('Next: /helios abort to roll back, then retry the operation.')
-  if (run.deliveryState === 'pending') {
-    const legacyRebase = run.repositoryTargets.some(target => target.isolated && !target.checkpointed)
-    const pendingRevalidation = run.repositoryTargets.some(target =>
-      target.isolated && target.deliveryRebase?.contentChanged && !target.deliveryRebase.revalidatedAt)
-    if (pendingRevalidation) {
-      lines.push('Next: /helios revalidate to confirm the rebase result before applying, or /helios discard to remove the delivery.')
-    } else if (legacyRebase) {
-      lines.push('Next: /helios rebase [branch...] to rebase legacy changes, /helios merge to merge them, /helios apply to apply directly, or /helios discard to remove them.')
-    } else {
-      lines.push('Next: /helios merge to fast-forward the approved delivery, /helios rebase [branch...] to move it onto a source branch, or /helios discard to remove it.')
-    }
+  if (run.status === 'completed') {
+    lines.push(run.deliveryState === 'pending' ? deliveryNext(run) : `Next: /helios summary ${run.id} to view the run result summary.`)
   }
-  else if (run.status === 'completed') lines.push('Next: /helios summary to view the run result summary.')
   return lines.join('\n')
 }
 

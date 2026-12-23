@@ -70,70 +70,74 @@ export const sessionInputStyles = `
   transform: rotate(90deg);
   color: var(--dsw-alias-label-caption);
 }
-.helios-start-refresh {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
+.helios-start-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
   height: 28px;
-  padding: 0;
+  padding: 0 6px;
   border: 0;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  transition: background-color .15s ease, color .15s ease;
-}
-.helios-start-refresh:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-.helios-start-refresh:disabled {
-  cursor: default;
-  opacity: .5;
-}
-.helios-start-refresh[data-loading='true'] svg {
-  animation: helios-start-rotate .8s linear infinite;
-}
-/* The waiting count is a status chip, not a tool: a tinted pill keeps it
-   readable beside the ghost controls without gaining button chrome. */
-.helios-start-status {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
+  color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
+  font: inherit;
   font-size: 12px;
-  line-height: 16px;
-  white-space: nowrap;
+  cursor: pointer;
+}
+.helios-start-check[data-warning='true'] {
+  color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
+}
+.helios-start-check:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.helios-start-tools button:focus-visible,
+.helios-start-chip:has(:focus-visible) {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
 }
 .helios-start-error {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   min-width: 0;
-  max-width: 260px;
+  max-width: 150px;
   color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
   font-size: 12px;
   line-height: 16px;
-}
-.helios-start-error-text {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.helios-start-retry {
-  flex: none;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
+.helios-start-guide {
+  box-sizing: border-box;
+  width: min(440px, 94vw);
+  max-height: 86dvh;
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 12px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-@keyframes helios-start-rotate {
-  to { transform: rotate(360deg); }
+.helios-start-guide header, .helios-start-guide footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.helios-start-guide h2 { font-size: 16px; margin: 0; }
+.helios-start-guide :is(h2, strong, dt) { color: var(--dsw-alias-label-primary); }
+.helios-start-guide dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 14px; }
+.helios-start-guide dd { margin: 0; }
+.helios-start-guide progress { width: 100%; accent-color: var(--dsw-alias-state-business-primary); }
+.helios-start-guide blockquote {
+  margin: 8px 0;
+  border-left: 2px solid var(--dsw-alias-state-business-primary);
+  padding: 6px 12px;
+  background: var(--dsw-alias-bg-layer-2);
 }
 /* The composer row collapses labels (PermissionSelect's own @container rule)
    before it wraps; the Helios chips narrow in the same order instead of

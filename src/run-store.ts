@@ -4,13 +4,25 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { runSnapshotSchema, userRoleSchema, type DeliveryMode, type RunSnapshot, type RunStatus, type UserRole } from './domain.js'
+import { runSnapshotSchema, userRoleSchema, type DeliveryMode, type IntegrationStatus, type RunSnapshot, type RunStatus, type UserRole } from './domain.js'
 import { attentionKindOf, type RunCenterItem } from './format.js'
 import { hostAppendPluginRecord } from './host-session.js'
-import { RUN_RECORD, runRecordOf } from './records.js'
+import { RUN_RECORD } from './records.js'
+import { appendEvidence, captureTransitions, evidencePage, evidenceSchema, prepareEvidence, type SealedExecutions } from './run-evidence.js'
 import { cardRecordOf, tombstoneOf } from './run-projection.js'
 import { parseRequirementIdentity } from './identity.js'
 import { stageKindOf } from './stage-kind.js'
+import { assessRisk } from './risk.js'
+import { pilotReport } from './pilot-report.js'
+import { assertDeletionImpact, cohort, cohortSchema, deletionImpact, rememberRetry } from './cohort-store.js'
+import type { CohortQuery } from './cohort.js'
+import { effort, effortSchema } from './effort-store.js'
+import type { EffortQuery } from './effort.js'
+import { dueReviews, quality, qualitySchema } from './quality-store.js'
+import type { QualityQuery } from './quality.js'
+import type { PilotQuery } from './pilot.js'
+import { reconcileInterruptedIntegration } from './integration.js'
+import { integrationBusy } from './integration-rules.js'
 import type { StageKind } from './stage-kind.js'
 export { cardRecordOf } from './run-projection.js'
 
@@ -29,7 +41,12 @@ export interface RunQuery {
   attention?: boolean
 }
 
-const attentionCondition = `(status IN ('waiting_approval', 'paused', 'failed') OR (status = 'completed' AND delivery_state = 'pending'))`
+const integrationStatusExpression = `json_extract(CASE WHEN json_valid(snapshot) THEN snapshot END, '$.integration.status')`
+// Use the decision persisted in the same write, not a second delivery policy in SQL.
+const attentionCondition = 'runs.attention_kind IS NOT NULL'
+// Git operations continue after the workflow itself reaches `completed`.
+const ownedWork = `(status IN ('running', 'queued') OR
+  (status = 'completed' AND delivery_state = 'pending' AND ${integrationStatusExpression} IN ('rebasing', 'merging', 'fixing')))`
 // A corrupt snapshot must never make a query throw; CASE evaluates json_extract
 // only for rows whose snapshot is valid JSON. Invalid rows are skipped by
 // parseRow with a warning.
@@ -114,10 +131,14 @@ interface RunCenterRow {
   error: string | null
   summary: string | null
   attention_kind: string | null
+  attention_since: string | null
+  risk_level: RunCenterItem['riskLevel'] | null
+  integration_status: RunCenterItem['integrationStatus'] | null
   repository_paths: string | null
   requirement_id: string | null
   iteration_id: string | null
   platform: string | null
+  write_version: number
 }
 
 export class RunStore {
@@ -126,6 +147,7 @@ export class RunStore {
   private readonly warnedBadRows = new Set<string>()
   private readonly lastRecord = new Map<string, { at: number; status: string; stage: string }>()
   private readonly versions = new WeakMap<RunSnapshot, number>()
+  private readonly sealed = new WeakMap<RunSnapshot, SealedExecutions>()
   private database: DatabaseSync | undefined
   private recovered = false
   private disposed = false
@@ -167,6 +189,7 @@ export class RunStore {
         error TEXT,
         summary TEXT,
         attention_kind TEXT,
+        attention_since TEXT,
         owner TEXT,
         heartbeat_at TEXT,
         profile TEXT,
@@ -176,6 +199,17 @@ export class RunStore {
       CREATE INDEX IF NOT EXISTS runs_status_idx ON runs(status, updated_at DESC);
       CREATE INDEX IF NOT EXISTS runs_workspace_idx ON runs(workspace, updated_at DESC);
       CREATE INDEX IF NOT EXISTS runs_attention_idx ON runs(delivery_state, updated_at DESC);
+      ${evidenceSchema}
+      ${effortSchema}
+      ${qualitySchema}
+      ${cohortSchema}
+      CREATE TABLE IF NOT EXISTS git_repository_locks (
+        repository_key TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        token TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL,
+        acquired_at TEXT NOT NULL
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS run_repositories (
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
         source_path TEXT NOT NULL,
@@ -190,7 +224,7 @@ export class RunStore {
       );
     `)
     const columns = new Set((database.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map(column => column.name))
-    for (const column of ['error', 'summary', 'attention_kind', 'owner', 'heartbeat_at', 'profile']) {
+    for (const column of ['error', 'summary', 'attention_kind', 'attention_since', 'owner', 'heartbeat_at', 'profile']) {
       if (!columns.has(column)) database.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`)
     }
     if (!columns.has('write_version')) database.exec('ALTER TABLE runs ADD COLUMN write_version INTEGER NOT NULL DEFAULT 0')
@@ -210,7 +244,7 @@ export class RunStore {
   private touchOwned(): void {
     try {
       this.database
-        ?.prepare(`UPDATE runs SET heartbeat_at = ? WHERE owner = ? AND status IN ('running', 'queued')`)
+        ?.prepare(`UPDATE runs SET heartbeat_at = ? WHERE owner = ? AND ${ownedWork}`)
         .run(new Date().toISOString(), this.ownerId)
     } catch {
       // A locked or closed database only delays the next heartbeat.
@@ -219,6 +253,14 @@ export class RunStore {
 
   close(): void {
     if (this.disposed) return
+    if (this.database) {
+      const rows = this.database.prepare('SELECT repository_key, owner_pid FROM git_repository_locks').all() as Array<{ repository_key: string; owner_pid: number }>
+      for (const row of rows) {
+        if (!defaultPidProbe(row.owner_pid)) this.database.prepare('DELETE FROM git_repository_locks WHERE repository_key = ?').run(row.repository_key)
+      }
+      const liveLocks = this.database.prepare('SELECT COUNT(*) AS count FROM git_repository_locks').get() as { count: number }
+      if (liveLocks.count) throw new Error('Cannot close the Helios run store while a repository write is still active.')
+    }
     // Pause instead of leaving queued rows behind: the next store instance in
     // this process retires this owner id and can recover them, and an explicit
     // resume is safer than silently starting model work after a reload.
@@ -274,6 +316,7 @@ export class RunStore {
         if (identity) run.identity = { ...identity, baselineCandidates: [], warnings: [] }
       }
       this.versions.set(run, typeof value.write_version === 'number' ? value.write_version : 0)
+      run.writeVersion = typeof value.write_version === 'number' ? value.write_version : 0
       return run
     } catch (error) {
       this.warnBadRow(value.snapshot, error)
@@ -297,6 +340,10 @@ export class RunStore {
   }
 
   private interruptRun(run: RunSnapshot): void {
+    if (reconcileInterruptedIntegration(run, false)) {
+      run.updatedAt = run.integration!.endedAt!
+      return
+    }
     const wasQueued = run.status === 'queued'
     run.status = 'paused'
     run.error = wasQueued
@@ -311,19 +358,64 @@ export class RunStore {
     }
   }
 
-  private ownerIsRunning(owner: string | null | undefined, heartbeatAt: string | null | undefined): boolean {
+  private ownerIsRunning(owner: string | null | undefined, heartbeatAt: string | null | undefined, protectWrites = false): boolean {
     if (owner === this.ownerId) return true
-    return ownerIsAlive(owner, heartbeatAt)
+    // Workflow recovery may pause stale work. A stalled Git writer, however,
+    // must not be reclaimed while its process can still write to the checkout.
+    return ownerIsAlive(owner, protectWrites ? undefined : heartbeatAt)
+  }
+
+  acquireRepositoryLocks(runId: string, repositoryKeys: readonly string[]): { token: string; keys: string[] } {
+    const keys = [...new Set(repositoryKeys)].sort()
+    const token = randomUUID()
+    const database = this.ensureOpen()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      for (const key of keys) {
+        const existing = database.prepare('SELECT owner_pid FROM git_repository_locks WHERE repository_key = ?').get(key) as { owner_pid: number } | undefined
+        if (existing && defaultPidProbe(existing.owner_pid)) {
+          throw new Error(`REPOSITORY_BUSY: another Helios delivery is writing this repository: ${key}`)
+        }
+        if (existing) database.prepare('DELETE FROM git_repository_locks WHERE repository_key = ?').run(key)
+        database.prepare('INSERT INTO git_repository_locks(repository_key,run_id,token,owner_pid,acquired_at) VALUES(?,?,?,?,?)')
+          .run(key, runId, token, process.pid, new Date().toISOString())
+      }
+      database.exec('COMMIT')
+      return { token, keys }
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  releaseRepositoryLocks(lock: { token: string; keys: readonly string[] }): void {
+    const database = this.ensureOpen()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const remove = database.prepare('DELETE FROM git_repository_locks WHERE repository_key = ? AND token = ?')
+      for (const key of lock.keys) remove.run(key, lock.token)
+      database.exec('COMMIT')
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** A read from a second Host is not evidence of a restart. */
+  foreignIntegrationActive(run: RunSnapshot): boolean {
+    if (!integrationBusy(run.integration?.status)) return false
+    const row = this.ensureOpen().prepare(`SELECT owner, heartbeat_at FROM runs WHERE id = ? AND ${ownedWork}`).get(run.id) as { owner: string | null; heartbeat_at: string | null } | undefined
+    return !!row && row.owner !== this.ownerId && this.ownerIsRunning(row.owner, row.heartbeat_at, true)
   }
 
   private recoverGlobal(): void {
     if (this.recovered || !this.database) return
     const rows = this.database
-      .prepare(`SELECT snapshot, write_version, owner, heartbeat_at FROM runs WHERE status IN ('running', 'queued') AND (profile IS NULL OR profile = ?)`)
-      .all(this.profile) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null }>
+      .prepare(`SELECT snapshot, write_version, owner, heartbeat_at, ${integrationStatusExpression} AS integration_status FROM runs WHERE ${ownedWork} AND (profile IS NULL OR profile = ?)`)
+      .all(this.profile) as Array<{ snapshot: string; owner: string | null; heartbeat_at: string | null; integration_status: IntegrationStatus | null }>
     for (const row of rows) {
       // Another live DSH process owns this run: never touch it from here.
-      if (this.ownerIsRunning(row.owner, row.heartbeat_at)) continue
+      if (this.ownerIsRunning(row.owner, row.heartbeat_at, integrationBusy(row.integration_status ?? undefined))) continue
       const run = this.parseRow(row)
       if (!run) continue
       this.interruptRun(run)
@@ -341,19 +433,24 @@ export class RunStore {
   private upsert(
     run: RunSnapshot,
     owner: string | null,
-    profile: string | null = this.profile,
-    serialized = JSON.stringify(run),
-    expectedVersion = this.versions.get(run) ?? 0,
-  ): void {
+    working?: RunSnapshot,
+    deletion?: { deletionToken: string },
+  ): number {
     const database = this.ensureOpen()
+    const serialized = JSON.stringify(run)
+    const expectedVersion = this.versions.get(working ?? run) ?? 0
     const currentOutput = run.stages[run.currentStage]?.history.findLast(execution => execution.output)?.output
     const nextVersion = expectedVersion + 1
+    const evidence = prepareEvidence(run, working && this.sealed.get(working))
+    const attention = run.deletedAt ? null : attentionKindOf(run) ?? null
     database.exec('BEGIN IMMEDIATE')
     const heartbeatAt = owner ? new Date().toISOString() : null
     try {
+      if (deletion) assertDeletionImpact(database, this.profile, run.id, deletion.deletionToken)
+      captureTransitions(database, run, nextVersion, evidence)
       const result = database.prepare(`
-        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, owner, heartbeat_at, profile, write_version)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, attention_since, owner, heartbeat_at, profile, write_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           session_id = excluded.session_id,
           task = excluded.task,
@@ -369,11 +466,20 @@ export class RunStore {
           error = excluded.error,
           summary = excluded.summary,
           attention_kind = excluded.attention_kind,
+          attention_since = CASE WHEN runs.attention_kind = excluded.attention_kind
+            AND runs.current_stage = excluded.current_stage AND runs.status = excluded.status
+            AND json_extract(runs.snapshot, '$.baselineBlock.id', '$.isolationBlockId')
+              IS json_extract(excluded.snapshot, '$.baselineBlock.id', '$.isolationBlockId')
+            AND json_extract(runs.snapshot, '$.stages."' || runs.current_stage || '".visits')
+              IS json_extract(excluded.snapshot, '$.stages."' || excluded.current_stage || '".visits')
+            THEN runs.attention_since ELSE excluded.attention_since END,
           owner = excluded.owner,
           heartbeat_at = excluded.heartbeat_at,
           profile = COALESCE(runs.profile, excluded.profile),
           write_version = excluded.write_version
-        WHERE runs.write_version = excluded.write_version - 1
+        WHERE runs.write_version = excluded.write_version - 1 AND runs.session_id = excluded.session_id
+          AND (runs.profile IS NULL OR runs.profile = excluded.profile)
+          AND ${notDeletedCondition}
       `).run(
         run.id,
         run.sessionId,
@@ -389,22 +495,35 @@ export class RunStore {
         serialized,
         run.error ?? null,
         currentOutput?.summary ?? null,
-        attentionKindOf(run) ?? null,
+        attention,
+        attention ? run.updatedAt : null,
         owner,
         heartbeatAt,
-        profile,
+        this.profile,
         nextVersion,
       )
       if (!result.changes) throw new RunConflictError(run.id)
+      appendEvidence(database, run.id, evidence)
+      if (!run.deletedAt) rememberRetry(database, this.profile, run.id)
+      if (run.deletedAt) {
+        database.prepare('DELETE FROM run_effort WHERE run_id=?').run(run.id)
+        database.prepare('DELETE FROM run_quality WHERE run_id=?').run(run.id)
+      }
       database.prepare('DELETE FROM run_repositories WHERE run_id = ?').run(run.id)
       const insertRepository = database.prepare('INSERT INTO run_repositories (run_id, source_path) VALUES (?, ?)')
       for (const target of run.repositoryTargets) insertRepository.run(run.id, target.sourcePath)
       database.exec('COMMIT')
       this.versions.set(run, nextVersion)
+      if (working) {
+        this.versions.set(working, nextVersion)
+        if (evidence) this.sealed.set(working, evidence.sealed)
+        else this.sealed.delete(working)
+      }
     } catch (error) {
       database.exec('ROLLBACK')
       throw error
     }
+    return nextVersion
   }
 
   private touch(sessionId: string): void {
@@ -450,84 +569,29 @@ export class RunStore {
     }
     const database = this.ensureOpen()
     const runs = new Map<string, RunSnapshot>()
-    interface StoredRun {
-      updatedAt: string
-      owner: string | null
-      heartbeatAt: string | null
-      version: number
-    }
-    const stored = new Map<string, StoredRun>()
-    for (const row of database.prepare('SELECT snapshot, write_version, owner, heartbeat_at FROM runs WHERE session_id = ?').all(sessionId) as Array<{ snapshot: string; write_version: number; owner: string | null; heartbeat_at: string | null }>) {
+    // Session records are clipped display projections, never a recovery source
+    // for host execution, human decisions or delivery authorization.
+    const rows = database.prepare(`SELECT snapshot, write_version, owner, heartbeat_at FROM runs
+      WHERE session_id = ? AND (profile IS NULL OR profile = ?)`).all(sessionId, this.profile) as Array<{ owner: string | null; heartbeat_at: string | null }>
+    for (const row of rows) {
       const run = this.parseRow(row)
       if (!run) continue
-      runs.set(run.id, run)
-      stored.set(run.id, { updatedAt: run.updatedAt, owner: row.owner, heartbeatAt: row.heartbeat_at, version: row.write_version })
-    }
-    const rowById = database.prepare('SELECT snapshot, write_version, owner, heartbeat_at, updated_at, session_id FROM runs WHERE id = ?')
-    const imported = new Set<string>()
-    for (const event of agent.session.snapshotEvents()) {
-      const data = runRecordOf(event) as { version?: unknown; id?: unknown; updatedAt?: unknown; sessionId?: unknown } | undefined
-      if (!data || typeof data !== 'object') continue
-      if (data.version !== 1 || typeof data.id !== 'string' || typeof data.updatedAt !== 'string') continue
-      // Fork seeds copy the parent log. A record that belongs to another
-      // session is read-only history: importing it would let a fork overwrite
-      // or pause the parent run in the shared database.
-      if (data.sessionId !== sessionId) continue
-      const row = rowById.get(data.id) as { snapshot: string; write_version: number; owner: string | null; heartbeat_at: string | null; updated_at: string; session_id: string } | undefined
-      if (row && row.session_id !== sessionId) continue
-      if (row && this.parseRow(row)?.deletedAt) continue
-      const previous = stored.get(data.id)
-      const previousUpdatedAt = row?.updated_at ?? previous?.updatedAt
-      // Cheap freshness check first: a full schema parse of every historical
-      // record dominates session open on long-lived sessions.
-      if (previousUpdatedAt && Date.parse(data.updatedAt) <= Date.parse(previousUpdatedAt)) continue
-      const parsed = runSnapshotSchema.safeParse(data)
-      if (!parsed.success) {
-        // Session records are a best-effort replay source: a record written by
-        // another plugin version must never block the session or the SQLite copy.
-        const issue = parsed.error.issues[0]
-        console.warn(`helios: ignored an invalid run record at ${issue?.path.join('.') || 'root'}: ${issue?.message ?? 'unknown error'}`)
-        continue
+      if ((run.status === 'running' || run.status === 'queued' || integrationBusy(run.integration?.status)) && !this.ownerIsRunning(row.owner, row.heartbeat_at)) {
+        this.interruptRun(run)
+        try {
+          this.upsert(run, null)
+        } catch (error) {
+          console.warn('helios: could not recover a run during session load:', error)
+          continue
+        }
       }
-      if (parsed.data.deletedAt) continue
-      runs.set(parsed.data.id, parsed.data)
-      const version = row?.write_version ?? previous?.version ?? 0
-      this.versions.set(parsed.data, version)
-      stored.set(parsed.data.id, {
-        updatedAt: parsed.data.updatedAt,
-        owner: row?.owner ?? previous?.owner ?? null,
-        heartbeatAt: row?.heartbeat_at ?? previous?.heartbeatAt ?? null,
-        version,
-      })
-      imported.add(parsed.data.id)
+      runs.set(run.id, run)
     }
     this.sessions.set(sessionId, runs)
     while (this.sessions.size > maxLoadedSessions) {
       const oldest = this.sessions.keys().next().value
       if (oldest === undefined || oldest === sessionId) break
       this.sessions.delete(oldest)
-    }
-    const persistRecovered = (candidate: RunSnapshot): void => {
-      try {
-        this.upsert(candidate, null, null)
-      } catch (error) {
-        // A concurrent writer can advance one row between the load and this
-        // write. That must not make every command in the session fail.
-        console.warn('helios: could not recover a run during session load:', error)
-      }
-    }
-    for (const [id, run] of runs) {
-      const record = stored.get(id)
-      // Never touch a run that a live process still owns, including this one:
-      // reloading an evicted session must not pause its own active work.
-      if (imported.has(id)) {
-        if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
-        persistRecovered(run)
-      }
-      if (run.status !== 'running' && run.status !== 'queued') continue
-      if (record && this.ownerIsRunning(record.owner, record.heartbeatAt)) continue
-      this.interruptRun(run)
-      persistRecovered(run)
     }
   }
 
@@ -627,12 +691,16 @@ export class RunStore {
     const { where, parameters } = this.whereClause(query)
     const rows = this.ensureOpen().prepare(`
       SELECT runs.id, runs.session_id, runs.task, runs.status, runs.current_stage, runs.workflow_id, runs.mode,
-        runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.error, runs.summary, runs.attention_kind,
+        runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.write_version, runs.error, runs.summary,
+        runs.attention_kind, runs.attention_since, json_extract(runs.snapshot, '$.risk.level') AS risk_level,
+        ${integrationStatusExpression} AS integration_status,
         json_extract(runs.snapshot, '$.workflow.stages."' || runs.current_stage || '".kind') AS current_stage_kind,
         (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths,
         ${requirementIdExpression} AS requirement_id, ${iterationIdExpression} AS iteration_id,
         ${platformExpression} AS platform
-      FROM runs ${where} ORDER BY runs.updated_at DESC LIMIT 500
+      FROM runs ${where} ORDER BY (runs.attention_kind IS NOT NULL) DESC,
+        CASE WHEN runs.attention_kind IS NOT NULL THEN risk_level END DESC,
+        CASE WHEN runs.attention_kind IS NOT NULL THEN COALESCE(runs.attention_since, runs.updated_at) END ASC, runs.updated_at DESC LIMIT 500
     `).all(...parameters) as unknown as RunCenterRow[]
     return rows.map(row => ({
       id: row.id,
@@ -648,13 +716,64 @@ export class RunStore {
       requirementId: row.requirement_id ?? undefined,
       iterationId: row.iteration_id ?? undefined,
       platform: row.platform ?? undefined,
+      writeVersion: row.write_version,
       deliveryState: (row.delivery_state ?? undefined) as RunCenterItem['deliveryState'],
       attentionKind: (row.attention_kind ?? undefined) as RunCenterItem['attentionKind'],
+      attentionSince: row.attention_since ?? undefined,
+      riskLevel: row.risk_level ?? undefined,
+      integrationStatus: row.integration_status ?? undefined,
       summary: row.summary ?? undefined,
       error: row.error ?? undefined,
       updatedAt: row.updated_at,
       createdAt: row.created_at,
     }))
+  }
+
+  runCenterPage(query: RunQuery = {}) {
+    const runs = this.listAllItems(query)
+    const { where, parameters } = this.whereClause(query)
+    const database = this.ensureOpen()
+    const total = Number((database.prepare(`SELECT COUNT(*) AS count FROM runs ${where}`).get(...parameters) as { count: number }).count)
+    const workspaces = database.prepare(`SELECT DISTINCT workspace FROM runs
+      WHERE (profile IS NULL OR profile = ?) AND ${notDeletedCondition} AND workspace <> '' ORDER BY workspace`).all(this.profile)
+      .map(row => String((row as { workspace: string }).workspace))
+    const repositories = database.prepare(`SELECT DISTINCT run_repositories.source_path FROM run_repositories
+      JOIN runs ON runs.id = run_repositories.run_id
+      WHERE (runs.profile IS NULL OR runs.profile = ?) AND ${notDeletedCondition} ORDER BY run_repositories.source_path`).all(this.profile)
+      .map(row => String((row as { source_path: string }).source_path))
+    return { runs, total, truncated: total > runs.length, workspaces, repositories }
+  }
+
+  evidence(runId: string, before?: number) {
+    return evidencePage(this.ensureOpen(), this.profile, runId, before)
+  }
+
+  pilot(query: PilotQuery) {
+    return pilotReport(this.ensureOpen(), this.profile, query)
+  }
+
+  cohort(query: CohortQuery) {
+    return cohort(this.ensureOpen(), this.profile, query)
+  }
+
+  deletionImpact(runId: string) {
+    return deletionImpact(this.ensureOpen(), this.profile, runId)
+  }
+
+  checkDeletion(runId: string, token: string | undefined) {
+    return assertDeletionImpact(this.ensureOpen(), this.profile, runId, token)
+  }
+
+  effort(query: EffortQuery) {
+    return effort(this.ensureOpen(), this.profile, query)
+  }
+
+  quality(query: QualityQuery) {
+    return quality(this.ensureOpen(), this.profile, query)
+  }
+
+  dueReviews(after?: string) {
+    return dueReviews(this.ensureOpen(), this.profile, after)
   }
 
   getGlobal(runId: string): RunSnapshot | undefined {
@@ -667,17 +786,31 @@ export class RunStore {
     return row.count
   }
 
-  save(agent: Agent, run: RunSnapshot, checkpoint?: 'journal'): void {
+  save(agent: Agent, run: RunSnapshot, checkpoint?: 'journal' | { deletionToken: string }): void {
     // A late save from an async stage must not reopen a closed database or
     // continue driving Git after the plugin was unloaded.
     if (this.disposed) return
+    if (String(agent.session.id) !== run.sessionId) throw new Error('Cannot save a run from another session.')
     run.updatedAt = new Date().toISOString()
+    if (!run.deletedAt) run.risk = assessRisk(run)
     // The run is a plain JSON snapshot; parsing it directly avoids a second
     // deep clone, and the serialized form is reused by the SQLite upsert.
-    const snapshot = runSnapshotSchema.parse(run.deletedAt ? tombstoneOf(run) : run)
-    const expectedVersion = this.versions.get(run) ?? 0
-    this.upsert(snapshot, this.ownerId, this.profile, JSON.stringify(snapshot), expectedVersion)
-    this.versions.set(run, expectedVersion + 1)
+    let snapshot: RunSnapshot
+    try {
+      if (this.foreignIntegrationActive(run)) throw new RunConflictError(run.id)
+      snapshot = runSnapshotSchema.parse(run.deletedAt ? tombstoneOf(run) : run)
+      // Read projections are short-lived, not stored state.
+      delete snapshot.deliveryToken
+      delete snapshot.writeVersion
+      const writeVersion = this.upsert(snapshot, this.ownerId, run, checkpoint === 'journal' ? undefined : checkpoint)
+      snapshot.writeVersion = writeVersion
+      run.writeVersion = writeVersion
+    } catch (error) {
+      // Never serve a mutated working object whose evidence transaction rolled back.
+      const cache = this.sessions.get(String(agent.session.id))
+      if (cache?.get(run.id) === run) cache.delete(run.id)
+      throw error
+    }
     this.sessions.get(String(agent.session.id))?.set(run.id, run.deletedAt ? snapshot : run)
     this.touch(String(agent.session.id))
     if (checkpoint === 'journal') return

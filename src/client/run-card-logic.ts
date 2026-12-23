@@ -1,5 +1,5 @@
 import type { ChangeFile, RunSnapshot, StageFinding } from '../domain.js'
-import type { AcceptanceGap } from '../verification.js'
+import { testingStageId, verificationRoute, type AcceptanceGap } from '../verification.js'
 
 type ArtifactRun = Pick<RunSnapshot, 'currentStage' | 'stages'>
 
@@ -18,14 +18,14 @@ export function followingArtifactStage(run: ArtifactRun, selectedStageId: string
 
 export function approvalBasisVisible(run: ArtifactRun, selectedStageId: string, selectedAttempt: number | null): boolean {
   if (selectedStageId !== run.currentStage) return false
-  const latestAttempt = run.stages[run.currentStage]?.history.at(-1)?.attempt
-  return selectedAttempt === null || selectedAttempt === latestAttempt
+  const latest = run.stages[run.currentStage]?.history.at(-1)
+  return Boolean(latest?.output && (selectedAttempt === null || selectedAttempt === latest.attempt))
 }
 
-export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'>): {
+export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages'>): {
   stageRuns: number
   rework: number
-  executionSeconds: number
+  executionSeconds: number | null
   childCalls: number
   promptChars: number
   reusedBatches: number
@@ -33,7 +33,7 @@ export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'
 } {
   let stageRuns = 0
   let rework = 0
-  let executionSeconds = 0
+  let executionSeconds: number | null = 0
   let childCalls = 0
   let promptChars = 0
   let reusedBatches = 0
@@ -41,12 +41,14 @@ export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'
   for (const stage of Object.values(run.stages)) {
     stageRuns += stage.visits
     rework += Math.max(0, stage.visits - 1)
+    if (stage.history.length < stage.visits) executionSeconds = null
     for (const execution of stage.history) {
       const startedAt = Date.parse(execution.startedAt)
-      const endedAt = Date.parse(execution.endedAt ?? run.updatedAt)
-      if (Number.isFinite(startedAt) && Number.isFinite(endedAt)) executionSeconds += Math.max(0, endedAt - startedAt) / 1000
+      const endedAt = Date.parse(execution.endedAt ?? '')
+      if (!(endedAt >= startedAt) || execution.status === 'running') executionSeconds = null
+      else if (executionSeconds !== null) executionSeconds += (endedAt - startedAt) / 1000
       for (const repository of execution.repositoryExecutions) {
-        childCalls += repository.childCalls ?? (repository.reusedFromAttempt ? 0 : 1)
+        childCalls += repository.childCalls ?? 0
         promptChars += repository.promptChars ?? 0
         if (repository.reusedFromAttempt) reusedRepositories += 1
       }
@@ -58,10 +60,8 @@ export function runDeliveryMetrics(run: Pick<RunSnapshot, 'stages' | 'updatedAt'
 
 export function acceptanceGapStage(run: RunSnapshot, gap: AcceptanceGap): string | undefined {
   if (gap === 'delivery') return undefined
-  if (gap === 'testing') {
-    return Object.entries(run.workflow.stages).find(([id, stage]) =>
-      id === 'testing' || stage.agent === 'testing' || run.agents[stage.agent]?.preset === 'helios-testing')?.[0]
-  }
+  if (gap === 'review') return verificationRoute(run).find(item => item.kind === 'review')?.id
+  if (gap === 'testing') return testingStageId(run)
   const decision = run.approvalHistory.findLast(item => item.action === 'approved' && item.target === '@complete')
   if (decision) return decision.stage
   return Object.entries(run.workflow.stages).find(([, stage]) =>

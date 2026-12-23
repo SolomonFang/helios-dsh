@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 
-import { createElement, type ReactElement, type RefObject } from 'react'
-import { act } from 'react-dom/test-utils'
+import { act, createElement, type ReactElement, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChangeFile } from '../src/domain.js'
+import { interfaceEndpointSchema, type ChangeFile } from '../src/domain.js'
 import { HeliosRunCardContent } from '../src/client/run-card.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
 import { HeliosSessionInputs, type SessionInputsProps } from '../src/client/session-inputs.js'
@@ -67,7 +66,9 @@ async function change(element: HTMLTextAreaElement | HTMLSelectElement | HTMLInp
 }
 
 function waitingRun() {
-  const run = makeRun({ status: 'waiting_approval', currentStage: 'design' })
+  const run = makeRun({ status: 'waiting_approval', currentStage: 'design', approvalToken: 'design-v1' })
+  run.workflow.stages.design!.approval = true
+  run.workflow.stages.design!.rejectTo = 'design'
   run.stages.design!.status = 'waiting_approval'
   run.stages.design!.visits = 1
   run.stages.design!.history = [makeExecution(1, {
@@ -77,6 +78,183 @@ function waitingRun() {
 }
 
 describe('run card DOM interactions', () => {
+  it('previews design side effects and the enabled route, not a nonexistent rejection path', async () => {
+    const run = waitingRun()
+    delete run.workflow.stages.design!.rejectTo
+    run.workflow.stages.development!.enabled = false
+    run.spec = { sources: [{ kind: 'interface-doc', ref: 'doc-42', title: '', status: 'ok', reason: '', revision: '' }],
+      metadata: {}, sections: [], blankSections: [], decisionTables: 0, findings: [], checkedAt: run.updatedAt }
+    run.stages.design!.history[0]!.output!.interfaces = [interfaceEndpointSchema.parse({ name: 'list', method: 'GET', path: '/orders' })]
+    const execute = vi.fn()
+    await render(<HeliosRunCardContent {...{ run, t, execute }} />)
+    const decision = container.querySelector('.helios-decision')!
+    expect(decision.textContent).toContain(t('decision.design'))
+    expect(decision.textContent).toContain(t('decision.publish', { count: 1, target: 'doc-42' }))
+    expect(decision.textContent).toContain('GET /orders')
+    expect(decision.textContent).toContain(t('decision.next', { stage: t('stage.review') }))
+    expect(decision.textContent).toContain(t('decision.unavailable'))
+    expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('does not approve past changed clarification choices or carry them across versions', async () => {
+    const run = waitingRun()
+    run.clarifications = [{ id: 'CL-1', question: 'Which?', options: ['a', 'b'], default: 'a', status: 'assumed', answer: '' }]
+    const execute = vi.fn()
+    await render(<HeliosRunCardContent {...{ run, t, execute }} />)
+    await change(container.querySelector('section.helios-preflight select')!, 'b')
+    expect(container.textContent).toContain(t('decision.unsaved'))
+    expect(button(t('card.approve.continue')).disabled).toBe(true)
+    await click(button(t('card.acceptance')))
+    await click(button(t('decision.back')))
+    expect(button(t('card.approve.continue')).disabled).toBe(true)
+    await render(<HeliosRunCardContent run={{ ...run, approvalToken: 'next' }} t={t} execute={execute} />)
+    await click(button(t('decision.back')))
+    expect(container.textContent).toContain(t('card.approval.reviewAgain'))
+    await click(button(t('card.output.backToLatest')))
+    expect(button(t('card.approve.continue')).disabled).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('links to actual checks and change evidence, then restores the same approval without submitting', async () => {
+    const run = deliveryRun()
+    run.status = 'waiting_approval'
+    run.approvalToken = 'v2'
+    run.workflow.stages.development!.on.completed = 'review'
+    const output = waitingRun().stages.design!.history[0]!.output!
+    const repositoryRevisions = { '/repo': run.repositoryTargets[0]!.deliveryHead! }
+    run.stages.review!.history = [makeExecution(1, { repositoryRevisions, output: { ...output, outcome: 'approved' } })]
+    run.stages.testing!.history = [1, 2].map(attempt => makeExecution(attempt, { repositoryRevisions, output: {
+      ...output, outcome: 'passed', artifact: `version ${attempt}`, coverage: { cells: [{ end: 'service', decision: 'change', reason: 'API' }] },
+      checks: [{ name: 'API smoke', status: 'passed', command: 'npm test' }],
+    } }))
+    const execute = vi.fn()
+    await render(<HeliosRunCardContent {...{ run, t, execute }} />)
+    const decision = container.querySelector('.helios-decision')!
+    expect(decision.textContent).toContain(t('decision.final'))
+    expect(decision.textContent).toContain(t('decision.match'))
+    expect(decision.textContent).toContain(t('decision.pending'))
+    expect(decision.textContent).toContain('+1 −1')
+    expect(container.textContent).not.toContain(t('card.integration.fastForward'))
+    expect(button(t('card.approve.complete')).compareDocumentPosition(container.querySelector('.helios-output')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await click(button(t('decision.compare', { from: 1, to: 2 })))
+    expect(decision.querySelector('ins')?.textContent).toContain('version 2')
+    await click(button(t('card.acceptance')))
+    expect(document.activeElement?.closest('details[open]')?.textContent).toContain('npm test')
+    await click(button(t('card.code')))
+    expect(document.activeElement?.querySelector('.helios-changes')).not.toBeNull()
+    await click(decision.querySelector<HTMLButtonElement>('.helios-decision-links button')!)
+    expect(container.textContent).not.toContain(t('card.approve.complete'))
+    await click(button(t('decision.back')))
+    expect(document.activeElement).toBe(decision.parentElement)
+    expect(button(t('card.approve.complete')).disabled).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes per-repository version gaps and does not claim an isolated handoff for unchanged or direct work', async () => {
+    const run = deliveryRun()
+    run.status = 'waiting_approval'
+    run.approvalToken = 'v2'
+    const output = waitingRun().stages.design!.history[0]!.output!
+    const first = run.repositoryTargets[0]!
+    first.deliveryHead = first.deliveryBase!
+    run.repositoryTargets.push({ ...first, sourcePath: '/api', path: '/api-tree', deliveryHead: '3'.repeat(40), deliveryBase: '3'.repeat(40) })
+    const review = { '/repo': first.deliveryHead, '/api': '3'.repeat(40) }
+    const tests: Record<string, string> = { ...review, '/api': '4'.repeat(40) }
+    run.stages.review!.history = [makeExecution(1, { repositoryRevisions: review, output: { ...output, outcome: 'approved' } })]
+    run.stages.testing!.history = [makeExecution(1, { repositoryRevisions: tests, output: { ...output, outcome: 'passed' } })]
+    const show = async () => {
+      await render(<HeliosRunCardContent run={structuredClone(run)} t={t} execute={vi.fn()} />)
+      return container.querySelector('.helios-decision')!.textContent!
+    }
+    const stale = await show()
+    expect(stale).toContain(t('decision.stale'))
+    expect(stale).toContain(t('verification.stale'))
+    expect(stale).toContain(t('decision.partial'))
+    expect(stale).not.toContain(t('decision.pending'))
+    delete tests['/api']
+    expect(await show()).toContain(t('decision.unknown'))
+    tests['/api'] = review['/api']
+    expect(await show()).toContain(t('decision.match'))
+    run.repositoryTargets = [{ sourcePath: '/repo', path: '/repo', isolated: false }]
+    delete run.changes
+    const direct = await show()
+    expect(direct).toContain(t('decision.original'))
+    expect(direct).toContain(t('card.scopePending'))
+    expect(direct).not.toContain(t('decision.match'))
+  })
+
+  it('starts with a single inspection action, compares design versions and guards historical decisions', async () => {
+    const run = waitingRun()
+    run.risk = { level: 'L4', reasons: ['access'] }
+    const first = run.stages.design!.history[0]!
+    run.stages.design!.history.push({ ...first, attempt: 2, output: { ...first.output!, artifact: 'New design' } })
+    const execute = vi.fn()
+    await render(createElement(HeliosRunCardContent, { run, execute, compact: true, t }))
+    expect(container.textContent).toContain('L4')
+    expect(container.querySelector('.helios-output')).toBeNull()
+    expect(container.querySelector('.helios-action-bar')).toBeNull()
+    await click(button(t('card.decide')))
+    await click(button(t('comparison.title', { from: 1, to: 2 })))
+    expect(container.querySelector('ins')?.textContent).toContain('New design')
+    await click(button(t('card.acceptance')))
+    expect(container.textContent).not.toContain(t('card.approve.continue'))
+    expect(container.textContent).toContain(t('card.noSteps'))
+    await click(button(t('card.plan')))
+    expect(button(t('card.approve.continue')).disabled).toBe(false)
+    await click(button(t('card.log')))
+    expect(container.querySelector('details[tabindex="-1"]')?.hasAttribute('open')).toBe(true)
+    await click(button(t('card.hideDetails')))
+    expect(container.querySelector('.helios-output')).toBeNull()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('offers revalidation, not apply, after a skipped test and shows the real destination', async () => {
+    const run = deliveryRun()
+    run.workflow.stages.development!.on.completed = 'review'
+    run.stages.testing!.skip = { at: run.updatedAt, target: '@complete' }
+    run.repositoryTargets[0]!.baseBranch = 'old-base'
+    run.stages.requirements!.history.push(makeExecution(1, { output: {
+      ...waitingRun().stages.design!.history[0]!.output!,
+      acceptanceCriteria: [{ id: 'AC-001', text: 'Open the changed page', status: 'pending', evidence: [] }],
+    } }))
+    const execute = vi.fn()
+    await render(createElement(HeliosRunCardContent, { run, execute, compact: true, t }))
+    expect(container.textContent).toContain('main')
+    expect(container.textContent).not.toContain('old-base')
+    expect(container.textContent).toContain(t('status.needsVerification'))
+    expect(runCenterItem(run).attentionKind).toBe('verify')
+    await click(button(t('card.inspectChecks')))
+    expect(container.textContent).toContain('Open the changed page')
+    expect(button(t('card.integration.fastForward')).disabled).toBe(true)
+    await click(button(t('card.integration.retryChecks')))
+    expect(execute).not.toHaveBeenCalled()
+    await click(button(t('card.integration.retryChecksConfirm')))
+    expect(execute).toHaveBeenCalledWith(run.sessionId, `/helios revalidate --run ${run.id} --confirm ${run.deliveryToken}`)
+  })
+
+  it('keeps verification visible and opens the collapsed summary if copying fails', async () => {
+    const run = makeRun({ status: 'completed', currentStage: 'testing' })
+    await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(), t }))
+    const summary = container.querySelector('.helios-delivery-summary')!
+    const details = summary.querySelector('details')!
+    expect(details.open).toBe(false)
+    expect(summary.querySelector('[role="status"]')?.textContent).toContain(t('verification.not_run'))
+    await click(button(t('card.summary.copy')))
+    expect(details.open).toBe(true)
+    expect(summary.querySelector('[role="alert"]')?.textContent).toContain(t('card.summary.copyFailed'))
+  })
+
+  it('directs users to full details instead of offering decisions on a truncated card', async () => {
+    const run = waitingRun()
+    delete run.approvalToken
+    await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(), t }))
+    expect(container.textContent).toContain(t('card.approval.noToken'))
+    expect(container.querySelector('textarea')).toBeNull()
+    expect(container.textContent).not.toContain(t('card.approve.continue'))
+    expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
+  })
+
   it('approves the pinned run and requires feedback before rejection', async () => {
     const run = waitingRun()
     const execute = vi.fn(async () => {})
@@ -85,13 +263,33 @@ describe('run card DOM interactions', () => {
     expect(reject.disabled).toBe(true)
 
     await click(button(t('card.approve.continue')))
-    expect(execute).toHaveBeenNthCalledWith(1, run.sessionId, `/helios approve --run ${run.id}`)
+    expect(execute).toHaveBeenNthCalledWith(1, run.sessionId, `/helios approve --run ${run.id} --confirm design-v1`)
 
     const feedback = container.querySelector('textarea')!
     await change(feedback, 'Revise the error handling')
     expect(reject.disabled).toBe(false)
     await click(reject)
-    expect(execute).toHaveBeenNthCalledWith(2, run.sessionId, `/helios reject --run ${run.id} Revise the error handling`)
+    expect(execute).toHaveBeenNthCalledWith(2, run.sessionId, `/helios reject --run ${run.id} --confirm design-v1 Revise the error handling`)
+  })
+
+  it('hides both decisions on history and requires a separate review after a version update', async () => {
+    const run = waitingRun()
+    const execute = vi.fn(async () => {})
+    run.stages.design!.history.push({ ...run.stages.design!.history[0]!, attempt: 2 })
+    await render(createElement(HeliosRunCardContent, { run, execute, t }))
+    await change(container.querySelector('textarea')!, 'old draft')
+    await change(container.querySelector<HTMLSelectElement>(`select[aria-label="${t('card.output.selectAttempt')}"]`)!, '1')
+    expect(container.textContent).not.toContain(t('card.approve.continue'))
+    expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
+    await click(button(t('card.output.backToLatest')))
+    expect(button(t('card.approve.continue')).disabled).toBe(false)
+    await render(createElement(HeliosRunCardContent, { run: { ...run, approvalToken: 'new-version' }, execute, t }))
+    expect(container.textContent).toContain(t('card.approval.reviewAgain'))
+    expect(container.querySelector('textarea')?.value).toBe('')
+    await click(button(t('card.output.backToLatest')))
+    expect(execute).not.toHaveBeenCalled()
+    await click(button(t('card.approve.continue')))
+    expect(execute).toHaveBeenCalledWith(run.sessionId, `/helios approve --run ${run.id} --confirm new-version`)
   })
 
   it('surfaces command failures instead of clearing the feedback', async () => {
@@ -113,8 +311,8 @@ describe('run card DOM interactions', () => {
     await render(createElement(HeliosRunCardContent, { run, execute, t }))
 
     await click(button(t('card.action.skipTesting')))
-    expect(container.textContent).toContain(t('card.skip.explain'))
-    await click(button(t('card.skip.confirm')))
+    expect(container.textContent).toContain(t('recovery.skip.confirmExplain', { target: t('card.target.complete') }))
+    await click(button(t('recovery.skip.confirm')))
     expect(execute).toHaveBeenCalledWith(run.sessionId, `/helios skip --run ${run.id}`)
   })
 
@@ -187,7 +385,7 @@ function settingsHarness(overrides: Partial<HeliosSettingsValue> = {}) {
   const form = {
     subscribe: vi.fn(() => () => {}),
     getSnapshot: () => snapshot,
-    set: vi.fn(async (field: string, next: unknown) => { (value as Record<string, unknown>)[field] = next; return true }),
+    set: vi.fn(async (field: string, next: unknown) => Reflect.set(value, field, next)),
     unset: vi.fn(async () => true),
     mutate: vi.fn(async () => true),
   } as unknown as ConfigForm<HeliosSettingsValue>
@@ -310,7 +508,7 @@ function sessionInputsHarness(options: {
   const state = {
     role: options.role ?? null,
     baseBranch: options.baseBranch === undefined ? 'main' : options.baseBranch,
-    defaultRole: options.defaultRole ?? 'frontend',
+    defaultRole: options.defaultRole === undefined ? 'frontend' as const : options.defaultRole,
   }
   const sessions = {
     byId: {
@@ -328,7 +526,10 @@ function sessionInputsHarness(options: {
     if (patch.baseBranch !== undefined) state.baseBranch = patch.baseBranch
     return { ...state }
   })
-  const branches = vi.fn(async () => ({ currentBranch: 'main', branches: ['main', 'release/260100'] }))
+  const branches = vi.fn<SessionInputsProps['branches']>(async () => ({
+    currentBranch: 'main', branches: ['main', 'release/260100'], repository: '/app', workspace: '/app/web',
+    checkedBranch: state.baseBranch, baseline: state.baseBranch ? 'verified' : 'unknown', configuration: 'valid', isolation: 'required', truncated: false,
+  }))
   const props: SessionInputsProps = {
     sessionId,
     useSessions,
@@ -337,7 +538,7 @@ function sessionInputsHarness(options: {
     branches,
     t,
   }
-  return { props, load, save, state }
+  return { props, load, save, state, branches }
 }
 
 async function settleSessionMode(): Promise<void> {
@@ -391,6 +592,87 @@ describe('session start inputs bar', () => {
     expect(save).toHaveBeenLastCalledWith('session-1', { baseBranch: null })
   })
 
+  it('guides a first run without silently picking the current checkout or saving on inspect', async () => {
+    const { props, save, branches } = sessionInputsHarness({ defaultRole: null, baseBranch: null })
+    await render(createElement(HeliosSessionInputs, props))
+    const [role, branch] = container.querySelectorAll('select')
+    const check = button(t('startInputs.chooseRole'))
+    await click(check)
+    const dialog = container.querySelector('dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.textContent).toContain('/app/web')
+    expect(dialog.textContent).toContain(t('startInputs.roleHint'))
+    expect(dialog.textContent).toContain(t('startInputs.branchHint'))
+    expect(dialog.textContent).toContain(t('startInputs.example'))
+    expect(branch!.value).toBe('')
+    expect(save).not.toHaveBeenCalled()
+    await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(document.activeElement).toBe(check)
+    await change(role!, 'backend')
+    expect(check.textContent).toContain(t('startInputs.chooseBranch'))
+    await change(branch!, 'release/260100')
+    expect(branches).toHaveBeenCalledTimes(3)
+    expect(check.textContent).toContain(t('startInputs.verified'))
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a missing branch identifiable, never treats a failed or unrelated check as proof', async () => {
+    const { props, save, branches } = sessionInputsHarness({ baseBranch: 'gone' })
+    const initial = await branches('session-1')
+    branches.mockResolvedValueOnce({ ...initial, baseline: 'missing' }).mockRejectedValueOnce(new Error('private path'))
+      .mockResolvedValueOnce({ ...initial, checkedBranch: 'main' }).mockResolvedValueOnce({ ...initial, truncated: true })
+    await render(createElement(HeliosSessionInputs, props))
+    const select = container.querySelectorAll('select')[1]!
+    expect(select.value).toBe('gone')
+    expect(select.selectedOptions[0]?.disabled).toBe(true)
+    expect(select.selectedOptions[0]?.textContent).toContain(t('startInputs.missing'))
+    await click(button(t('startInputs.missing')))
+    expect(container.textContent).not.toContain('private path')
+    expect(container.querySelector('dialog')?.textContent).toContain(t('startInputs.readHint'))
+    expect(select.selectedOptions[0]?.textContent).toContain(t('startInputs.unknown'))
+    await click(button(t('startInputs.refreshBranches')))
+    expect(container.querySelector('dialog')?.textContent).toContain(t('startInputs.tip.unknown'))
+    await click(button(t('startInputs.refreshBranches')))
+    expect(container.querySelector('dialog')?.textContent).toContain(t('startInputs.limit'))
+    expect(container.querySelector('dialog')?.textContent).toContain(t('startInputs.tip.verified'))
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ isolation: 'off' }, 'startInputs.direct', 'startInputs.mode.off'],
+    [{ isolation: 'optional' }, 'startInputs.optional', 'startInputs.mode.optional'],
+    [{ isolation: 'off', baseline: 'mismatch' }, 'startInputs.mismatch', 'startInputs.tip.mismatch'],
+    [{ repository: null, branches: [] }, 'startInputs.noRepo', 'startInputs.repoHint'],
+    [{ configuration: 'invalid' }, 'startInputs.configError', 'startInputs.config.invalid'],
+    [{ configuration: 'review' }, 'startInputs.reviewConfig', 'startInputs.config.review'],
+  ] as const)('shows the warning before opening the guide: %s', async (patch, status, hint) => {
+    const { props, branches } = sessionInputsHarness()
+    const initial = await branches('session-1')
+    branches.mockResolvedValue({ ...initial, ...patch, branches: 'branches' in patch ? [] : initial.branches })
+    await render(createElement(HeliosSessionInputs, props))
+    const trigger = button(t(status))
+    expect(trigger.getAttribute('aria-label')).toContain(t('startInputs.guide'))
+    expect(trigger.dataset.warning).toBe('true')
+    await click(trigger)
+    expect(container.querySelector('dialog')?.textContent).toContain(t(hint))
+  })
+
+  it('does not leak a late save across sessions or keep its dialog open', async () => {
+    const first = sessionInputsHarness()
+    const second = sessionInputsHarness({ sessionId: 'two', baseBranch: null })
+    let resolve!: (value: typeof first.state) => void
+    first.save.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    await render(createElement(HeliosSessionInputs, first.props))
+    await change(container.querySelectorAll('select')[1]!, 'release/260100')
+    await click(button(t('startInputs.saving')))
+    await render(createElement(HeliosSessionInputs, second.props))
+    await act(async () => resolve({ ...first.state, baseBranch: 'release/260100' }))
+    expect(container.querySelector('dialog')).toBeNull()
+    expect(container.querySelectorAll('select')[1]?.value).toBe('')
+    expect(second.save).not.toHaveBeenCalled()
+    expect(first.branches).toHaveBeenCalledTimes(1)
+  })
+
   it('reports load failures with retry and save failures inline', async () => {
     const failedLoad = sessionInputsHarness()
     failedLoad.load.mockRejectedValueOnce(new Error('remote unavailable'))
@@ -400,6 +682,7 @@ describe('session start inputs bar', () => {
     await click(button(t('startInputs.retry')))
     await settleSessionMode()
     expect(container.querySelectorAll('select')[0]?.disabled).toBe(false)
+    await click(button(t('startInputs.back')))
 
     const saveFail = sessionInputsHarness({ role: 'frontend' })
     await render(createElement(HeliosSessionInputs, saveFail.props))
@@ -409,6 +692,10 @@ describe('session start inputs bar', () => {
     await settleSessionMode()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('write failed')
     expect(container.querySelectorAll('select')[0]?.value).toBe('frontend')
+    expect(container.querySelectorAll('select')[0]?.disabled).toBe(true)
+    await click(button(t('startInputs.retry')))
+    expect(saveFail.save).toHaveBeenCalledTimes(1)
+    expect(container.querySelectorAll('select')[0]?.disabled).toBe(false)
   })
 
 })
@@ -488,6 +775,7 @@ function deliveryRun() {
       sourceBranch: 'refs/heads/main',
     }],
   })
+  run.workflow.stages.development!.on.completed = '@complete'
   run.changes = {
     capturedAt: run.updatedAt,
     preview: false,
@@ -511,10 +799,47 @@ function deliveryRun() {
     totalDeletions: 1,
     warnings: [],
   }
+  run.deliveryToken = 'a'.repeat(64)
   return run
 }
 
 describe('delivery integration DOM interactions', () => {
+  it.each(['merge', 'rebase'] as const)('reuses branch-aware confirmation to retry a failed %s', async action => {
+    const run = deliveryRun()
+    run.integration = { status: 'failed', action, attempt: 1, conflicts: [], fixAttempts: [] }
+    const onSend = vi.fn()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend, t }))
+    await click(button(t(action === 'merge' ? 'card.integration.retryMerge' : 'card.integration.retryRebase')))
+    expect(onSend).not.toHaveBeenCalled()
+    await click(button(t(action === 'merge' ? 'card.integration.mergeConfirm' : 'card.integration.rebaseConfirm')))
+    expect(onSend).toHaveBeenCalledWith(action === 'merge' ? `/helios merge --confirm ${run.deliveryToken}` : `/helios rebase main --confirm ${run.deliveryToken}`)
+  })
+
+  it('keeps rollback material until explicit recovery, without a retry shortcut', async () => {
+    const run = deliveryRun()
+    run.integration = { status: 'failed', action: 'merge', attempt: 1, conflicts: [], fixAttempts: [],
+      rollback: { attempted: true, complete: false, errors: ['interrupted'] } }
+    const onSend = vi.fn()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend, t }))
+    expect(container.textContent).not.toContain(t('card.integration.retryMerge'))
+    expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.integration.discard'))).toBe(false)
+    await click(button(t('card.integration.recover')))
+    expect(onSend).not.toHaveBeenCalled()
+    await click(button(t('card.integration.abortConfirm')))
+    expect(onSend).toHaveBeenCalledWith(`/helios abort --confirm ${run.deliveryToken}`)
+  })
+
+  it('offers discard but not apply for cancelled delivery previews', async () => {
+    const run = deliveryRun()
+    run.status = 'cancelled'
+    const onSend = vi.fn()
+    await render(createElement(DeliveryIntegration, { run, busy: false, onSend, t }))
+    expect(container.textContent).not.toContain(t('card.integration.fastForward'))
+    await click(button(t('card.integration.discard')))
+    await click(button(t('card.integration.discardConfirm')))
+    expect(onSend).toHaveBeenCalledWith(`/helios discard --confirm ${run.deliveryToken}`)
+  })
+
   it('requires confirmation before applying or discarding a delivery', async () => {
     const run = deliveryRun()
     const onSend = vi.fn()
@@ -523,14 +848,14 @@ describe('delivery integration DOM interactions', () => {
     await click(button(t('card.integration.fastForward')))
     expect(onSend).not.toHaveBeenCalled()
     await click(button(t('card.integration.mergeConfirm')))
-    expect(onSend).toHaveBeenNthCalledWith(1, '/helios merge')
+    expect(onSend).toHaveBeenNthCalledWith(1, `/helios merge --confirm ${run.deliveryToken}`)
 
     await click(button(t('card.integration.discard')))
     await click(button(t('card.cancel.dismiss')))
     expect(onSend).toHaveBeenCalledTimes(1)
     await click(button(t('card.integration.discard')))
     await click(button(t('card.integration.discardConfirm')))
-    expect(onSend).toHaveBeenNthCalledWith(2, '/helios discard')
+    expect(onSend).toHaveBeenNthCalledWith(2, `/helios discard --confirm ${run.deliveryToken}`)
   })
 
   it('collapses an applied delivery and keeps its change list behind the header', async () => {
@@ -585,7 +910,7 @@ describe('delivery integration DOM interactions', () => {
     await change(select, 'release')
     await click(button(t('card.integration.rebase')))
     await click(button(t('card.integration.rebaseConfirm')))
-    expect(onSend).toHaveBeenCalledWith('/helios rebase release')
+    expect(onSend).toHaveBeenCalledWith(`/helios rebase release --confirm ${run.deliveryToken}`)
 
     await click(button(t('card.integration.refreshBranches')))
     expect(onSend).toHaveBeenLastCalledWith('/helios branches')
@@ -598,6 +923,7 @@ describe('delivery integration DOM interactions', () => {
       fromHead: '3'.repeat(40),
       toHead: head,
       contentChanged: true,
+      requiresChecks: true,
       recordedAt: run.updatedAt,
     }
     const onSend = vi.fn()
@@ -605,7 +931,7 @@ describe('delivery integration DOM interactions', () => {
 
     await click(button(t('card.integration.revalidate')))
     await click(button(t('card.integration.revalidateConfirm')))
-    expect(onSend).toHaveBeenCalledWith('/helios revalidate')
+    expect(onSend).toHaveBeenCalledWith(`/helios revalidate --confirm ${run.deliveryToken}`)
   })
 })
 
@@ -637,6 +963,26 @@ function centerHarness(run = waitingRun()) {
 }
 
 describe('run center DOM interactions', () => {
+  it('retains drafts separately by run and approval version across dialog reopen', async () => {
+    const { run, driver, store } = centerHarness()
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+    const open = async (version: string) => {
+      vi.mocked(driver.inspect).mockResolvedValue({ ...run, approvalToken: version })
+      await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.item.detailAria', { task: run.task })}"]`)!)
+      return container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!
+    }
+    const close = () => click(container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.detail.close')}"]`)!)
+    await change(await open('v1'), 'draft for v1')
+    await close()
+    const second = await open('v2')
+    expect(second.value).toBe('')
+    await change(second, 'draft for v2')
+    await close()
+    expect((await open('v1')).value).toBe('draft for v1')
+    await close()
+    expect((await open('v2')).value).toBe('draft for v2')
+  })
+
   it('opens the selected session through the host navigation callback', async () => {
     const { run, driver, store } = centerHarness()
     await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
@@ -654,6 +1000,8 @@ describe('run center DOM interactions', () => {
     await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
     expect(container.textContent).toContain(run.task)
 
+    expect(container.querySelector('.helios-extra-filters')).toBeNull()
+    await click(button(t('center.filters.more')))
     const requirement = container.querySelector<HTMLInputElement>(`input[aria-label="${t('center.filters.requirementId')}"]`)!
     await change(requirement, 'er-missing')
     expect(query).toHaveBeenCalledWith(run.sessionId, { requirementId: 'er-missing' }, false)
@@ -676,14 +1024,84 @@ describe('run center DOM interactions', () => {
   it('deletes a terminal run only after confirmation', async () => {
     const completed = makeRun({ status: 'completed', currentStage: 'testing', deliveryState: 'discarded' })
     const { driver, store } = centerHarness(completed)
+    const token = 'a'.repeat(64)
+    driver.deletionImpact = vi.fn(async () => ({ runId: completed.id, sessionId: completed.sessionId, updatedAt: completed.updatedAt, codes: ['B01', 'B02'], token }))
     await render(createElement(RunCenterView, { sessionId: completed.sessionId, driver, store, t }))
+    const more = container.querySelector<HTMLDetailsElement>('.helios-run-more')!
+    expect(more.open).toBe(false)
+    await click(more.querySelector('summary')!)
+    expect(more.open).toBe(true)
     const remove = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.item.deleteAria', { task: completed.task })}"]`)!
     expect(remove.disabled).toBe(false)
     await click(remove)
     expect(driver.execute).not.toHaveBeenCalled()
 
-    const confirmation = container.querySelector<HTMLElement>('[role="group"]')!
+    const confirmation = container.querySelector<HTMLElement>(`[role="dialog"][aria-label="${t('center.confirm.deleteTitle')}"]`)!
+    expect(confirmation.textContent).toContain(t('center.confirm.delete'))
+    expect(confirmation.textContent).toContain('B01')
+    expect(confirmation.textContent).toContain('B02')
+    expect(document.activeElement).toBe(button(t('card.cancel.dismiss')))
+    expect(container.querySelector('.helios-run-center-workbench')!.getAttribute('inert')).not.toBeNull()
+    expect(document.body.style.overflow).toBe('hidden')
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })))
+    expect(confirmation.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(remove)
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })))
+    expect(document.activeElement).toBe(button(t('card.cancel.dismiss')))
     await click(confirmation.querySelector('button')!)
-    expect(driver.execute).toHaveBeenCalledWith(completed.sessionId, `/helios delete --run ${completed.id}`)
+    expect(driver.execute).toHaveBeenCalledWith(completed.sessionId, `/helios delete --run ${completed.id} --confirm ${token}`)
+    expect(container.querySelector('.helios-run-center-workbench')!.getAttribute('inert')).toBeNull()
+    expect(document.body.style.overflow).not.toBe('hidden')
+  })
+
+  it('keeps drafts and locks a run when an accepted command cannot be read back', async () => {
+    const run = makeRun({ status: 'paused', currentStage: 'requirements', error: 'model timed out', writeVersion: 7 })
+    run.stages.requirements!.visits = 1
+    run.stages.requirements!.history = [makeExecution(1, { status: 'failed', output: undefined })]
+    const { driver, store, item } = centerHarness(run)
+    item.writeVersion = 7
+    vi.mocked(driver.inspect).mockResolvedValueOnce(run).mockRejectedValueOnce(new Error('read failed'))
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+    await click(container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!)
+    await change(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!, 'keep this draft')
+    const resume = button(t('card.action.retryContinue'))
+    await click(resume)
+    expect(driver.execute).toHaveBeenCalledExactlyOnceWith(run.sessionId, `/helios resume --run ${run.id} keep this draft`)
+    expect(container.textContent).toContain(t('center.error.acceptedRefresh'))
+    expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!.value).toBe('keep this draft')
+    expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!.disabled).toBe(true)
+    expect(button(t('card.action.retryContinue')).disabled).toBe(true)
+    await click(button(t('card.action.retryContinue')))
+    expect(driver.execute).toHaveBeenCalledTimes(1)
+    vi.mocked(driver.inspect).mockResolvedValue(run)
+    await click(button(t('action.refresh')))
+    expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!.disabled).toBe(false)
+    expect(button(t('card.action.retryContinue')).disabled).toBe(false)
+  })
+
+  it('never confirms deletion without a current readable impact', async () => {
+    const completed = makeRun({ status: 'completed', currentStage: 'testing', deliveryState: 'discarded' })
+    const { driver, store } = centerHarness(completed)
+    const token = 'b'.repeat(64)
+    driver.deletionImpact = vi.fn()
+      .mockRejectedValueOnce(new Error('private database detail'))
+      .mockResolvedValueOnce({ runId: completed.id, sessionId: completed.sessionId, updatedAt: '2026-12-02T00:00:00.000Z', codes: [], token })
+      .mockResolvedValue({ runId: completed.id, sessionId: completed.sessionId, updatedAt: completed.updatedAt, codes: [], token })
+    await render(createElement(RunCenterView, { sessionId: completed.sessionId, driver, store, t }))
+    const remove = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.item.deleteAria', { task: completed.task })}"]`)!
+    await click(remove)
+    const confirm = () => button(t('action.delete'))
+    expect(confirm().disabled).toBe(true)
+    expect(container.textContent).toContain(t('center.delete.failed'))
+    expect(container.textContent).not.toContain('private database detail')
+    await click(button(t('center.delete.retry')))
+    expect(confirm().disabled).toBe(true)
+    expect(container.textContent).toContain(t('center.delete.stale'))
+    await click(button(t('card.cancel.dismiss')))
+    expect(document.activeElement).toBe(remove)
+    await click(remove)
+    expect(confirm().disabled).toBe(false)
+    await click(confirm())
+    expect(driver.execute).toHaveBeenCalledExactlyOnceWith(completed.sessionId, `/helios delete --run ${completed.id} --confirm ${token}`)
   })
 })

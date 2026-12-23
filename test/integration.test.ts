@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runSnapshotSchema, type AgentDefinition, type IntegrationState, type RepositoryTarget, type RunSnapshot } from '../src/domain.js'
 import { abortRun, completeConflictFix, mergeRun, rebaseRun, reconcileInterruptedIntegration, refreshBranchLists, refreshChanges, revalidateRun, resolveConflictWithAgent, startConflictFix, type FixRunner, type IntegrationDependencies } from '../src/integration.js'
 import { historicalFileDiff } from '../src/historical-diff.js'
-import { fixAvailability, mergeAvailability, revalidateAvailability } from '../src/integration-rules.js'
+import { deliveryDecision } from '../src/integration-rules.js'
 import { checkpointDelivery, createRepositoryTarget, applyPreparedTarget, applyRepositoryTargets, mergeInProgress, prepareRepositoryApply, rebaseInProgress, rebaseRepositoryTarget, removeRepositoryTargets } from '../src/isolation.js'
 import { captureRevision } from '../src/revision.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -668,7 +668,7 @@ describe('conflict fix', () => {
         await completeConflictFix(run, dependencies, await resolveConflictWithAgent(run, dependencies, { signal: new AbortController().signal }))
       }
       expect(run.integration?.fixAttempts).toHaveLength(3)
-      expect(fixAvailability(run)).toEqual({ enabled: false, reason: 'fixLimitReached' })
+      expect(deliveryDecision(run).actions.fix).toEqual({ enabled: false, reason: 'fixLimitReached' })
 
       await abortRun(run, dependencies)
       expect(run.integration?.status).toBe('aborted')
@@ -676,7 +676,7 @@ describe('conflict fix', () => {
 
       await rebaseRun(run, dependencies)
       expect(run.integration?.status).toBe('conflict')
-      expect(fixAvailability(run)).toEqual({ enabled: true })
+      expect(deliveryDecision(run).actions.fix).toEqual({ enabled: true })
       expectPersistable(run)
     } finally {
       await removeRepositoryTargets([target])
@@ -953,6 +953,9 @@ describe('checkpointed delivery', () => {
 
   function reviewed(targets: RepositoryTarget[]) {
     const run = completedRun(targets)
+    // Git mechanics fixture: a custom development-only delivery. Default workflow
+    // verification and re-entry are exercised separately with real stage outputs.
+    run.workflow.stages.development!.on.completed = '@complete'
     run.stages.development!.history.push(makeExecution(1, {
       repositoryRevisions: Object.fromEntries(targets.map(t => [t.sourcePath, t.deliveryHead!])),
     }))
@@ -977,6 +980,19 @@ describe('checkpointed delivery', () => {
     await mergeRun(run, deps())
     expect(run.deliveryState).toBe('applied')
     expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.deliveryHead)
+  })
+
+  it('refuses stale verification evidence even when the stage has no human gate', async () => {
+    const target = await ready(repo)
+    const run = reviewed([target])
+    run.stages.review!.history.push(makeExecution(1, {
+      output: { outcome: 'approved', summary: 'review', artifact: 'review', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
+      repositoryRevisions: { [repo]: target.baseHead! },
+    }))
+    await expect(mergeRun(run, deps())).rejects.toThrow('/helios revalidate')
+    expect(run.integration).toBeUndefined()
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
+    await removeRepositoryTargets([target])
   })
 
   it('rebases a delivery with several checkpoint commits stacked on the baseline', async () => {
@@ -1141,16 +1157,15 @@ describe('checkpointed delivery', () => {
         toHead: updated.deliveryHead,
         contentChanged: false,
       })
-      expect(execution.repositoryRevisions[repo]).toBe(updated.deliveryHead)
-      expect(execution.repositoryExecutions[0]?.revision).toBe(updated.deliveryHead)
-      expect(run.approvalHistory[0]?.repositoryRevisions[repo]).toBe(updated.deliveryHead)
-      expect(mergeAvailability(run)).toEqual({ enabled: true })
-      expect(revalidateAvailability(run).enabled).toBe(false)
-
-      await mergeRun(run, deps())
-      expect(run.deliveryState).toBe('applied')
-      expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(updated.deliveryHead)
-      expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('delivered\n')
+      expect(execution.repositoryRevisions[repo]).toBe(originalHead)
+      expect(execution.repositoryExecutions[0]?.revision).toBe(originalHead)
+      expect(run.approvalHistory[0]?.repositoryRevisions[repo]).toBe(originalHead)
+      expect(deliveryDecision(run).actions.merge).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+      await revalidateRun(run, deps())
+      expect(run.status).toBe('running')
+      expect(deliveryDecision(run).actions.merge.enabled).toBe(false)
+      expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(releaseHead)
+      expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('delivered\n')
       expect(readFileSync(join(repo, 'release.txt'), 'utf8')).toBe('release line\n')
       expectPersistable(run)
     } finally {
@@ -1178,8 +1193,8 @@ describe('checkpointed delivery', () => {
       expect(updated.deliveryRebase).toMatchObject({ contentChanged: true, fromHead: originalHead })
       expect(updated.deliveryRebase?.revalidatedAt).toBeUndefined()
       expect(run.stages.development?.history[0]?.repositoryRevisions[repo]).toBe(originalHead)
-      expect(mergeAvailability(run)).toEqual({ enabled: false, reason: 'reapprovalRequired' })
-      expect(revalidateAvailability(run)).toEqual({ enabled: true })
+      expect(deliveryDecision(run).actions.merge).toEqual({ enabled: false, reason: 'reapprovalRequired' })
+      expect(deliveryDecision(run).actions.revalidate).toEqual({ enabled: true })
       await expect(mergeRun(run, deps())).rejects.toThrow(/must be confirmed/)
       const recordedToHead = updated.deliveryRebase!.toHead
       updated.deliveryRebase!.toHead = 'f'.repeat(40)
@@ -1188,8 +1203,8 @@ describe('checkpointed delivery', () => {
 
       await revalidateRun(run, deps())
       expect(updated.deliveryRebase?.revalidatedAt).toBeTruthy()
-      expect(run.stages.development?.history[0]?.repositoryRevisions[repo]).toBe(updated.deliveryHead)
-      expect(mergeAvailability(run)).toEqual({ enabled: true })
+      expect(run.stages.development?.history[0]?.repositoryRevisions[repo]).toBe(originalHead)
+      expect(deliveryDecision(run).actions.merge).toEqual({ enabled: true })
 
       await mergeRun(run, deps())
       expect(run.deliveryState).toBe('applied')

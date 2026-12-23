@@ -187,6 +187,7 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     }
   }
   return {
+    tokenPricesUsdPerMillion: override.tokenPricesUsdPerMillion ?? base.tokenPricesUsdPerMillion,
     checks: checksConfigSchema.parse({
       ...policyBase.checks,
       ...(override.checks ?? {}),
@@ -222,6 +223,10 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
 }
 
 export function readConfig(path: string): UserConfig & { sources: string[] } {
+  // The composer can now check configuration before an explicit run. Never
+  // block the Host reading a pipe/device or an oversized project file.
+  const stat = statSync(path)
+  if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error('Expected a regular Helios configuration file up to 4 MiB.')
   const parsed = userConfigSchema.parse(load(readFileSync(path, 'utf8'), { filename: path }) ?? {})
   return { ...parsed, sources: [path] }
 }
@@ -326,6 +331,8 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
       const layer = readConfig(path)
       let merged = layer
       if (!explicitPath && path === projectPath) {
+        // A checkout must not set the rates used to evaluate its own work.
+        delete layer.tokenPricesUsdPerMillion
         declared = projectExecution(layer)
         projectOverrides = projectAgentOverrides(layer)
         const untrusted = untrustedExecution(cwd, declared)

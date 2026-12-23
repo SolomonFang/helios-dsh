@@ -1,0 +1,31 @@
+export const en = {
+  'apply.targets': 'Apply locally · isolated repositories: {count}',
+  'apply.scope': 'Git state is checked again before applying. This does not push or deploy.',
+  'apply.rebaseOnly': 'The rebase selector does not change where these changes will be applied.',
+  'apply.rebaseTarget': 'Rebase onto',
+  'apply.noBranch': 'HEAD · no local branch recorded',
+  'apply.unknown': 'Unknown commit',
+  'apply.commits': 'Baseline → delivery',
+  'apply.refOnly': 'Advance only the local branch. The original checkout stays on {checkout}.',
+  'apply.checkout': 'Fast-forward updates the original working tree.',
+  'apply.unchanged': 'The delivery and baseline match. No fast-forward needed.',
+  'apply.patch': 'Write a patch to the original working tree without creating a commit or advancing a branch.',
+  'apply.direct': 'Not isolated · changes may already be in this working tree. This action does not apply them again.',
+  'apply.expired': 'The delivery, checks or selection changed. Review the current details and reopen the action to confirm.',
+} as const
+
+export const zh: Record<keyof typeof en, string> = {
+  'apply.targets': '本次应用到本地 · {count} 个隔离仓库',
+  'apply.scope': '应用前会重新核对 Git 状态，不会推送或部署。',
+  'apply.rebaseOnly': '下拉选择仅用于变基，不会改变本次应用的目标。',
+  'apply.rebaseTarget': '变基到',
+  'apply.noBranch': 'HEAD · 未记录本地分支',
+  'apply.unknown': '提交未知',
+  'apply.commits': '基线 → 交付',
+  'apply.refOnly': '只推进本地目标分支，不切换或改写原工作区（检出：{checkout}）。',
+  'apply.checkout': '快进会同步更新原工作区。',
+  'apply.unchanged': '交付提交与基线相同，无需快进。',
+  'apply.patch': '将补丁写入原工作区，不创建提交，也不推进分支。',
+  'apply.direct': '未隔离 · 更改可能已经写入此工作区，本次不会重复应用。',
+  'apply.expired': '交付内容、检查结果或选择已变化，原确认已失效。请核对后重新发起操作。',
+}

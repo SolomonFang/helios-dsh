@@ -165,9 +165,8 @@ describe('manual testing skip', () => {
       target: '@complete',
       feedback: 'the test environment is unavailable',
     })
-    // The failed attempt still counts as an executed stage, but no human ever
-    // accepted the delivery.
-    expect(renderRun(completed)).toContain('Verification result: testing stage performed, final human approval skipped')
+    // The historical failure does not supersede the latest explicit skip.
+    expect(renderRun(completed)).toContain('Verification result: testing stage skipped, final human approval skipped')
     expect(renderRun(completed)).toContain('Skipped stages: testing')
     expect(publicRun(completed).skippedStages).toEqual(['testing'])
     const summary = buildDeliverySummary(completed, 'zh')
@@ -196,6 +195,18 @@ describe('manual testing skip', () => {
       feedback: 'The human skipped the testing stage.',
     })
     expect(buildDeliverySummary(completed, 'en')).toContain('skipped by a human')
+  })
+
+  it('rejects a direct retry after the hard attempt limit', async () => {
+    writeFileSync(join(workspace, '.helios.yml'), LOOP_WORKFLOW)
+    setup({ requirements: [{ structured: output('completed') }], testing: [{ structured: failedOutput() }] })
+    const started = await startTestRun(service!, agent, 'exhausted test retries', 'loop')
+    const failed = await waitFor(started.id, run => run.status === 'failed')
+    failed.stages.testing!.visits = 100
+    service!.store.save(agent, failed)
+    await expect(service!.retry(agent, undefined, failed.id)).rejects.toThrow('cannot be retried after limit')
+    expect(renderRun(failed)).not.toContain('/helios retry')
+    expect(failed.status).toBe('failed')
   })
 
   it('refuses to skip a gate that is waiting for a decision', async () => {

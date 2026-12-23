@@ -233,7 +233,7 @@ export const deliveryStyles = `
 .helios-diff-drawer[open] { display: flex; flex-direction: column; animation: helios-diff-enter .18s ease-out; }
 .helios-diff-drawer .helios-diff-header { flex: 0 0 auto; }
 .helios-diff-drawer .helios-diff-body { flex: 1 1 auto; min-height: 0; }
-.helios-diff-drawer::backdrop { background: rgb(0 0 0 / .35); }
+.helios-diff-drawer::backdrop { background: color-mix(in srgb, var(--dsw-alias-bg-mask-3) 73%, transparent); }
 @keyframes helios-diff-enter { from { transform: translateX(100%); } to { transform: translateX(0); } }
 .helios-diff-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .helios-diff-header h2 { font-size: 16px; margin: 0 0 4px; overflow-wrap: anywhere; }

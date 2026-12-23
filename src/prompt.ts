@@ -1,10 +1,10 @@
-import { existsSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import type { AgentDefinition, RepositoryTarget, RunSnapshot, StageOutput } from './domain.js'
 import { clipText } from './aggregate.js'
 import { contractSummary } from './contract.js'
 import { endLabel, REQUIRED_ENDS } from './coverage.js'
 import { guessPlatform, runCrossEndSignal } from './cross-end.js'
-import { stageArtifactPath, stageContextArtifactPath } from './artifacts.js'
+import { runContextText, stageArtifactPath, stageContextArtifactPath } from './artifacts.js'
 import { acceptanceBaseline, requirementsOutput } from './evidence.js'
 import { formatFinding, formatValidationCheck } from './format.js'
 import { pick, type HeliosLanguage } from './language.js'
@@ -13,14 +13,26 @@ import { describePrinciples } from './principles.js'
 import { batchPromptSection, type BatchProgress, type TaskBatch } from './batches.js'
 import { isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
 import { roleGuidance, type RoleStage } from './roles.js'
+import { excerptLimits, promptRisk, riskGuidance } from './risk-guidance.js'
 
-const HANDOFF_EXCERPT_CHARS = 4000
 const HANDOFF_SUMMARY_CHARS = 1200
-const HANDOFF_FINDINGS_CHARS = 4000
-const HANDOFF_CHECKS_CHARS = 2000
 const HANDOFF_CHECK_CHARS = 800
 const REFERENCE_SUMMARY_CHARS = 400
-const CONTEXT_EXCERPT_CHARS = 1500
+
+/** A path alone does not prove a successful write. Never shorten prose on
+ * the strength of a stale, partial, non-regular or unreadable artifact. */
+function matchesArtifact(path: string, expected: string): boolean {
+  try {
+    const stat = lstatSync(path)
+    return stat.isFile() && stat.size === Buffer.byteLength(expected) && readFileSync(path, 'utf8') === expected
+  } catch { /* keep the snapshot text inline */ }
+  return false
+}
+
+function availableArtifact(runId: string, item: PromptArtifact): string | undefined {
+  const path = stageArtifactPath(runId, item.id, item.attempt)
+  return matchesArtifact(path, item.output.artifact) ? path : undefined
+}
 
 interface PromptArtifact {
   id: string
@@ -53,7 +65,7 @@ function handoffArtifact(run: RunSnapshot, stageId: string, profile: AgentDefini
   if (!upstream.length) return undefined
   if (isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) {
     const development = latestArtifact(upstream.filter(item =>
-      isDevelopmentStage(item.id, presetOfStage(run, item.id))))
+      isDevelopmentStage(item.id, presetOfStage(run, item.id), run.workflow.stages[item.id]?.kind)))
     if (development) return development
   }
   return latestArtifact(upstream)
@@ -76,15 +88,19 @@ export function buildStagePrompt(
 ): string {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const requirementsStage = isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
+  const risk = promptRisk(run, stageId)
+  const limits = excerptLimits[risk.level]
   const batchTaskIds = new Set(batch?.batch.tasks.map(task => task.id) ?? [])
   const batchCriteria = batch
     ? new Set([...batch.batch.tasks.flatMap(task => task.acceptance), ...(batch.unassignedCriteria ?? [])])
     : undefined
   const batchEnds = new Set(batch?.batch.tasks.flatMap(task => task.ends) ?? [])
   const contextPath = stageContextArtifactPath(run.id)
-  const externalizeContext = !requirementsStage && existsSync(contextPath)
-  const contextText = (text: string) => externalizeContext
-    ? `${clipText(text, CONTEXT_EXCERPT_CHARS)}\n${L(`完整需求上下文：${contextPath}；需要完整细节时请读取，不要把节选当作全文。`, `Full requirement context: ${contextPath}. Read it when complete details matter; never treat the excerpt as the whole document.`)}`
+  const sources = [run.externalContext?.text, run.spec?.content, run.spec?.interfaceContent]
+  const externalize = !requirementsStage && sources.some(text => text && text.length > limits.context)
+    && matchesArtifact(contextPath, runContextText(run))
+  const contextText = (text: string) => text.length > limits.context && externalize
+    ? `${clipText(text, limits.context)}\n${L(`完整需求上下文：${contextPath}；需要完整细节时请读取，不要把节选当作全文。`, `Full requirement context: ${contextPath}. Read it when complete details matter; never treat the excerpt as the whole document.`)}`
     : text
   const roleStage: RoleStage = requirementsStage ? 'requirements'
     : isDesignStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) ? 'design'
@@ -114,6 +130,7 @@ export function buildStagePrompt(
       `Base branch for development: ${run.baseBranch}. The isolated worktree is cut from this branch's commit, which may differ from the currently checked-out branch. Inspect code at this branch; during requirements, when the original workspace is on another branch, read the branch content with read-only Git commands.`,
     )] : []),
     ...(run.role ? [roleGuidance(run.role, roleStage, language)] : []),
+    riskGuidance(run, target, risk, roleStage, language),
     ...(designSkipped ? [L(
       '本次流程未启用技术设计阶段；当前阶段请直接以需求产物和验收标准为基线开展工作（存在上游契约时一并遵循），不要等待或补写技术设计产物。',
       'This workflow does not enable a technical design stage. Work directly from the requirements artifact and acceptance baseline (following any upstream contract); do not wait for or produce a technical design artifact.',
@@ -236,13 +253,12 @@ export function buildStagePrompt(
     const references = artifacts.filter(item => item !== primary)
     if (references.length) {
       const lines = references.map(item => {
-        const path = stageArtifactPath(run.id, item.id, item.attempt)
-        const available = existsSync(path)
+        const path = availableArtifact(run.id, item)
         const label = item.id === stageId
           ? L('当前阶段上一次执行', 'Previous execution of the current stage')
           : L(`上游阶段 ${item.id}`, `Upstream stage ${item.id}`)
         const summary = clipText(item.output.summary.replace(/\s+/gu, ' ').trim(), REFERENCE_SUMMARY_CHARS)
-        return `- ${label}（outcome=${item.output.outcome}）：${summary}\n  ${available ? L(`完整产物：${path}`, `Full artifact: ${path}`) : L('完整产物不可用。', 'The full artifact is unavailable.')}`
+        return `- ${label}（outcome=${item.output.outcome}）：${summary}\n  ${path ? L(`完整产物：${path}`, `Full artifact: ${path}`) : L('完整产物不可用。', 'The full artifact is unavailable.')}`
       })
       blocks.push(L(
         `其他阶段产物索引（只列摘要与完整产物路径；需要细节时按路径读取）：\n${lines.join('\n')}`,
@@ -250,21 +266,20 @@ export function buildStagePrompt(
       ))
     }
     if (primary) {
-      const path = stageArtifactPath(run.id, primary.id, primary.attempt)
-      const available = existsSync(path)
+      const path = availableArtifact(run.id, primary)
       const label = primary.id === stageId
         ? L('当前阶段上一次执行', 'Previous execution of the current stage')
         : L(`上游阶段 ${primary.id}`, `Upstream stage ${primary.id}`)
       const parts = [
         L(`${label} 的交接产物（outcome=${primary.output.outcome}）:`, `${label} handoff artifact (outcome=${primary.output.outcome}):`),
-        clipText(primary.output.artifact, HANDOFF_EXCERPT_CHARS),
-        available
+        path ? clipText(primary.output.artifact, limits.handoff) : primary.output.artifact,
+        path
           ? L(`完整产物：${path}`, `Full artifact: ${path}`)
-          : L('完整产物不可用，以上节选可能被截断。', 'The full artifact is unavailable; the excerpt above may be truncated.'),
+          : L('完整产物文件不可用，以上为快照正文。', 'Full artifact file unavailable; snapshot text included above.'),
         L(`摘要: ${clipText(primary.output.summary, HANDOFF_SUMMARY_CHARS)}`, `Summary: ${clipText(primary.output.summary, HANDOFF_SUMMARY_CHARS)}`),
       ]
       if (primary.output.findings.length) {
-        const findings = clipText(primary.output.findings.map(finding => `- ${formatFinding(finding, language)}`).join('\n'), HANDOFF_FINDINGS_CHARS)
+        const findings = primary.output.findings.map(finding => `- ${formatFinding(finding, language)}`).join('\n')
         parts.push(L(`发现:\n${findings}`, `Findings:\n${findings}`))
       }
       if (primary.output.checks.length) {
@@ -273,12 +288,19 @@ export function buildStagePrompt(
           `检查汇总：共 ${primary.output.checks.length} 项，通过 ${count('passed')}，失败 ${count('failed')}，警告 ${count('warning')}，跳过 ${count('skipped')}。`,
           `Checks summary: ${primary.output.checks.length} total, ${count('passed')} passed, ${count('failed')} failed, ${count('warning')} warning, ${count('skipped')} skipped.`,
         ))
+        const other = primary.output.checks.filter(check => check.status === 'passed' || check.status === 'skipped')
+        for (const check of other) {
+          parts.push(`- ${formatValidationCheck({ name: check.name, status: check.status, repository: check.repository, verification: check.verification })}`)
+        }
         const actionable = primary.output.checks.filter(check => check.status === 'failed' || check.status === 'warning')
         if (actionable.length) {
-          const checks = clipText(actionable.map(check => `- ${clipText(formatValidationCheck(check), HANDOFF_CHECK_CHARS)}`).join('\n'), HANDOFF_CHECKS_CHARS)
+          const checks = actionable.map(check => {
+            const output = check.output && clipText(check.output, HANDOFF_CHECK_CHARS)
+            return `- ${formatValidationCheck({ ...check, output })}`
+          }).join('\n')
           parts.push(L(
-            `需处理的检查（仅列失败与警告；完整命令和输出见完整产物）：\n${checks}`,
-            `Checks needing attention (failures and warnings only; full commands and outputs are in the full artifact):\n${checks}`,
+            `需处理的检查（仅列失败与警告；长输出为节选）：\n${checks}`,
+            `Checks needing attention (failures and warnings only; long output is excerpted):\n${checks}`,
           ))
         }
       }
@@ -366,7 +388,7 @@ export function buildStagePrompt(
       `This run froze the following non-negotiable project principles. The host checks each one against the real diff at review time; a violation is recorded as a finding and can block the review:\n${describePrinciples(run.principles, language).join('\n')}`,
     ))
   }
-  if (run.feedback) sections.push(L(`需要处理的反馈：\n${clipText(run.feedback)}`, `Feedback to address:\n${clipText(run.feedback)}`))
+  if (run.feedback) sections.push(L(`需要处理的反馈：\n${run.feedback}`, `Feedback to address:\n${run.feedback}`))
   sections.push(L('完成当前阶段后，按系统提供的结构化输出要求返回。artifact 必须是完整、可交给下一阶段的 Markdown 产物，不要只写摘要。', 'When the stage is complete, return the structured output requested by the system. artifact must be a complete Markdown artifact that can be handed to the next stage; do not only write a summary.'))
   sections.push(L(
     [

@@ -1,17 +1,60 @@
 import { describe, expect, it } from 'vitest'
-import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, shouldPollRunCenter, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
+import { canDeleteRun, conciseTaskLabel, groupRuns, nextActionFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, sameRunCenterItems, shouldPollRunCenter, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
+import { runCenterItem } from '../src/format.js'
+import { makeRun } from './helpers.js'
 
 describe('run center logic', () => {
-  it('maps every built-in stage and terminal state into the six kanban columns', () => {
-    expect(runCenterColumnIds).toEqual(['analysis', 'design', 'coding', 'review', 'done', 'cancelled'])
-    expect(runCenterColumn({ status: 'queued', currentStage: 'requirements' })).toBe('analysis')
-    expect(runCenterColumn({ status: 'running', currentStage: 'design' })).toBe('design')
-    expect(runCenterColumn({ status: 'running', currentStage: 'development' })).toBe('coding')
-    expect(runCenterColumn({ status: 'waiting_approval', currentStage: 'review' })).toBe('review')
-    expect(runCenterColumn({ status: 'waiting_approval', currentStage: 'testing' })).toBe('review')
-    expect(runCenterColumn({ status: 'completed', currentStage: 'testing' })).toBe('done')
-    expect(runCenterColumn({ status: 'cancelled', currentStage: 'development' })).toBe('cancelled')
-    expect(runCenterColumn({ status: 'failed', currentStage: 'custom_verification' })).toBe('review')
+  it('keeps active integrations out of attention and offers inspection after failure', () => {
+    const busy = { status: 'completed', deliveryState: 'pending', integrationStatus: 'fixing', updatedAt: '2026-12-01' } as const
+    const failed = { ...busy, integrationStatus: 'failed', attentionKind: 'recover' } as const
+    const conflict = { ...failed, integrationStatus: 'conflict' } as const
+    expect(groupRuns([busy, failed, conflict])).toEqual({ active: [busy], attention: [failed, conflict], history: [] })
+    expect(runCenterDisplayStatus(busy)).toBe('integrating')
+    expect(runCenterDisplayStatus(failed)).toBe('integrationFailed')
+    expect(runCenterDisplayStatus(conflict)).toBe('integrationConflict')
+    expect(nextActionFor(busy)).toBeUndefined()
+    expect(nextActionFor(failed)).toBe('inspectBlock')
+    expect(nextActionFor(conflict)).toBe('inspectBlock')
+    expect(shouldNotifyRunTransition(busy, runCenterStateKey(conflict), 'granted', true)).toBe(false)
+    expect(shouldNotifyRunTransition(conflict, runCenterStateKey(busy), 'granted', true)).toBe(true)
+  })
+
+  it('puts the highest risk first, longest wait first despite refreshes, and unrated last', () => {
+    const runs = [
+      { status: 'running', updatedAt: '2026-12-02' },
+      { status: 'failed', updatedAt: '2026-12-01' },
+      { status: 'paused', riskLevel: 'L2', updatedAt: '2026-12-02' },
+      { status: 'waiting_approval', riskLevel: 'L4', updatedAt: '2026-12-04', attentionSince: '2026-12-01' },
+      { status: 'completed', deliveryState: 'pending', riskLevel: 'L4', updatedAt: '2026-12-03' },
+      { status: 'queued', updatedAt: '2026-12-01' },
+      { status: 'cancelled', updatedAt: '2026-12-01' },
+      { status: 'completed', deliveryState: 'applied', updatedAt: '2026-12-01' },
+    ] as const
+    expect(groupRuns(runs)).toEqual({
+      attention: [runs[3], runs[4], runs[2], runs[1]],
+      active: [runs[0], runs[5]], history: [runs[6], runs[7]],
+    })
+  })
+
+  it('keeps workflow blockers and actions visible despite pending delivery', () => {
+    const missing = { status: 'completed', deliveryState: 'pending', attentionKind: 'verify' } as const
+    expect(runCenterDisplayStatus(missing)).toBe('needsVerification')
+    expect(nextActionFor(missing)).toBe('inspectChecks')
+    for (const [status, next] of [
+      ['failed', 'inspectBlock'], ['waiting_approval', 'reviewApproval'], ['running', undefined], ['queued', undefined],
+      ['cancelled', 'reviewChanges'], ['paused', 'inspectPause'],
+    ] as const) {
+      const run = { status, deliveryState: 'pending' } as const
+      expect(runCenterDisplayStatus(run)).toBe(status)
+      expect(nextActionFor(run)).toBe(next)
+    }
+    const fault = { status: 'paused', error: 'timed out', deliveryState: 'pending' } as const
+    expect(runCenterDisplayStatus(fault)).toBe('pausedError')
+    expect(nextActionFor(fault)).toBe('inspectBlock')
+    expect(nextActionFor({ ...fault, attentionKind: 'clarification' })).toBe('clarify')
+    expect(nextActionFor({ status: 'completed', deliveryState: 'pending' })).toBe('reviewDelivery')
+    expect(runCenterDisplayStatus({ status: 'completed', deliveryState: 'applied' })).toBe('applied')
+    expect(runCenterDisplayStatus({ status: 'completed', deliveryState: 'discarded' })).toBe('discarded')
   })
 
   it('keeps polling hidden runs when the browser can notify', () => {
@@ -47,15 +90,17 @@ describe('run center logic', () => {
     expect(canDeleteRun({ status: 'completed', deliveryState: 'discarded' })).toBe(true)
   })
 
-  it('keeps approvals out of quick commands and exposes only safe shortcuts', () => {
-    expect(quickCommandFor({ status: 'waiting_approval', attentionKind: 'approval' })).toBeUndefined()
-    expect(quickCommandFor({ status: 'paused', attentionKind: 'clarification' })).toBeUndefined()
-    expect(quickCommandFor({ status: 'failed' })).toBe('retry')
-    expect(quickCommandFor({ status: 'paused', error: 'model failed' })).toBe('resume')
-    expect(quickCommandFor({ status: 'completed', deliveryState: 'pending' })).toBeUndefined()
+  it('routes incomplete list projections to inspection, not a write', () => {
+    expect(nextActionFor({ status: 'paused', attentionKind: 'baseline', error: 'missing branch' })).toBe('reviewBaseline')
+    expect(nextActionFor({ status: 'waiting_approval', attentionKind: 'approval' })).toBe('reviewApproval')
+    expect(nextActionFor({ status: 'paused', attentionKind: 'clarification' })).toBe('clarify')
+    expect(nextActionFor({ status: 'failed' })).toBe('inspectBlock')
+    expect(nextActionFor({ status: 'paused', error: 'model failed' })).toBe('inspectBlock')
+    expect(nextActionFor({ status: 'completed', deliveryState: 'pending' })).toBe('reviewDelivery')
   })
 
   it('surfaces clarification and delivery states instead of generic paused or completed labels', () => {
+    expect(runCenterDisplayStatus({ status: 'paused', deliveryState: 'pending', attentionKind: 'baseline', error: 'missing branch' })).toBe('needsBaseline')
     expect(runCenterDisplayStatus({ status: 'paused', attentionKind: 'clarification' })).toBe('needsClarification')
     expect(runCenterDisplayStatus({ status: 'completed', deliveryState: 'pending' })).toBe('pending')
     expect(runCenterDisplayStatus({ status: 'paused', error: 'model failed' })).toBe('pausedError')
@@ -77,5 +122,12 @@ describe('run center logic', () => {
     expect(shouldNotifyRunTransition({ status: 'paused', attentionKind: 'clarification' }, runCenterStateKey({ status: 'running' }), 'granted', true)).toBe(true)
     expect(shouldNotifyRunTransition({ status: 'paused', attentionKind: 'clarification' }, runCenterStateKey({ status: 'paused' }), 'granted', true)).toBe(true)
     expect(shouldNotifyRunTransition({ status: 'paused' }, runCenterStateKey({ status: 'running' }), 'granted', true)).toBe(false)
+  })
+
+  it('keeps list identity stable only for equal projections', () => {
+    const item = runCenterItem(makeRun())
+    expect(sameRunCenterItems([item], [structuredClone(item)])).toBe(true)
+    expect(sameRunCenterItems([item], [{ ...item, writeVersion: 2 }])).toBe(false)
+    expect(sameRunCenterItems([item], [])).toBe(false)
   })
 })

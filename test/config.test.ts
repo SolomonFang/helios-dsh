@@ -25,6 +25,26 @@ afterEach(() => {
 })
 
 describe('loadResolvedConfig', () => {
+  it('only reads bounded regular YAML files during project checks and startup', () => {
+    expect(() => readConfig(project)).toThrow(/regular Helios configuration/)
+    writeFileSync(join(project, '.helios.yml'), '#'.repeat(4 * 1024 * 1024 + 1))
+    expect(() => loadResolvedConfig(project)).toThrow(/4 MiB/)
+  })
+
+  it('uses only user-controlled prices and rejects ambiguous or negative rates', () => {
+    const global = join(home, 'helios.yml')
+    const local = join(project, '.helios.yml')
+    const price = '  - { provider: p, model: m, input: 1, output: 2 }\n'
+    writeFileSync(global, 'tokenPricesUsdPerMillion:\n' + price)
+    writeFileSync(local, 'tokenPricesUsdPerMillion:\n' + price.replace('input: 1', 'input: 0'))
+    expect(loadResolvedConfig(project).tokenPricesUsdPerMillion?.[0]?.input).toBe(1)
+    expect(loadResolvedConfig(project, local).tokenPricesUsdPerMillion?.[0]?.input).toBe(0)
+    writeFileSync(global, 'tokenPricesUsdPerMillion:\n' + price.repeat(2))
+    expect(() => readConfig(global)).toThrow(/Duplicate provider/)
+    writeFileSync(global, 'tokenPricesUsdPerMillion:\n' + price.replace('output: 2', 'output: -1'))
+    expect(() => readConfig(global)).toThrow(/tokenPrices/)
+  })
+
   it('falls back to the built-in workflow', () => {
     const config = loadResolvedConfig(project)
     expect(config.sources).toEqual(['built-in'])

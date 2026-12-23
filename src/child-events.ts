@@ -297,7 +297,7 @@ function ownEventsOf(session: ChildSession | undefined): readonly unknown[] {
   }
 }
 
-export function captureChildEvents(ctx: Context, childId: string | number): ChildEventCapture {
+export function captureChildEvents(ctx: Context, childId: string | number, meter?: (event: unknown) => void): ChildEventCapture {
   const id = String(childId)
   const events: CapturedChildEvent[] = []
   const seqs = new Set<number>()
@@ -325,6 +325,7 @@ export function captureChildEvents(ctx: Context, childId: string | number): Chil
   }
 
   const absorb = (event: unknown) => {
+    meter?.(event)
     const projected = projectChildEvent(event)
     if (projected && !append(projected)) return
     const text = textOfChildEvent(event)

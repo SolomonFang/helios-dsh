@@ -1,15 +1,32 @@
 import { AfterSidebarOpen } from './sidebar-diff.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
-import { commandWithRunId, type runCenterItem } from '../format.js'
-import { actionLabel, formatDateTime, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
+import type { ActivityPage } from '../activity.js'
+import { commandWithRunId, type RunCenterItem } from '../format.js'
+import { actionLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { canDeleteRun, conciseTaskLabel, quickCommandFor, runCenterColumn, runCenterColumnIds, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, shouldPollRunCenter, shouldNotifyRunTransition, type RunCenterColumnId } from './run-center-logic.js'
-import { InlineConfirmation } from './confirmation.js'
+import { canDeleteRun, conciseTaskLabel, groupRuns, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, sameRunCenterItems, shouldPollRunCenter, shouldNotifyRunTransition } from './run-center-logic.js'
+import { DeleteConfirmation } from './delete-confirmation.js'
+import { recoveryDraftKey } from '../stage-recovery.js'
+import { acceptedCommandError, isAcceptedCommandError } from './command-result.js'
+import type { DeletionImpact } from '../cohort.js'
+import type { PilotLoader } from './pilot-panel.js'
+import type { CohortLoader } from './cohort-panel.js'
+import type { DueReviewPage } from '../quality.js'
+import { Evaluation } from './evaluation.js'
+import { EffortPanel, type EffortLoader } from './effort-panel.js'
+import { QualityPanel, type QualityLoader } from './quality-panel.js'
+import { RunCenterList } from './run-center-list.js'
 
-export type CenterItem = ReturnType<typeof runCenterItem>
+export type CenterItem = RunCenterItem
+
+export interface RunAction {
+  action: string
+  state: 'pending' | 'failed' | 'succeeded'
+  message: string
+}
 
 export interface RunCenterQuery {
   status?: RunStatus
@@ -24,9 +41,23 @@ export interface RunCenterQuery {
 
 export interface RunCenterDriver {
   execute: (sessionId: string, command: string) => Promise<string>
-  query: (sessionId: string, query: RunCenterQuery, includeCount?: boolean) => Promise<{ runs: CenterItem[]; attentionCount?: number }>
+  query: (sessionId: string, query: RunCenterQuery, includeCount?: boolean) => Promise<{
+    runs: CenterItem[]
+    attentionCount?: number
+    total?: number
+    truncated?: boolean
+    workspaces?: string[]
+    repositories?: string[]
+  }>
   attentionCount: (sessionId: string) => Promise<number>
   inspect: (sessionId: string, runId: string) => Promise<RunSnapshot>
+  deletionImpact?: (sessionId: string, runId: string) => Promise<DeletionImpact>
+  activity?: (sessionId: string, runId: string, before?: number) => Promise<ActivityPage>
+  effort?: EffortLoader
+  quality?: QualityLoader
+  pilot?: PilotLoader
+  cohort?: CohortLoader
+  dueReviews?: (sessionId: string, after?: string) => Promise<DueReviewPage>
   loadFileDiff?: (sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>
   openSession?: (sessionId: string) => void
 }
@@ -127,21 +158,45 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
-export function RunCenterView({ sessionId, driver, store, t }: { sessionId: string; driver: RunCenterDriver; store: RunCenterStore; t: HeliosTranslate }) {
+interface CenterProps { sessionId: string; driver: RunCenterDriver; store: RunCenterStore; t: HeliosTranslate }
+
+export function RunCenterView(props: CenterProps) {
+  return <SessionCenter key={props.sessionId} {...props} />
+}
+
+type View = 'all' | 'attention' | 'evaluation'
+
+function SessionCenter({ sessionId, driver, store, t }: CenterProps) {
+  const [view, setView] = useState<View>('all')
+  const evaluating = view === 'evaluation'
+  const attention = view === 'attention'
+  const [advanced, setAdvanced] = useState(false)
+  const catalogReady = useRef(false)
   const [runs, setRuns] = useState<CenterItem[]>([])
   const [catalog, setCatalog] = useState<CenterItem[]>([])
+  const [catalogMeta, setCatalogMeta] = useState<{ total: number; truncated: boolean; workspaces: string[]; repositories: string[] }>({ total: 0, truncated: false, workspaces: [], repositories: [] })
   const [detail, setDetail] = useState<RunSnapshot | undefined>()
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [manualRefreshing, setManualRefreshing] = useState(false)
-  const [busy, setBusy] = useState('')
-  const [busyAction, setBusyAction] = useState('')
-  const [confirmation, setConfirmation] = useState<{ item: CenterItem; action: 'cancel' | 'delete' } | undefined>()
+  const [pilotVersion, setPilotVersion] = useState(0)
+  // A missing response may still mean a committed write. Invalidate only on
+  // mutations, never on opening details or periodic list refreshes.
+  async function withPilotRefresh<T>(action: string, load: () => Promise<T>) {
+    try { return await load() } finally {
+      if (action !== 'show') setPilotVersion(n => n + 1)
+    }
+  }
+  const [actions, setActions] = useState(new Map<string, RunAction>())
+  // Acquire synchronously, including before React paints the disabled controls.
+  const requests = useRef(new Map<string, symbol>())
+  const [confirmation, setConfirmation] = useState<{ item: CenterItem; trigger: HTMLButtonElement; request: number }>()
   const [error, setError] = useState('')
-  const [moveFeedback, setMoveFeedback] = useState('')
   const [detailError, setDetailError] = useState('')
   const [inspecting, setInspecting] = useState('')
-  const [attention, setAttention] = useState(false)
+  const [unconfirmedId, setUnconfirmedId] = useState('')
+  const unconfirmedRef = useRef('')
+  const unconfirmedDeleteRef = useRef('')
   const [workspace, setWorkspace] = useState('')
   const [repository, setRepository] = useState('')
   const [requirementId, setRequirementId] = useState('')
@@ -152,71 +207,53 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
   const [notificationState, setNotificationState] = useState<NotificationPermission>(() => typeof Notification === 'undefined' ? 'denied' : Notification.permission)
   const [requestingNotification, setRequestingNotification] = useState(false)
   const [notificationError, setNotificationError] = useState('')
+  const [countError, setCountError] = useState('')
   const attentionCount = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const generation = useRef(0)
   const inspectSeq = useRef(0)
   const detailIdRef = useRef<string | undefined>(undefined)
   const previousStates = useRef(new Map<string, string>())
   const detailRef = useRef<HTMLDivElement>(null)
+  const detailSnapshotRef = useRef<{ run: RunSnapshot; writeVersion?: number | undefined } | undefined>(undefined)
   const contentRef = useRef<HTMLDivElement>(null)
   const detailTriggerRef = useRef<HTMLElement | null>(null)
   const detailId = detail?.id
+  const loadActivity = useCallback((runId: string, before?: number) => driver.activity!(sessionId, runId, before), [driver, sessionId])
+  const draftKey = `${detailId}:${detail?.approvalToken ?? (detail ? recoveryDraftKey(detail) : '')}`
 
   const openDetail = useCallback((next: RunSnapshot) => {
     detailIdRef.current = next.id
+    detailSnapshotRef.current = { run: next, writeVersion: next.writeVersion }
     setDetail(next)
   }, [])
 
   const closeDetail = useCallback(() => {
     detailIdRef.current = undefined
+    detailSnapshotRef.current = undefined
     setDetail(undefined)
     setDetailError('')
   }, [])
 
   useEffect(() => {
-    inspectSeq.current += 1
-    detailIdRef.current = undefined
-    previousStates.current.clear()
     store.setCount(0)
-    setRuns([])
-    setCatalog([])
-    setDetail(undefined)
-    setFeedbackDrafts({})
-    setDetailError('')
-    setInspecting('')
-    setBusy('')
-    setBusyAction('')
-    setConfirmation(undefined)
-    setError('')
-    setMoveFeedback('')
-    setAttention(false)
-    setWorkspace('')
-    setRepository('')
-    setRequirementId('')
-    setIterationId('')
-    setSearch('')
-    setSearchQuery('')
-    setStatus('')
-  }, [sessionId, store])
+    const pending = requests.current
+    return () => { pending.clear(); inspectSeq.current += 1 }
+  }, [store])
 
   useEffect(() => {
+    if (evaluating) return
     setLoading(true)
+    setConfirmation(undefined)
     setError('')
-  }, [attention, iterationId, repository, requirementId, searchQuery, sessionId, status, workspace])
+    setRuns([])
+  }, [evaluating, attention, iterationId, repository, requirementId, searchQuery, sessionId, status, workspace])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearchQuery(search), 250)
     return () => window.clearTimeout(timer)
   }, [search])
 
-  const loadCatalog = useCallback(async (current: number) => {
-    const payload = await driver.query(sessionId, {}, false)
-    if (current !== generation.current) return undefined
-    setCatalog(payload.runs)
-    return payload
-  }, [driver, sessionId])
-
-  const refresh = useCallback(async (): Promise<boolean | undefined> => {
+  const refresh = useCallback(async (forceDetail = false): Promise<boolean | undefined> => {
     const current = ++generation.current
     const query: RunCenterQuery = {}
     if (attention) query.attention = true
@@ -226,26 +263,58 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (requirementId.trim()) query.requirementId = requirementId.trim()
     if (iterationId.trim()) query.iterationId = iterationId.trim()
     if (searchQuery.trim()) query.search = searchQuery.trim()
-    const openId = detailId
+    const openId = detailIdRef.current
     const openSeq = inspectSeq.current
-    const hasFilters = Boolean(attention || workspace || repository || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
-    const [catalogResult, listResult, detailResult] = await Promise.allSettled([
-      loadCatalog(current),
-      hasFilters ? driver.query(sessionId, query, false) : Promise.resolve(undefined),
-      openId ? driver.inspect(sessionId, openId) : Promise.resolve(undefined),
+    // Keep the global badge, explicit detail and opted-in background notifications
+    // live. Never poll a hidden filtered list or a report.
+    const readCatalog = !evaluating || !catalogReady.current || (document.hidden && notificationState === 'granted')
+    const hasFilters = !evaluating && Object.keys(query).length > 0
+    // The catalog is already attention-first. Reuse it only for the exact
+    // attention-only query; other filters still need their own Host query.
+    const catalogIsAttentionList = hasFilters && Object.keys(query).length === 1 && query.attention === true
+    const [catalogResult, listResult, countResult] = await Promise.allSettled([
+      readCatalog ? driver.query(sessionId, {}, false) : Promise.resolve(undefined),
+      hasFilters && !catalogIsAttentionList ? driver.query(sessionId, query, false) : Promise.resolve(undefined),
+      driver.attentionCount(sessionId),
     ])
     if (current !== generation.current) return undefined
+    setNow(Date.now())
+    const catalogPage = catalogResult.status === 'fulfilled' ? catalogResult.value : undefined
+    const catalogRuns = catalogPage?.runs
+    const catalogDetail = openId ? catalogRuns?.find(run => run.id === openId) : undefined
+    // write_version is the Host CAS counter, not a millisecond timestamp. Do
+    // not download an unchanged snapshot; always reread when clearing a lock.
+    const currentDetail = detailSnapshotRef.current
+    const versionChanged = !currentDetail || currentDetail.writeVersion === undefined || catalogDetail?.writeVersion === undefined
+      || currentDetail.writeVersion !== catalogDetail.writeVersion
+    const shouldInspect = !!openId && (forceDetail || !currentDetail || currentDetail.run.id !== openId || !catalogDetail
+      || versionChanged || unconfirmedRef.current === openId)
+    const detailResult: PromiseSettledResult<RunSnapshot | undefined> = shouldInspect
+      ? (await Promise.allSettled([driver.inspect(sessionId, openId)]))[0]!
+      : { status: 'fulfilled', value: undefined }
+    if (current !== generation.current) return undefined
     setLoading(false)
-    const listPayload = hasFilters
-      ? (listResult.status === 'fulfilled' ? listResult.value : undefined)
-      : (catalogResult.status === 'fulfilled' ? catalogResult.value : undefined)
-    if (listPayload) {
-      setRuns(listPayload.runs)
-      setError(catalogResult.status === 'rejected' ? describeError(t, catalogResult.reason) : '')
+    if (countResult.status === 'fulfilled') {
+      store.setCount(countResult.value)
+      setCountError('')
     } else {
+      setCountError(describeError(t, countResult.reason))
+    }
+    const listPayload = hasFilters
+      ? catalogIsAttentionList
+        ? catalogResult.status === 'fulfilled' ? { runs: catalogRuns!.filter(run => run.attentionKind) } : undefined
+        : listResult.status === 'fulfilled' ? listResult.value : undefined
+      : (catalogResult.status === 'fulfilled' ? catalogResult.value : undefined)
+    if (!evaluating && listPayload) {
+      setRuns(current => sameRunCenterItems(current, listPayload.runs) ? current : listPayload.runs)
+      setConfirmation(current => current && listPayload.runs.some(run => canDeleteRun(run) && run.id === current.item.id
+        && run.sessionId === current.item.sessionId && run.updatedAt === current.item.updatedAt && run.status === current.item.status
+        && run.deliveryState === current.item.deliveryState) ? current : undefined)
+      setError(catalogResult.status === 'rejected' ? describeError(t, catalogResult.reason) : '')
+    } else if (!evaluating) {
+      setConfirmation(undefined)
       setError(describeError(t, listResult.status === 'rejected' ? listResult.reason : catalogResult.status === 'rejected' ? catalogResult.reason : new Error('run center refresh failed')))
     }
-    const catalogRuns = catalogResult.status === 'fulfilled' ? catalogResult.value?.runs : undefined
     const detailStillCurrent = openSeq === inspectSeq.current && detailIdRef.current === openId
     if (detailResult.status === 'fulfilled') {
       if (detailResult.value && detailStillCurrent) {
@@ -256,6 +325,14 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       setDetailError(describeError(t, detailResult.reason))
     }
     if (catalogRuns) {
+      catalogReady.current = true
+      setCatalogMeta({
+        total: catalogPage?.total ?? catalogRuns.length,
+        truncated: catalogPage?.truncated ?? false,
+        workspaces: catalogPage?.workspaces ?? [...new Set(catalogRuns.map(run => run.workspace).filter(Boolean))],
+        repositories: catalogPage?.repositories ?? [...new Set(catalogRuns.flatMap(run => run.repositories))],
+      })
+      setCatalog(current => sameRunCenterItems(current, catalogRuns) ? current : catalogRuns)
       for (const run of catalogRuns) {
         const key = runCenterStateKey(run)
         const previous = previousStates.current.get(run.id)
@@ -269,8 +346,20 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
         previousStates.current.set(run.id, key)
       }
     }
-    return listResult.status === 'fulfilled' && Boolean(catalogRuns)
-  }, [attention, detailId, driver, iterationId, loadCatalog, notificationState, openDetail, repository, requirementId, searchQuery, sessionId, status, t, workspace])
+    const refreshed = listResult.status === 'fulfilled' && (!readCatalog || Boolean(catalogRuns)) && countResult.status === 'fulfilled'
+      && (!openId || detailResult.status === 'fulfilled')
+    if (refreshed && openId && unconfirmedRef.current === openId) {
+      unconfirmedRef.current = ''
+      setUnconfirmedId('')
+      setActions(current => { const next = new Map(current); next.delete(openId); return next })
+    }
+    if (refreshed && unconfirmedDeleteRef.current) {
+      const id = unconfirmedDeleteRef.current
+      unconfirmedDeleteRef.current = ''
+      setActions(current => { const next = new Map(current); next.delete(id); return next })
+    }
+    return refreshed
+  }, [attention, evaluating, driver, iterationId, notificationState, openDetail, repository, requirementId, searchQuery, sessionId, status, store, t, workspace])
 
   useEffect(() => {
     let disposed = false
@@ -376,75 +465,123 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       for (const lock of scrollLocks) lock.element.style.overflowY = lock.overflowY
       document.body.style.overflow = previousBodyOverflow
       document.removeEventListener('keydown', handleKeyDown)
-      detailTriggerRef.current?.focus()
+      const trigger = detailTriggerRef.current
+      const target = trigger?.isConnected && !trigger.matches(':disabled') ? trigger
+        : contentRef.current?.querySelector<HTMLElement>('.helios-evaluation-tools [aria-pressed="true"]') ?? contentRef.current
+      target?.focus({ preventScroll: true })
     }
   }, [detailId])
 
   const inspect = useCallback(async (runId: string, trigger?: HTMLElement) => {
+    setConfirmation(undefined)
     if (trigger) detailTriggerRef.current = trigger
     else if (!detailTriggerRef.current) detailTriggerRef.current = document.activeElement as HTMLElement | null
     const current = ++inspectSeq.current
     setInspecting(runId)
     try {
       const next = await driver.inspect(sessionId, runId)
-      if (current !== inspectSeq.current) return
+      if (current !== inspectSeq.current || (trigger && !trigger.isConnected)) return
       openDetail(next)
+      if (unconfirmedRef.current === runId) {
+        unconfirmedRef.current = ''
+        setUnconfirmedId('')
+        updateAction(runId)
+      }
       setDetailError('')
     } catch (cause) {
-      if (current !== inspectSeq.current) return
+      if (current !== inspectSeq.current || (trigger && !trigger.isConnected)) return
       setDetailError(describeError(t, cause))
     } finally {
       if (current === inspectSeq.current) setInspecting('')
     }
   }, [driver, openDetail, sessionId, t])
 
-  const performAction = async (item: CenterItem, action: string, feedback?: string) => {
+  function changeView(next: View) {
+    if (view === next) return
+    // A delayed inspect must not open a dialog over a different work surface.
+    inspectSeq.current += 1
+    setInspecting('')
+    setDetailError('')
+    setConfirmation(undefined)
+    if (evaluating) setPilotVersion(n => n + 1)
+    setView(next)
+  }
+
+  // A command may finish after filters changed. Never query the old filters then.
+  const latestRefresh = useRef(refresh)
+  useEffect(() => { latestRefresh.current = refresh }, [refresh])
+
+  const updateAction = useCallback((id: string, next?: RunAction) => {
+    setActions(previous => {
+      const updated = new Map(previous)
+      if (next) updated.set(id, next)
+      else updated.delete(id)
+      return updated
+    })
+  }, [])
+
+  const deleteRun = async (item: CenterItem, token: string) => {
+    if (requests.current.has(item.id) || unconfirmedDeleteRef.current === item.id) return
+    const action = 'delete'
+    const request = Symbol(item.id)
+    requests.current.set(item.id, request)
     const task = conciseTaskLabel(item.task)
     const actionText = actionLabel(t, action)
-    setBusy(item.id)
-    setBusyAction(action)
-    setError('')
-    setMoveFeedback(t('center.actions.pending', { action: actionText, task }))
+    updateAction(item.id, { action, state: 'pending', message: t('center.actions.pending', { action: actionText, task }) })
     try {
-      await driver.execute(item.sessionId, commandWithRunId(`/helios ${action}${feedback ? ` ${feedback}` : ''}`, item.id))
-      if (action === 'delete' && detailIdRef.current === item.id) closeDetail()
-      await refresh()
-      if (action !== 'delete' && detailIdRef.current === item.id) await inspect(item.id)
-      setMoveFeedback(t('center.actions.succeeded', { action: actionText, task }))
+      await withPilotRefresh(action, () => driver.execute(item.sessionId, commandWithRunId(`/helios delete --confirm ${token}`, item.id)))
+      if (requests.current.get(item.id) !== request) return
+      const refreshed = await latestRefresh.current()
+      if (requests.current.get(item.id) !== request) return
+      if (refreshed !== true) {
+        unconfirmedDeleteRef.current = item.id
+        updateAction(item.id, { action, state: 'pending', message: t('center.error.acceptedRefresh') })
+        return
+      }
+      updateAction(item.id, { action, state: 'succeeded', message: t('center.actions.succeeded', { action: actionText, task }) })
     } catch (cause) {
-      setMoveFeedback('')
-      setError(t('center.error.action', { action: actionText, task, message: describeError(t, cause) }))
+      if (requests.current.get(item.id) !== request) return
+      updateAction(item.id, { action, state: 'failed', message: t('center.error.action', { action: actionText, task, message: describeError(t, cause) }) })
     } finally {
-      setBusy('')
-      setBusyAction('')
+      if (requests.current.get(item.id) === request) requests.current.delete(item.id)
     }
   }
-  const operate = async (item: CenterItem, action: string) => {
-    if (action === 'cancel' || action === 'delete') {
-      setConfirmation({ item, action })
-      return
-    }
-    await performAction(item, action)
-  }
-  const workspaces = useMemo(() => [...new Set(catalog.map(run => run.workspace).filter(Boolean))], [catalog])
-  const repositories = useMemo(() => [...new Set(catalog.flatMap(run => run.repositories))], [catalog])
+  const requestDelete = useCallback((item: CenterItem, trigger: HTMLButtonElement) => {
+    setInspecting('')
+    setConfirmation({ item, trigger, request: ++inspectSeq.current })
+  }, [])
+  const workspaces = catalogMeta.workspaces
+  const repositories = catalogMeta.repositories
   const detailExecute = useCallback(async (targetSessionId: string, command: string) => {
-    const openId = detailIdRef.current
-    if (!openId) return
-    await driver.execute(targetSessionId, commandWithRunId(command, openId))
-    await refresh()
-    if (detailIdRef.current !== openId) return
-    const current = ++inspectSeq.current
+    // A multi-command card may continue after its dialog was replaced. Never
+    // retarget that continuation to the newly opened run.
+    const openId = detailId
+    if (!openId || detailIdRef.current !== openId || requests.current.has(openId)) throw new Error(t('center.error.commandRejected'))
+    if (unconfirmedRef.current === openId) throw acceptedCommandError(t('center.error.acceptedRefresh'))
+    const request = Symbol(openId)
+    requests.current.set(openId, request)
+    updateAction(openId, { action: 'detail', state: 'pending', message: '' })
     try {
-      const next = await driver.inspect(sessionId, openId)
-      if (current !== inspectSeq.current || detailIdRef.current !== openId) return
-      openDetail(next)
-      setDetailError('')
+      await withPilotRefresh('detail', () => driver.execute(targetSessionId, commandWithRunId(command, openId)))
+      if (requests.current.get(openId) !== request) return
+      const refreshed = await latestRefresh.current(true)
+      if (requests.current.get(openId) === request) {
+        if (refreshed !== true && detailIdRef.current === openId) {
+          unconfirmedRef.current = openId
+          setUnconfirmedId(openId)
+          updateAction(openId, { action: 'detail', state: 'pending', message: t('center.error.acceptedRefresh') })
+          throw acceptedCommandError(t('center.error.acceptedRefresh'))
+        }
+        updateAction(openId)
+      }
     } catch (cause) {
-      if (current !== inspectSeq.current) return
-      setDetailError(describeError(t, cause))
+      if (requests.current.get(openId) !== request) return
+      updateAction(openId, { action: 'detail', state: isAcceptedCommandError(cause) ? 'pending' : 'failed', message: describeError(t, cause) })
+      throw cause
+    } finally {
+      if (requests.current.get(openId) === request) requests.current.delete(openId)
     }
-  }, [driver, openDetail, refresh, sessionId, t])
+  }, [detailId, driver, t, updateAction])
   const requestNotifications = async () => {
     if (requestingNotification) return
     setRequestingNotification(true)
@@ -463,13 +600,13 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     if (manualRefreshing) return
     setManualRefreshing(true)
     try {
-      await refresh()
+      await refresh(true)
     } finally {
       setManualRefreshing(false)
     }
   }
   const clearFilters = () => {
-    setAttention(false)
+    changeView('all')
     setWorkspace('')
     setRepository('')
     setRequirementId('')
@@ -478,78 +615,82 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
     setSearchQuery('')
     setStatus('')
   }
-  const hasFilters = attention || Boolean(workspace || repository || status || requirementId.trim() || iterationId.trim() || searchQuery.trim())
-  const runsByColumn = useMemo(() => {
-    const groups = Object.fromEntries(runCenterColumnIds.map(column => [column, [] as CenterItem[]])) as Record<RunCenterColumnId, CenterItem[]>
-    for (const run of runs) groups[runCenterColumn(run)].push(run)
-    return groups
-  }, [runs])
-  const activeCount = runs.filter(run => !['completed', 'cancelled', 'failed'].includes(run.status)).length
-  const visibleAttentionCount = runs.filter(run => run.attentionKind).length
-  const confirmationTitleKey = !confirmation ? null
-    : confirmation.action === 'cancel' ? 'center.confirm.cancelTitle' : 'center.confirm.deleteTitle'
-  const confirmationDescriptionKey = !confirmation ? null
-    : confirmation.action === 'cancel' ? 'center.confirm.cancel' : 'center.confirm.delete'
+  const advancedCount = [repository, status, requirementId.trim(), iterationId.trim()].filter(Boolean).length
+  const hasCriteria = Boolean(workspace || advancedCount || search.trim())
+  const hasFilters = attention || hasCriteria
+  const groups = useMemo(() => groupRuns(runs), [runs])
+  const [now, setNow] = useState(() => Date.now())
+  const visibleIds = useMemo(() => new Set(runs.map(run => run.id)), [runs])
 
   return (
     <div className="helios-themed helios-run-center">
       <div ref={contentRef} className="helios-run-center-content" tabIndex={-1}>
       <header className="helios-run-center-hero">
         <div className="helios-run-center-hero-copy">
-          <div className="helios-eyebrow">{t('center.hero.eyebrow')}</div>
           <h2>{t('center.hero.title')}</h2>
-          <p>{t('center.hero.description')}</p>
         </div>
         <div className="helios-run-center-hero-actions">
           {driver.openSession ? <button type="button" className="helios-run-center-back" onClick={() => driver.openSession?.(sessionId)}><Icon name="arrow" size={14} />{t('center.actions.backToSession')}</button> : null}
-          {notificationState === 'default' ? <button type="button" disabled={requestingNotification} aria-busy={requestingNotification} title={t('center.actions.notificationsScope')} onClick={() => void requestNotifications()}>{requestingNotification ? <span className="helios-spinner" /> : <Icon name="bell" size={14} />}{requestingNotification ? t('center.actions.requestNotifications') : t('center.actions.enableNotifications')}</button> : null}
-          <button type="button" disabled={manualRefreshing} aria-busy={manualRefreshing} onClick={() => void manualRefresh()}>{manualRefreshing ? <span className="helios-spinner" /> : <Icon name="refresh" size={14} />}{manualRefreshing ? t('center.actions.refreshing') : actionLabel(t, 'refresh')}</button>
+          {!evaluating && notificationState === 'default' ? <button type="button" disabled={requestingNotification} aria-busy={requestingNotification} title={t('center.actions.notificationsScope')} onClick={() => void requestNotifications()}>{requestingNotification ? <span className="helios-spinner" /> : <Icon name="bell" size={14} />}{requestingNotification ? t('center.actions.requestNotifications') : t('center.actions.enableNotifications')}</button> : null}
+          {!evaluating && <button type="button" disabled={manualRefreshing} aria-busy={manualRefreshing} onClick={() => void manualRefresh()}>{manualRefreshing ? <span className="helios-spinner" /> : <Icon name="refresh" size={14} />}{manualRefreshing ? t('center.actions.refreshing') : actionLabel(t, 'refresh')}</button>}
         </div>
       </header>
 
       <div className="helios-run-center-overview">
+        <div className="helios-run-center-scope" role="group" aria-label={t('center.views')}>
+          <button type="button" aria-pressed={attention} onClick={() => changeView('attention')}>{t('center.filters.attention')}</button>
+          <button type="button" aria-pressed={view === 'all'} onClick={() => changeView('all')}>{t('center.filters.all')}</button>
+          {(driver.pilot || driver.cohort || driver.dueReviews) && <button type="button" aria-pressed={evaluating} onClick={() => changeView('evaluation')}>{t('center.eval.title')}</button>}
+        </div>
         <div className="helios-run-center-metrics">
-          <span>{t(hasFilters ? 'center.overview.filtered' : 'center.overview.total', { count: runs.length })}</span>
-          <span data-kind="active">{t('center.overview.active', { count: activeCount })}</span>
-          {(hasFilters ? visibleAttentionCount : attentionCount) ? <span data-kind="attention">{t('center.overview.attention', { count: hasFilters ? visibleAttentionCount : attentionCount })}</span> : null}
+          {countError ? <span role="alert">{t('center.header.countUnavailable', { message: countError })}</span>
+            : !loading ? <span data-kind="attention">{t('center.overview.attention', { count: attentionCount })}</span> : null}
+          {!evaluating && hasFilters && !loading && !error ? <span>{t('center.overview.filtered', { count: runs.length, attention: groups.attention.length })}</span> : null}
+          {!evaluating && catalogMeta.truncated ? <span role="status">{t('center.overview.truncated', { shown: catalog.length, total: catalogMeta.total })}</span> : null}
         </div>
       </div>
 
+      {detailError && !detail ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
+      <Evaluation active={evaluating} sessionId={sessionId} driver={driver} dataVersion={pilotVersion} t={t}
+        workspaces={workspaces} catalog={catalog} link={{ inspect, inspecting }} />
+
+      {!evaluating && <>
       <section className="helios-run-center-filters" aria-label={t('center.filters.label')}>
         <input type="search" aria-label={t('center.filters.search')} placeholder={t('center.filters.searchPlaceholder')} value={search} onChange={event => setSearch(event.currentTarget.value)} />
-        <input type="text" aria-label={t('center.filters.requirementId')} placeholder={t('center.filters.requirementPlaceholder')} value={requirementId} onChange={event => setRequirementId(event.currentTarget.value)} />
-        <input type="text" aria-label={t('center.filters.iterationId')} placeholder={t('center.filters.iterationPlaceholder')} value={iterationId} onChange={event => setIterationId(event.currentTarget.value)} />
-        <button type="button" data-active={attention} aria-pressed={attention} title={t('center.filters.attentionScope')} onClick={() => setAttention(value => !value)}><Icon name="alert" size={14} />{t('center.filters.attention')}{attentionCount ? ` ${attentionCount}` : ''}</button>
-        <select aria-label={t('center.filters.status')} value={status} onChange={event => setStatus(event.target.value as RunStatus | '')}>
-          <option value="">{t('center.filters.statusAll')}</option>
-          {(['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as RunStatus[]).map(value => <option key={value} value={value}>{statusLabel(t, value)}</option>)}
-        </select>
         <select aria-label={t('center.filters.workspace')} value={workspace} onChange={event => setWorkspace(event.target.value)}>
           <option value="">{t('center.filters.workspaceAll')}</option>{workspaces.map(value => <option key={value} value={value}>{value}</option>)}
         </select>
-        <select aria-label={t('center.filters.repository')} value={repository} onChange={event => setRepository(event.target.value)}>
-          <option value="">{t('center.filters.repositoryAll')}</option>{repositories.map(value => <option key={value} value={value}>{value}</option>)}
-        </select>
+        <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(open => !open)}>
+          {t('center.filters.more')}{advancedCount > 0 ? ` · ${advancedCount}` : ''}<Icon name="chevron" size={13} style={{ transform: advanced ? 'rotate(90deg)' : undefined }} />
+        </button>
         {hasFilters ? <button type="button" className="helios-run-center-clear-filters" onClick={clearFilters}><Icon name="x" size={13} />{t('center.actions.clearFilters')}</button> : null}
+        {advanced && <div className="helios-extra-filters">
+          <input type="text" aria-label={t('center.filters.requirementId')} placeholder={t('center.filters.requirementPlaceholder')} value={requirementId} onChange={event => setRequirementId(event.currentTarget.value)} />
+          <input type="text" aria-label={t('center.filters.iterationId')} placeholder={t('center.filters.iterationPlaceholder')} value={iterationId} onChange={event => setIterationId(event.currentTarget.value)} />
+          <select aria-label={t('center.filters.status')} value={status} onChange={event => setStatus(event.target.value as RunStatus | '')}>
+            <option value="">{t('center.filters.statusAll')}</option>
+            {(['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as RunStatus[]).map(value => <option key={value} value={value}>{statusLabel(t, value)}</option>)}
+          </select>
+          <select aria-label={t('center.filters.repository')} value={repository} onChange={event => setRepository(event.target.value)}>
+            <option value="">{t('center.filters.repositoryAll')}</option>{repositories.map(value => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </div>}
       </section>
 
       {notificationError ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.error, borderColor: tone(theme.error, 20), background: tone(theme.error, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.notificationPermission', { message: notificationError })}</span></div> : null}
       {error ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.error, borderColor: tone(theme.error, 20), background: tone(theme.error, 6) }}><Icon name="alert" size={15} /><span>{error}</span></div> : null}
-      {moveFeedback ? <div role="status" className="helios-notice helios-run-center-move-feedback"><Icon name="workflow" size={15} /><span>{moveFeedback}</span></div> : null}
-      {detailError && !detail ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
-      {confirmation && confirmationTitleKey && confirmationDescriptionKey ? (
-        <InlineConfirmation
-          label={t(confirmationTitleKey)}
-          description={`${t('center.confirm.target', { task: conciseTaskLabel(confirmation.item.task) })} ${t(confirmationDescriptionKey)}`}
-          confirmLabel={actionLabel(t, confirmation.action)}
-          dismissLabel={t('card.cancel.dismiss')}
-          kind="danger"
-          busy={busy === confirmation.item.id}
-          fallbackFocusRef={contentRef}
-          onConfirm={() => {
-            const pending = confirmation
+      {[...actions].map(([id, entry]) => entry.message && !visibleIds.has(id) && (entry.state !== 'succeeded' || entry.action === 'delete') ? (
+        <div key={id} role={entry.state === 'failed' ? 'alert' : 'status'} className="helios-notice helios-run-center-move-feedback">
+          <span>{entry.message}</span>
+          {entry.state !== 'pending' ? <button type="button" className="helios-link-button" onClick={() => updateAction(id)}>{t('center.actions.dismiss')}</button> : null}
+        </div>
+      ) : null)}
+      {confirmation ? (
+        <DeleteConfirmation key={confirmation.request} sessionId={sessionId} item={confirmation.item} trigger={confirmation.trigger}
+          fallbackFocusRef={contentRef} load={driver.deletionImpact} t={t}
+          onConfirm={token => {
             setConfirmation(undefined)
-            void performAction(pending.item, pending.action)
+            void deleteRun(confirmation.item, token)
           }}
           onDismiss={() => setConfirmation(undefined)}
         />
@@ -559,96 +700,36 @@ export function RunCenterView({ sessionId, driver, store, t }: { sessionId: stri
       {!loading && !error && !runs.length ? (
         <div className="helios-run-center-empty">
           <Icon name="workflow" size={22} />
-          <strong>{attention ? t('center.empty.attentionTitle') : hasFilters ? t('center.empty.filteredTitle') : t('center.empty.idleTitle')}</strong>
+          <strong>{hasCriteria ? t('center.empty.filteredTitle') : attention ? t('center.empty.attentionTitle') : t('center.empty.idleTitle')}</strong>
           <span>{hasFilters ? t('center.empty.filteredHint') : t('center.empty.idleHint')}</span>
+          {!hasFilters && driver.openSession ? <button type="button" className="helios-link-button" onClick={() => driver.openSession?.(sessionId)}>{t('center.actions.backToSession')}</button> : null}
           {hasFilters ? <button type="button" className="helios-link-button" onClick={clearFilters}>{t('center.empty.clearFilters')}</button> : null}
         </div>
       ) : null}
 
-      {runs.length ? <div className="helios-run-center-board" aria-label={t('center.board.label')} aria-busy={loading}>
-        {runCenterColumnIds.map(column => {
-          const columnRuns = runsByColumn[column]
-          return (
-            <section
-              key={column}
-              className="helios-run-center-column"
-              data-column={column}
-              aria-label={t(`center.column.${column}`)}
-            >
-              <header className="helios-run-center-column-header">
-                <div><span className="helios-run-center-column-dot" /><h3>{t(`center.column.${column}`)}</h3></div>
-                <span className="helios-run-center-column-count">{columnRuns.length}</span>
-              </header>
-              <div className="helios-run-center-column-body">
-                {columnRuns.map(run => {
-                  const action = quickCommandFor(run)
-                  const needsApproval = run.status === 'waiting_approval'
-                  const needsDeliveryReview = run.deliveryState === 'pending'
-                  const reviewRequired = needsApproval || needsDeliveryReview
-                  const label = actionLabel(t, needsApproval ? 'reviewApproval' : needsDeliveryReview ? 'reviewDelivery' : action ?? 'detail')
-                  const taskLabel = conciseTaskLabel(run.task)
-                  const displayStatus = runCenterDisplayStatus(run)
-                  const showError = run.error && run.status !== 'cancelled' && run.status !== 'completed'
-                  const deletable = canDeleteRun(run)
-                  return (
-                    <article
-                      key={run.id}
-                      className="helios-run-center-card"
-                      data-attention={Boolean(run.attentionKind)}
-                      aria-label={taskLabel}
-                      aria-busy={busy === run.id}
-                    >
-                      <div className="helios-run-center-card-topline">
-                        <span className="helios-run-center-card-status" data-status={displayStatus}><span />{statusLabel(t, displayStatus)}</span>
-                      </div>
-                      <button type="button" className="helios-run-center-card-title" aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>
-                        <strong>{run.task}</strong>
-                      </button>
-                      <div className="helios-run-center-card-context">
-                        {run.requirementId ? <span>{run.requirementId}</span> : null}
-                        {run.iterationId ? <span>{t('center.item.iteration', { id: run.iterationId })}</span> : null}
-                        <span>{stageLabel(t, run.currentStage)}</span>
-                      </div>
-                      {run.summary ? <p className="helios-run-center-card-summary">{run.summary}</p> : null}
-                      {showError ? <p className="helios-run-center-card-error">{run.error}</p> : null}
-                      <div className="helios-run-center-card-workspace" title={run.workspace || undefined}><Icon name="file" size={13} /><span>{run.workspace || t('center.item.unknownWorkspace')}</span></div>
-                      <div className="helios-run-center-card-meta"><span>{t('center.item.repositories', { count: run.repositories.length })}</span><time>{formatDateTime(t, run.updatedAt)}</time></div>
-                      <div className="helios-run-center-card-actions">
-                        {action || reviewRequired ? <button type="button" className="helios-primary-action" disabled={busy === run.id || inspecting !== ''} aria-busy={(reviewRequired && inspecting === run.id) || busy === run.id} aria-label={t('center.item.actionAria', { action: label, task: taskLabel })} onClick={event => reviewRequired ? void inspect(run.id, event.currentTarget) : action ? void operate(run, action) : undefined}>{(reviewRequired && inspecting === run.id) || busy === run.id ? <span className="helios-spinner" /> : null}{label}</button> : null}
-                        <button type="button" disabled={inspecting !== '' || busy === run.id} aria-busy={inspecting === run.id} aria-label={t('center.item.detailAria', { task: taskLabel })} onClick={event => void inspect(run.id, event.currentTarget)}>{inspecting === run.id ? <span className="helios-spinner" /> : <Icon name="chevron" size={13} />}{actionLabel(t, 'detail')}</button>
-                        {driver.openSession ? <button type="button" className="helios-run-center-card-open" aria-label={t('center.item.openSessionAria', { task: taskLabel })} onClick={() => driver.openSession?.(run.sessionId)}><Icon name="arrow" size={13} />{actionLabel(t, 'openSession')}</button> : null}
-                        <button
-                          type="button"
-                          className="helios-danger-action helios-run-center-card-delete"
-                          disabled={!deletable || busy === run.id}
-                          title={deletable ? t('center.confirm.deleteTitle') : run.deliveryState === 'pending' ? t('center.item.deletePendingHint') : t('center.item.deleteActiveHint')}
-                          aria-label={t('center.item.deleteAria', { task: taskLabel })}
-                          aria-busy={busy === run.id && busyAction === 'delete'}
-                          onClick={() => void operate(run, 'delete')}
-                        >{busy === run.id && busyAction === 'delete' ? <span className="helios-spinner" /> : <Icon name="x" size={13} />}{actionLabel(t, 'delete')}</button>
-                      </div>
-                    </article>
-                  )
-                })}
-                {!columnRuns.length ? <div className="helios-run-center-column-empty"><span>{t('center.column.empty')}</span></div> : null}
-              </div>
-            </section>
-          )
-        })}
-      </div> : null}
+      {runs.length ? <RunCenterList groups={groups} actions={actions} inspecting={inspecting} now={now} loading={loading}
+        onInspect={inspect} onDelete={requestDelete} openSession={driver.openSession} t={t} /> : null}
+      </>}
       </div>
 
       {detail ? (
         <div className="helios-run-center-detail-backdrop" role="presentation" onClick={closeDetail}>
-          <div ref={detailRef} className="helios-run-center-detail" role="dialog" aria-modal="true" aria-label={t('center.detail.label')} tabIndex={-1} onClick={event => event.stopPropagation()}>
+          <div ref={detailRef} className="helios-run-center-detail" role="dialog" aria-modal="true" aria-label={t('center.detail.taskLabel', { task: detail.task })} tabIndex={-1} onClick={event => event.stopPropagation()}>
             <button type="button" className="helios-run-center-detail-close" aria-label={t('center.detail.close')} onClick={closeDetail}><Icon name="x" size={16} /></button>
             {detailError ? <div role="alert" className="helios-notice" style={{ clear: 'both', margin: '12px 16px 0', color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
+            {driver.effort && <EffortPanel key={JSON.stringify([sessionId, detail.id])} sessionId={sessionId} runId={detail.id} updatedAt={detail.updatedAt}
+              load={(id, query) => withPilotRefresh(query.action, () => driver.effort!(id, query))} t={t} />}
+            {driver.quality && detail.deliveryState === 'applied' && <QualityPanel key={JSON.stringify(['quality', sessionId, detail.id])} sessionId={sessionId} runId={detail.id} initiallyOpen={evaluating}
+              load={(id, query) => withPilotRefresh(query.action, () => driver.quality!(id, query))} t={t} />}
             <AfterSidebarOpen.Provider value={closeDetail}><HeliosRunCardContent
+              key={detail.id}
               run={detail}
+              refreshPending={unconfirmedId === detail.id}
               execute={detailExecute}
+              loadActivity={driver.activity ? loadActivity : undefined}
               loadFileDiff={driver.loadFileDiff}
-              initialFeedback={feedbackDrafts[detail.id] ?? ''}
-              onFeedbackChange={value => setFeedbackDrafts(current => ({ ...current, [detail.id]: value }))}
+              initialFeedback={feedbackDrafts[draftKey] ?? ''}
+              onFeedbackChange={value => setFeedbackDrafts(current => ({ ...current, [draftKey]: value }))}
               t={t}
             /></AfterSidebarOpen.Provider>
           </div>

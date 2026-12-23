@@ -9,7 +9,7 @@ export const settingsStyles = `
   background:
     radial-gradient(circle at 90% 0%, color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 17%, transparent), transparent 45%),
     linear-gradient(135deg, color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 8%, var(--dsw-alias-settings-card-fill)), var(--dsw-alias-settings-card-fill) 65%);
-  box-shadow: 0 8px 30px color-mix(in srgb, black 5%, transparent);
+  box-shadow: 0 8px 30px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
   animation: helios-card-in .38s cubic-bezier(.2,.8,.2,1) both;
 }
 .helios-tabs {
@@ -33,7 +33,7 @@ export const settingsStyles = `
 .helios-tab[aria-selected='true'] {
   background: var(--dsw-alias-bg-layer-3) !important;
   color: var(--dsw-alias-label-primary) !important;
-  box-shadow: 0 2px 8px color-mix(in srgb, black 8%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   font-weight: 600;
 }
 .helios-switch {
@@ -74,7 +74,7 @@ export const settingsStyles = `
   height: 12px;
   border-radius: 50%;
   background: var(--dsw-alias-switch-thumb);
-  box-shadow: 0 1px 3px color-mix(in srgb, black 22%, transparent), 0 0 0 1px var(--dsw-alias-border-l3);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--dsw-alias-label-primary) 22%, transparent), 0 0 0 1px var(--dsw-alias-border-l3);
   transition: transform .22s cubic-bezier(.2,.8,.2,1), background-color .2s ease;
 }
 .helios-switch input:checked + .helios-switch-track {

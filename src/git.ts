@@ -37,6 +37,9 @@ export function gitEnv(): NodeJS.ProcessEnv {
 export interface GitRunOptions {
   maxBuffer?: number
   timeoutMs?: number
+  noLazyFetch?: boolean
+  /** Quiet ref probes signal absence by exit 1 with no diagnostic. */
+  allowAbsentRef?: boolean
 }
 
 export interface GitResult {
@@ -54,7 +57,7 @@ export async function runGit(cwd: string, args: string[], options: GitRunOptions
     timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
     killSignal: 'SIGKILL',
     windowsHide: true,
-    env: gitEnv(),
+    env: options.noLazyFetch ? { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' } : gitEnv(),
   })
 }
 
@@ -77,6 +80,9 @@ export async function runGitResult(cwd: string, args: string[], options: GitRunO
     const timedOut = Boolean(failure.killed) || failure.signal === 'SIGKILL' || /timed?\s*out|ETIMEDOUT/i.test(failure.message ?? '')
     const timeout = options.timeoutMs ?? GIT_TIMEOUT_MS
     const stderr = typeof failure.stderr === 'string' ? failure.stderr : ''
+    if (options.allowAbsentRef && failure.code === 1 && !timedOut && !stderr.trim()) {
+      return { ok: false, code: 1, stdout: '', stderr: '' }
+    }
     return {
       ok: false,
       code: typeof failure.code === 'number' ? failure.code : 1,

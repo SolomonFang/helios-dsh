@@ -165,12 +165,17 @@ describe('spec prompt injection', () => {
     } as unknown as Context['subagents'])
     const service = new HeliosService(ctx, { isolationEnabled: () => false })
     try {
-      await startTestRun(service, agent, '需求：https://a.feishu.cn/docx/prd')
+      const started = await startTestRun(service, agent, '需求：https://a.feishu.cn/docx/prd')
       for (let attempt = 0; attempt < 1000 && !prompts.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5))
       expect(prompts[0]).toContain('老账本的消费账单挂在国内 tab 下')
       expect(prompts[0]).toContain('| 仅国内入口 | 不显示 tab |')
       expect(prompts[0]).toContain('是否出海/国际化：是')
       expect(prompts[0]).toContain('POST /api/existing')
+      for (let attempt = 0; attempt < 1000; attempt++) {
+        if ((await service.get(agent, started.id)).status === 'paused') break
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      expect((await service.get(agent, started.id)).status).toBe('paused')
     } finally {
       service.store.close()
       delete process.env.FAKE_PRD

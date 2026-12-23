@@ -4,7 +4,7 @@ import type { RepositoryTarget, RunSnapshot } from './domain.js'
 import { pick, type HeliosLanguage } from './language.js'
 import type { RepositoryProfile } from './project-schema.js'
 import { deliveryRequirementId } from './delivery.js'
-import { createRepositoryTarget, localBranchHead, removeRepositoryTargets } from './isolation.js'
+import { BaselineChangedError, createRepositoryTarget, localBranchHead, normalizeBaseBranch } from './isolation.js'
 import { runGitResult } from './git.js'
 import { prepareRepositoryTarget } from './target-setup.js'
 import { normalizeRepositoryPath, pathCovers } from './repository.js'
@@ -42,14 +42,46 @@ export async function prepareRunTargets(context: TargetPreparationContext, selec
   }
 }
 
+/** Only an index into the exact persisted prompt can authorize a different branch. */
+export function confirmBaseline(run: RunSnapshot, feedback?: string): void {
+  const block = run.baselineBlock
+  if (!block || run.status !== 'paused' || run.baseBranch !== block.requested) throw new Error('Stale baseline confirmation. Refresh the current run.')
+  if (feedback !== `--refresh-baseline ${block.id}`) {
+    const match = /^--baseline (\S+) ([1-9]\d*)$/.exec(feedback ?? '')
+    const choice = match?.[1] === block.id ? block.choices[Number(match[2]) - 1] : undefined
+    if (!choice) throw new Error('Stale or invalid baseline confirmation. Use the current --baseline or --refresh-baseline command shown in /helios status.')
+    run.baselineDecisions ??= []
+    run.baselineDecisions.push({ sourcePath: block.sourcePath, requested: block.requested, ...choice, source: 'human', confirmedAt: new Date().toISOString() })
+  }
+  delete run.baselineBlock
+}
+
+async function pauseForBaseline(context: TargetPreparationContext, sourcePath: string, requested: string, changed: boolean): Promise<false> {
+  const refs = await runGitResult(sourcePath, ['for-each-ref', '--format=%(objectname) %(refname:strip=2)', 'refs/heads/'])
+  if (!context.canPrepare()) return false
+  const choices = refs.stdout.split('\n').flatMap(line => {
+    const [head, branch] = line.split(' ')
+    return head && branch && normalizeBaseBranch(branch) === branch && !/^helios[-/]/.test(branch) ? [{ branch, head }] : []
+  })
+  const { run } = context
+  const id = randomUUID()
+  run.baselineBlock = { id, sourcePath, requested, reason: changed ? 'changed' : 'missing', choices }
+  run.status = 'paused'
+  run.error = pick(context.language?.() ?? 'zh',
+    `${sourcePath}：${changed ? '已确认的分支提交发生变化' : `缺少本地分支 ${requested}`}，请重新检查并选择本次基线。`,
+    `${sourcePath}: ${changed ? 'confirmed branch tip changed' : `local branch ${requested} is missing`}. Review and choose a baseline for this run.`)
+  context.save()
+  return false
+}
+
 async function collectTargets(context: TargetPreparationContext, targets: RepositoryTarget[], selectedPaths?: string[]): Promise<boolean> {
-  const { agent, run } = context
+  const { run } = context
   if (!context.canPrepare()) return false
   const prepared = new Map(run.repositoryTargets.map(target => [target.sourcePath, target]))
   if (context.isolationRequired() && run.repositoryTargets.some(target => !target.isolated && !run.originalWorkspaceConsent?.includes(target.sourcePath))) {
     throw new Error('Required isolation has an original workspace without recorded consent.')
   }
-  if (prepared.size && !(context.isolationRequired() && selectedPaths?.length)) return true
+  if (prepared.size && !selectedPaths?.length) return true
   const primary = primaryRepositoryTarget(run, context.workspace())
   const primaryPath = await normalizeRepositoryPath(primary.sourcePath, context.workspace())
   const available = [...new Set([...(run.repositoryDiscovery?.repositories.map(repository => repository.path) ?? []), primaryPath])]
@@ -90,23 +122,43 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
       return false
     }
   }
-  const branchWarnings: string[] = []
+  delete run.isolationBlockId
+  delete run.isolationBlockedPaths
+  // Resolve ALL repositories before creating any new worktree or running setup.
+  const selections = new Map<string, { branch: string; head: string }>()
+  for (const sourcePath of paths) {
+    if (!run.baseBranch || prepared.has(sourcePath) || sourcePath === primaryPath) continue
+    const decision = run.baselineDecisions?.findLast(item => item.sourcePath === sourcePath && item.requested === run.baseBranch)
+    const tip = await localBranchHead(sourcePath, decision?.branch ?? run.baseBranch)
+    if (!context.canPrepare()) return false
+    if (decision) {
+      if (tip !== decision.head) return pauseForBaseline(context, sourcePath, run.baseBranch, true)
+      selections.set(sourcePath, decision)
+    } else if (!tip) {
+      // A plain folder has no branch to choose. Keep the original-workspace consent gate.
+      const baseline = await (baselines.get(sourcePath) ?? captureWorkspaceBaseline(sourcePath))
+      if (!context.canPrepare()) return false
+      if (baseline?.revision) return pauseForBaseline(context, sourcePath, run.baseBranch, false)
+    }
+  }
   for (const sourcePath of paths) {
     if (prepared.has(sourcePath)) continue
-    let targetBranch = run.baseBranch
-    if (run.baseBranch && !(await localBranchHead(sourcePath, run.baseBranch))) {
-      const current = await runGitResult(sourcePath, ['symbolic-ref', '--short', '-q', 'HEAD'])
-      const checkout = current.ok ? current.stdout.trim() : ''
-      if (checkout) {
-        targetBranch = checkout
-        branchWarnings.push(pick(context.language?.() ?? 'zh',
-          `仓库 ${sourcePath} 不存在本地分支 ${run.baseBranch}，已改用该仓当前分支 ${checkout} 切出基线。`,
-          `Repository ${sourcePath} has no local branch ${run.baseBranch}; using its checked-out branch ${checkout} as the baseline instead.`,
-        ))
-      }
+    const selected = selections.get(sourcePath)
+    const targetBranch = selected?.branch ?? run.baseBranch
+    if (!context.canPrepare()) return false
+    let target: RepositoryTarget
+    try {
+      target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), targetBranch, selected?.head)
+    } catch (error) {
+      if (error instanceof BaselineChangedError && run.baseBranch) return pauseForBaseline(context, sourcePath, run.baseBranch, true)
+      throw error
     }
-    const target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), targetBranch)
     targets.push(target)
+    if (!context.canPrepare()) return false
+    if (selected && run.baseBranch && await localBranchHead(sourcePath, selected.branch) !== selected.head) {
+      return pauseForBaseline(context, sourcePath, run.baseBranch, true)
+    }
+    if (!context.canPrepare()) return false
     const profile = context.profileFor?.(sourcePath)
     if (profile && (profile.copyIgnored.length || profile.init)) {
       target.setup = await prepareRepositoryTarget(target, profile, context.language?.() ?? 'zh')
@@ -116,14 +168,12 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
       throw new Error(`Original workspace lacks isolation consent: ${sourcePath}`)
     }
   }
-  delete run.isolationBlockId
-  delete run.isolationBlockedPaths
   const previousTargets = run.repositoryTargets
   const previousDeliveryState = run.deliveryState
   for (const target of targets) prepared.set(target.sourcePath, target)
   run.repositoryTargets = paths.map(path => prepared.get(path)!)
   if (targets.some(target => target.isolated)) run.deliveryState = 'pending'
-  const warnings = [...branchWarnings, ...targets.flatMap(target => target.warning ? [target.warning] : [])]
+  const warnings = targets.flatMap(target => target.warning ? [target.warning] : [])
   if (run.preflight && warnings.length) run.preflight.warnings = [...new Set([...run.preflight.warnings, ...warnings])]
   try {
     context.save()

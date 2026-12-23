@@ -1,4 +1,7 @@
-import { runSnapshotSchema, type RunSnapshot } from './domain.js'
+import { isDeepStrictEqual } from 'node:util'
+import { runSnapshotSchema, type RunSnapshot, type StageOutput } from './domain.js'
+import { approvalTokenFor } from './approval-token.js'
+import { deliveryTokenFor } from './delivery-confirmation.js'
 
 // Card replay is a derived view: keep it small enough that a long run cannot
 // append megabytes per save. The full snapshot still lives in SQLite.
@@ -14,15 +17,29 @@ function clipCardText(value: string, limit: number): string {
   return `${value.slice(0, Math.max(0, limit - 20))}…[truncated]`
 }
 
+function cardOutput(output: StageOutput): StageOutput {
+  return {
+    ...output,
+    summary: clipCardText(output.summary, cardSummaryLimit),
+    artifact: clipCardText(output.artifact, cardArtifactLimit),
+    findings: output.findings.slice(0, 50),
+    checks: output.checks.map(check => ({
+      ...check,
+      ...(check.output ? { output: clipCardText(check.output, cardCheckOutputLimit) } : {}),
+    })),
+  }
+}
+
 const tombstoneOptionalFields = [
-  'role', 'baseBranch',
+  'role', 'baseBranch', 'approvalToken', 'deliveryToken', 'writeVersion', 'risk', 'workflowCompletedAt',
   'identity', 'spec', 'externalContext', 'publish', 'contractFreeze', 'coverage', 'specDrift', 'lanes',
   'feedback', 'error', 'baseRevision', 'initiallyDirty', 'repositoryDiscovery', 'isolationEnabled',
   'isolationRequired', 'isolationBlockId', 'isolationBlockedPaths', 'originalWorkspaceConsent',
+  'baselineBlock', 'baselineDecisions',
   'changes', 'integration', 'preflight',
 ] as const
 
-/** Keep a replay-suppression tombstone without retaining the run's content. */
+/** Preserve identity for stale-writer rejection, not the run's evidence. */
 export function tombstoneOf(run: RunSnapshot): RunSnapshot {
   const tombstone: RunSnapshot = {
     ...run,
@@ -30,6 +47,7 @@ export function tombstoneOf(run: RunSnapshot): RunSnapshot {
     repositoryTargets: [],
     approvalHistory: [],
     clarifications: [],
+    qualityChecklist: [], tasks: [], gaps: [], principles: [],
     agents: {},
     stages: Object.fromEntries(Object.keys(run.stages).map(id => [id, { visits: 0, status: 'pending' as const, history: [] }])),
   }
@@ -53,27 +71,10 @@ export function cardRecordOf(run: RunSnapshot): RunSnapshot {
       ...stage,
       history: stage.history.slice(-cardHistoryPerStage).map(execution => ({
         ...execution,
-        ...(execution.output ? {
-          output: {
-            ...execution.output,
-            summary: clipCardText(execution.output.summary, cardSummaryLimit),
-            artifact: clipCardText(execution.output.artifact, cardArtifactLimit),
-            findings: execution.output.findings.slice(0, 50),
-            checks: execution.output.checks.map(check => ({
-              ...check,
-              ...(check.output ? { output: clipCardText(check.output, cardCheckOutputLimit) } : {}),
-            })),
-          },
-        } : {}),
+        ...(execution.output ? { output: cardOutput(execution.output) } : {}),
         repositoryExecutions: execution.repositoryExecutions.map(repository => ({
           ...repository,
-          ...(repository.output ? {
-            output: {
-              ...repository.output,
-              summary: clipCardText(repository.output.summary, cardSummaryLimit),
-              artifact: clipCardText(repository.output.artifact, cardArtifactLimit),
-            },
-          } : {}),
+          ...(repository.output ? { output: cardOutput(repository.output) } : {}),
         })),
       })),
     }])) as RunSnapshot['stages'],
@@ -114,6 +115,24 @@ export function cardRecordOf(run: RunSnapshot): RunSnapshot {
         ...(run.spec.interfaceContent ? { interfaceContent: clipCardText(run.spec.interfaceContent, cardArtifactLimit) } : {}),
       },
     } : {}),
+  }
+  // A replay card may authorize only what it can display. Older attempts may be
+  // clipped independently; inspectRun still exposes the full current execution.
+  const token = run.status === 'waiting_approval' && isDeepStrictEqual(
+    run.stages[run.currentStage]?.history.at(-1), card.stages[run.currentStage]?.history.at(-1),
+  ) ? approvalTokenFor(run) : undefined
+  if (token) card.approvalToken = token
+  else delete card.approvalToken
+  const deliveryToken = deliveryTokenFor(run)
+  if (deliveryToken) card.deliveryToken = deliveryToken
+  else delete card.deliveryToken
+  // Metering is not approval evidence. Do not publish provider rates or copy
+  // subtotals into the clipped chat history; the journal owns these reads.
+  for (const stage of Object.values(card.stages)) {
+    for (const execution of stage.history) {
+      delete execution.usageRoutes
+      delete execution.usage
+    }
   }
   return runSnapshotSchema.parse(card)
 }

@@ -181,7 +181,7 @@ function emptyRepository(): RepositoryRecord {
   }
 }
 
-export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, discoverRepositories, t }: ProjectRegistryEditorProps) {
+export function ProjectRegistryEditor({ value, writable: canWrite, onSave, pickDirectory, discoverRepositories, t }: ProjectRegistryEditorProps) {
   const initial = useMemo(() => parseProjectRegistry(value), [value])
   const [restored] = useState<RepositoryRegistry | undefined>(() => {
     if (typeof window === 'undefined') return undefined
@@ -202,6 +202,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
   const [registry, setRegistry] = useState<RepositoryRegistry>(restored ?? initial.registry)
   const [dirty, setDirty] = useState(Boolean(restored))
   const [saving, setSaving] = useState(false)
+  const writable = canWrite && !saving
   const [error, setError] = useState(initial.error ?? '')
   const [notice, setNotice] = useState<{ text: string; error: boolean } | undefined>(restored
     ? { text: t('settings.repositories.draftRestored'), error: false }
@@ -267,7 +268,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
   const startEdit = (repository: RepositoryRecord): void => loadDraft(repository)
 
   const saveDraft = (): void => {
-    if (!draft) return
+    if (!draft || !writable) return
     if (!name.trim()) {
       setNotice({ text: t('settings.repositories.nameRequired'), error: true })
       return
@@ -303,7 +304,9 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
   }
 
   const persist = async (): Promise<void> => {
-    if (!dirty || saving) return
+    // Save only the applied registry. While the request is in flight, no editor
+    // can open and no mutation can invalidate the snapshot being acknowledged.
+    if (!dirty || !writable || draft) return
     let json: string
     try {
       json = serializeProjectRegistry(registry)
@@ -403,7 +406,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button type="button" style={primaryButton(!writable)} disabled={!writable} onClick={startNew}>{t('settings.repositories.addRepository')}</button>
-          <button type="button" style={primaryButton(!writable || !dirty || saving)} disabled={!writable || !dirty || saving} onClick={() => void persist()}>{saving ? t('settings.repositories.saving') : t('settings.repositories.save')}</button>
+          <button type="button" style={primaryButton(!writable || !dirty || Boolean(draft))} disabled={!writable || !dirty || Boolean(draft)} onClick={() => void persist()}>{saving ? t('settings.repositories.saving') : t('settings.repositories.save')}</button>
           <button type="button" style={actionButton(!dirty || saving)} disabled={!dirty || saving} onClick={discard}>{t('settings.repositories.discard')}</button>
         </div>
       </div>
@@ -476,7 +479,7 @@ export function ProjectRegistryEditor({ value, writable, onSave, pickDirectory, 
           <div style={{ color: theme.tertiary, fontSize: 10, lineHeight: 1.6 }}>{t('settings.repositories.commandHint')}</div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
             <button type="button" style={actionButton()} onClick={() => setDraft(undefined)}>{t('settings.repositories.cancel')}</button>
-            <button type="submit" style={primaryButton()}>{t('settings.repositories.apply')}</button>
+            <button type="submit" style={primaryButton(!writable)} disabled={!writable}>{t('settings.repositories.apply')}</button>
           </div>
         </form>
       ) : null}

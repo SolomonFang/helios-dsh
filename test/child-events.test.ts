@@ -1,4 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
+import { childMeter } from '../src/child-usage.js'
+import { emptyUsage } from '../src/usage.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   captureChildEvents,
@@ -122,6 +124,24 @@ describe('child event projection', () => {
 })
 
 describe('child event capture', () => {
+  it('meters only own calls once across backfill, live overlap, sibling sessions and disposal', () => {
+    const ctx = new Context()
+    const message = (seq: number) => ({ seq, type: 'assistant/message', data: {
+      turn: 1, step: seq, usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+    } })
+    const session = { ownEvents: () => [message(5)], isOwnSeq: (seq: number) => seq >= 5 }
+    ctx.provide('agents', { get: () => ({ session }) } as unknown as Context['agents'])
+    const u = emptyUsage()
+    const capture = captureChildEvents(ctx, 'child', childMeter(u, []))
+    emit(ctx, 'parent', message(6))
+    emit(ctx, 'child', message(1))
+    emit(ctx, 'child', message(5))
+    emit(ctx, 'child', message(6))
+    capture.dispose()
+    emit(ctx, 'child', message(7))
+    expect(u).toMatchObject({ activations: 1, attempts: 2, measured: 2, totalTokens: 60 })
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
   })
