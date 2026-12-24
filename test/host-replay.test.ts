@@ -5,13 +5,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionDataService } from '@deepseek-ai/dsh-session-data'
 import { expect, it } from 'vitest'
 import { runNodeDefinition } from '../src/client/run-card.js'
+import { cardRecordOf } from '../src/run-projection.js'
 import { RUN_RECORD } from '../src/records.js'
 import { makeRun } from './helpers.js'
 
 it('replays the Host Session log into a card with its stage and human decision', async () => {
   // Use the actual CLI installation in compat CI; locally use the pinned host package.
   const entry = realpathSync(process.env.HELIOS_TEST_HOST_ENTRY || fileURLToPath(import.meta.url))
-  const { Session, pluginRecordOf } = createRequire(entry)('@deepseek-ai/dsh-session-store') as typeof import('@deepseek-ai/dsh-session-store')
+  const { Session, appendPluginRecord, pluginRecordOf } = createRequire(entry)('@deepseek-ai/dsh-session-store') as typeof import('@deepseek-ai/dsh-session-store')
   const { SessionId, SessionLogOffset, buildSessionHeader, checkSessionLog } = createRequire(entry)('@deepseek-ai/dsh-session') as typeof import('@deepseek-ai/dsh-session')
   const { ArraySessionData } = createRequire(entry)('@deepseek-ai/dsh-session-data') as typeof import('@deepseek-ai/dsh-session-data')
   const sessionDataService = {
@@ -44,9 +45,11 @@ it('replays the Host Session log into a card with its stage and human decision',
       const session = newSession(SessionId(run.sessionId))
       const agent = { session } as unknown as Agent
       store.save(agent, run)
+      appendPluginRecord(session, RUN_RECORD as never, cardRecordOf(run) as never)
       run.status = 'completed'
       run.approvalHistory.push({ stage: 'testing', attempt: 1, action: 'approved', target: '@complete', outcome: 'passed', repositoryRevisions: {}, decidedAt: run.createdAt })
       store.save(agent, run)
+      appendPluginRecord(session, RUN_RECORD as never, cardRecordOf(run) as never)
       // Cross the JSON persistence boundary, then replay through the client reader.
       const restored = restoreSession(session.id, session.header, JSON.parse(JSON.stringify(session.snapshotEvents())))
       const records = restored.snapshotEvents().filter(event => pluginRecordOf(event)?.type === RUN_RECORD)

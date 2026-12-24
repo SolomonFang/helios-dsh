@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { redactSecrets, secretValues } from '../src/redact.js'
+import { runProcess } from '../src/exec.js'
 
 const envKeys = ['HELIOS_TEST_TOKEN', 'HELIOS_TEST_PASSWORD', 'HELIOS_TEST_SHORT'] as const
 afterEach(() => {
@@ -26,5 +27,18 @@ describe('secret redaction', () => {
 
   it('leaves non-secret environment values intact', () => {
     expect(redactSecrets('workspace=/tmp/project', { ProjectName: 'helios' })).toBe('workspace=/tmp/project')
+  })
+
+  it('redacts host credentials at the external process boundary', async () => {
+    process.env.HELIOS_TEST_TOKEN = 'host-token-123'
+    const successful = await runProcess(process.execPath, ['-e', 'console.log(JSON.stringify({ value: process.env.HELIOS_TEST_TOKEN }))'], 10_000)
+    expect(successful.ok).toBe(true)
+    expect(JSON.parse(successful.stdout)).toEqual({ value: '***' })
+
+    const failed = await runProcess(process.execPath, ['-e', 'console.log(process.env.HELIOS_TEST_TOKEN); console.error(process.env.HELIOS_TEST_TOKEN); process.exit(2)'], 10_000)
+    expect(failed.ok).toBe(false)
+    expect(failed.stdout).not.toContain('host-token-123')
+    expect(failed.stderr).not.toContain('host-token-123')
+    expect(failed.error).not.toContain('host-token-123')
   })
 })

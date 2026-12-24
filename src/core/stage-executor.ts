@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
+import { createHash } from 'node:crypto'
 import { agentStopDetail, errorMessage } from '../agent-failure.js'
 import { outputJsonSchema } from '../config.js'
 import { writeStageArtifact } from '../artifacts.js'
@@ -36,6 +37,12 @@ export interface StageExecutorHost {
   language(): HeliosLanguage
   config(agent: Agent, workspace: string): ResolvedConfig
   workspaceFor(agent: Agent, run: RunSnapshot): string
+}
+
+/** Stable, bounded identity for one exact stage/repository/batch activation. */
+export function stageChildName(runId: string, stageId: string, attempt: number, index: number, batchIndex?: number): string {
+  const digest = createHash('sha256').update(`${runId}\0${stageId}\0${attempt}\0${index}\0${batchIndex ?? ''}`).digest('hex').slice(0, 10)
+  return `a-${runId.slice(0, 6)}-${digest}`
 }
 
 /** Runs one repository of a stage, including task batching and child activation lifecycle. */
@@ -369,6 +376,9 @@ export class StageExecutor {
     if (!definition) throw new Error(`Unknown workflow stage: ${stageId}`)
     let activation: SubagentActivation | undefined
     let capture: ChildEventCapture | undefined
+    let disposal: Promise<void> | undefined
+    let abortListener: (() => void) | undefined
+    let disposeActivation: (() => Promise<void>) | undefined
     repositoryExecution.promptChars = (repositoryExecution.promptChars ?? 0) + promptText.length
     try {
       const agentOptions: AgentOptions = {
@@ -386,7 +396,7 @@ export class StageExecutor {
         parent: agent,
         cwd: target.path,
         label: `${definition.agent}: ${run.task.slice(0, 80)}`,
-        name: `a-${run.id.slice(0, 6)}-${stageId.slice(0, 16)}-${execution.attempt}-${index}${batchIndex ? `-b${batchIndex}` : ''}`,
+        name: stageChildName(run.id, stageId, execution.attempt, index, batchIndex),
         prompt: [{ type: 'text', text: promptText }],
         // The fork provider inherits the parent composition and rejects
         // agentPreset (capabilities.agentPreset === false).
@@ -400,45 +410,78 @@ export class StageExecutor {
         throw new Error(`Could not start stage agent ${definition.agent} for ${target.sourcePath}: ${errorMessage(error)}. Check the provider/model configuration and child-agent capacity, then resume the stage.`)
       })
       repositoryExecution.childCalls = (repositoryExecution.childCalls ?? 0) + 1
+      disposeActivation = () => {
+        disposal ??= activation!.dispose().catch(error => {
+          this.ctx.logger.warn('Helios child cleanup failed: %o', error)
+        })
+        return disposal
+      }
+      // The start signal covers publication only. After publication, stopping
+      // this exact activation requires disposal. Delay the abort rejection
+      // until disposal so entry.done also means the child can no longer write.
+      const aborted = new Promise<never>((_, reject) => {
+        abortListener = () => {
+          void disposeActivation!().then(() => {
+            // A committed result may be queued in the same task as the abort.
+            // Give that result one macrotask to win before falling back to an
+            // interruption when the backend never settles activation.result.
+            setTimeout(() => reject(new Error(
+              `Stage agent ${definition.agent} was interrupted (child ${activation!.childId}).`,
+            )), 0)
+          })
+        }
+        if (entry.controller.signal.aborted) abortListener()
+        else entry.controller.signal.addEventListener('abort', abortListener, { once: true })
+      })
       // DSH disposes a local child (removing it from ctx.agents) before it
       // settles activation.result, so the child's log must be observed while it
       // is still alive; every registry read after the result is undefined.
       // Reused repositories and batches never enter this path. Each fresh
       // child has its own sequence space, even during parallel execution.
-      capture = captureChildEvents(this.ctx, activation.childId,
-        execution.usage && childMeter(execution.usage, entry.tokenPrices ?? [], execution.usageRoutes ??= []))
+      if (!entry.controller.signal.aborted) {
+        capture = captureChildEvents(this.ctx, activation.childId,
+          execution.usage && childMeter(execution.usage, entry.tokenPrices ?? [], execution.usageRoutes ??= []))
+      }
       const childCapture = capture
       if (!repositoryExecution.childSessionId) repositoryExecution.childSessionId = String(activation.childId)
-      this.store.save(agent, run)
-      const result = await activation.result.catch(error => {
-        throw new Error(`Stage agent ${definition.agent} did not return a result (child ${activation!.childId}): ${childCapture.failureDetail() ?? errorMessage(error)}`)
-      })
+      if (!entry.controller.signal.aborted) this.store.save(agent, run)
+      let result
+      try {
+        result = await Promise.race([
+          activation.result.catch(error => {
+            throw new Error(`Stage agent ${definition.agent} did not return a result (child ${activation!.childId}): ${childCapture?.failureDetail() ?? errorMessage(error)}`)
+          }),
+          aborted,
+        ])
+      } catch (error) {
+        await capture?.ready()
+        throw error
+      }
+      await capture?.ready()
       // An abort can race an already committed output-tool result. Keep that
       // valid output so the outer loop can pause cleanly, but never let a
       // structured field hide a provider error or another abnormal stop.
       const completed = result.stopReason === 'completed'
         || (result.stopReason === 'aborted' && entry.controller.signal.aborted)
       if (!completed || result.structured === undefined) {
-        const text = assistantText(result.output) || childCapture.salvageText() || ''
+        const text = assistantText(result.output) || childCapture?.salvageText() || ''
         const saved = text ? await writeStageArtifact(run.id, stageId, execution.attempt, text, '-text-only') : undefined
         throw new Error(
-          `Agent stopped with ${result.stopReason}: ${agentStopDetail(result, childCapture)}${saved ? `; its text reply was saved to ${saved}` : ''}`,
+          `Agent stopped with ${result.stopReason}: ${agentStopDetail(result, {
+            failureDetail: () => childCapture?.failureDetail(),
+            structuredOutputFailure: () => childCapture?.structuredOutputFailure(),
+          })}${saved ? `; its text reply was saved to ${saved}` : ''}`,
         )
       }
       const output = parseOutput(result.structured, definition.outcomes, outputScope)
       if (isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && output.outcome === 'passed') {
-        bindPassedChecksToHost(output, childCapture.events())
+        bindPassedChecksToHost(output, childCapture?.events() ?? [])
       }
       return output
     } finally {
+      if (abortListener) entry.controller.signal.removeEventListener('abort', abortListener)
       capture?.dispose()
-      if (activation) {
-        try {
-          await activation.dispose()
-        } catch (error) {
-          this.ctx.logger.warn('Helios child cleanup failed: %o', error)
-        }
-      }
+      if (activation) await disposeActivation?.()
     }
   }
 

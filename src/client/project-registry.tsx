@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import type {
   RecentRepository,
   RepositoryCommand,
@@ -222,6 +222,14 @@ export function ProjectRegistryEditor({ value, writable: canWrite, onSave, pickD
   const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([])
   const [discovering, setDiscovering] = useState(false)
   const lastValue = useRef(value)
+  const modeId = useId()
+  const focusModeTab = useRef(false)
+
+  useLayoutEffect(() => {
+    if (!focusModeTab.current) return
+    focusModeTab.current = false
+    document.getElementById(`${modeId}-${mode}-tab`)?.focus()
+  }, [draft, mode, modeId])
 
   useEffect(() => {
     if (dirty || value === lastValue.current) return
@@ -420,15 +428,22 @@ export function ProjectRegistryEditor({ value, writable: canWrite, onSave, pickD
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 12 }}>{registry.repositories.some(repository => repository.id === draft.id) ? t('settings.repositories.editRepository') : t('settings.repositories.newRepository')}</strong>
             {discoverRepositories ? (
-              <div role="tablist" aria-label={t('settings.repositories.addMode')} style={{ display: 'inline-flex', gap: 4, padding: 3, border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall }}>
-                <button type="button" role="tab" aria-selected={mode === 'discover'} style={{ ...actionButton(), minHeight: 28, border: 0, background: mode === 'discover' ? theme.button : 'transparent', color: mode === 'discover' ? theme.primaryForeground : theme.secondary }} onClick={() => setMode('discover')}>{t('settings.repositories.discover')}</button>
-                <button type="button" role="tab" aria-selected={mode === 'manual'} style={{ ...actionButton(), minHeight: 28, border: 0, background: mode === 'manual' ? theme.button : 'transparent', color: mode === 'manual' ? theme.primaryForeground : theme.secondary }} onClick={() => setMode('manual')}>{t('settings.repositories.manual')}</button>
+              <div role="tablist" aria-label={t('settings.repositories.addMode')} style={{ display: 'inline-flex', gap: 4, padding: 3, border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall }}
+                onKeyDown={event => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                  event.preventDefault()
+                  const nextMode = event.key === 'Home' ? 'discover' : event.key === 'End' ? 'manual' : mode === 'discover' ? 'manual' : 'discover'
+                  focusModeTab.current = true
+                  setMode(nextMode)
+                }}>
+                <button id={`${modeId}-discover-tab`} type="button" role="tab" aria-selected={mode === 'discover'} aria-controls={`${modeId}-discover-panel`} tabIndex={mode === 'discover' ? 0 : -1} style={{ ...actionButton(), minHeight: 28, border: 0, background: mode === 'discover' ? theme.button : 'transparent', color: mode === 'discover' ? theme.primaryForeground : theme.secondary }} onClick={() => setMode('discover')}>{t('settings.repositories.discover')}</button>
+                <button id={`${modeId}-manual-tab`} type="button" role="tab" aria-selected={mode === 'manual'} aria-controls={`${modeId}-manual-panel`} tabIndex={mode === 'manual' ? 0 : -1} style={{ ...actionButton(), minHeight: 28, border: 0, background: mode === 'manual' ? theme.button : 'transparent', color: mode === 'manual' ? theme.primaryForeground : theme.secondary }} onClick={() => setMode('manual')}>{t('settings.repositories.manual')}</button>
               </div>
             ) : null}
           </div>
 
           {mode === 'discover' && discoverRepositories ? (
-            <div style={{ display: 'grid', gap: 8, padding: 10, border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall, background: theme.inset }}>
+            <div id={`${modeId}-discover-panel`} role="tabpanel" aria-labelledby={`${modeId}-discover-tab`} style={{ display: 'grid', gap: 8, padding: 10, border: `1px solid ${theme.border}`, borderRadius: theme.radiusSmall, background: theme.inset }}>
               <div style={{ fontSize: 11, lineHeight: 1.6, color: theme.tertiary }}>{t('settings.repositories.discoveryDescription')}</div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <input aria-label={t('settings.repositories.discoveryRoot')} style={{ ...fieldStyle(), flex: 1, minWidth: 180 }} placeholder="/Users/you/code" value={discoveryRoot} onChange={event => setDiscoveryRoot(event.currentTarget.value)} />
@@ -451,6 +466,7 @@ export function ProjectRegistryEditor({ value, writable: canWrite, onSave, pickD
             </div>
           ) : null}
 
+          {!discoverRepositories || mode === 'manual' ? <div id={`${modeId}-manual-panel`} role={discoverRepositories ? 'tabpanel' : undefined} aria-labelledby={discoverRepositories ? `${modeId}-manual-tab` : undefined} style={{ display: 'grid', gap: 9 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)', gap: 9 }}>
             <label style={labelStyle()}>{t('settings.repositories.name')}<input aria-label={t('settings.repositories.name')} autoFocus maxLength={200} style={fieldStyle()} value={name} onChange={event => setName(event.currentTarget.value)} /></label>
             <label style={labelStyle()}>{t('settings.repositories.path')}
@@ -481,6 +497,7 @@ export function ProjectRegistryEditor({ value, writable: canWrite, onSave, pickD
             <button type="button" style={actionButton()} onClick={() => setDraft(undefined)}>{t('settings.repositories.cancel')}</button>
             <button type="submit" style={primaryButton(!writable)} disabled={!writable}>{t('settings.repositories.apply')}</button>
           </div>
+          </div> : null}
         </form>
       ) : null}
 

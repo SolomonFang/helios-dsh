@@ -1,5 +1,5 @@
 import type { IntegrationStatus, RunSnapshot } from '../domain.js'
-import type { RunCenterItem } from '../format.js'
+import { attentionKindOf, type RunCenterItem } from '../format.js'
 import { deliveryDecision, integrationBusy } from '../integration-rules.js'
 import type { DisplayStatus } from './copy.js'
 
@@ -14,6 +14,7 @@ export interface RunCenterState {
   error?: string | undefined
   attentionKind?: RunCenterAttentionKind | undefined
   attentionSince?: string | undefined
+  integration?: RunSnapshot['integration'] | undefined
 }
 
 export const workbenchGroups = ['attention', 'active', 'history'] as const
@@ -85,7 +86,10 @@ export function nextActionFor(run: RunCenterState) {
 }
 
 export function runCenterStateKey(run: RunCenterState): string {
-  return `${run.status}:${run.deliveryState ?? ''}:${run.attentionKind ?? ''}:${run.integrationStatus ?? ''}`
+  const fullRun = 'stages' in run ? run as RunSnapshot : undefined
+  const attentionKind = run.attentionKind ?? (fullRun ? attentionKindOf(fullRun) : undefined)
+  const integrationStatus = run.integrationStatus ?? fullRun?.integration?.status
+  return `${run.status}:${run.deliveryState ?? ''}:${attentionKind ?? ''}:${integrationStatus ?? ''}`
 }
 
 export function shouldPollRunCenter(hidden: boolean, permission: NotificationPermission): boolean {
@@ -126,4 +130,33 @@ export function shouldNotifyRunTransition(
   if (previous === current) return false
   return ['waiting_approval', 'completed', 'failed'].includes(run.status)
     || (run.status === 'paused' && Boolean(run.error || run.attentionKind === 'clarification' || run.attentionKind === 'baseline'))
+}
+
+const notificationLedger = new Map<string, string>()
+
+/** Coordinate every mounted surface that can notify for the same run. */
+export function claimRunNotification(
+  run: RunCenterState & { id: string },
+  previous: string | undefined,
+  permission: NotificationPermission,
+  hidden: boolean,
+  clarificationPending = false,
+): boolean {
+  const current = runCenterStateKey(run)
+  const eligible = shouldNotifyRunTransition(run, previous, permission, hidden)
+    || (clarificationPending && previous !== current && permission === 'granted' && hidden)
+  if (!eligible || notificationLedger.get(run.id) === current) return false
+  notificationLedger.delete(run.id)
+  notificationLedger.set(run.id, current)
+  while (notificationLedger.size > 500) {
+    const oldest = notificationLedger.keys().next().value
+    if (oldest === undefined) break
+    notificationLedger.delete(oldest)
+  }
+  return true
+}
+
+/** Test-only reset for the shared browser-session notification ledger. */
+export function clearRunNotificationLedger(): void {
+  notificationLedger.clear()
 }

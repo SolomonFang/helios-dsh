@@ -40,7 +40,7 @@
 
 子 Agent 由 `src/core/stage-executor.ts` 的 `StageExecutor` 通过 `ctx.subagents.startActivation` 启动，`agentPreset` 决定能力：每个阶段都能读文件、执行命令并访问网络，只有开发可写文件，其余阶段的 persona 要求命令保持只读。
 
-本地子 Agent 在 `activation.result` 落定**之前**就被 dispose 并从 `ctx.agents` 注销，因此会话事件必须在其存活期订阅采集（`src/child-events.ts`）：启动成功后立即按 childId 订阅 `session/event`，回填一次自有事件并按 `seq` 去重，`finally` 中解除。结果返回后不再读注册表；失败详情、兜底文本与测试证据全部取自该缓冲。
+本地子 Agent 在 `activation.result` 落定**之前**就被 dispose 并从 `ctx.agents` 注销，因此会话事件必须在其存活期订阅采集（`src/child-events.ts`）：启动成功后立即按 childId 订阅 `session/event`，再通过公开异步 `readEvents(inheritedEventCount)` 回填自有事件并按 `seq` 去重；读取结果前等待回填完成，`finally` 中解除。普通阶段的 pause/cancel/timeout 会立即触发并等待 activation disposal，跨 Host execution lease 也到此时才释放。结果返回后不再读注册表；失败详情、兜底文本与测试证据全部取自该缓冲。
 
 ## 3. 运行状态机
 
@@ -89,6 +89,7 @@ requirements → design → [人工批准] → development → review → testin
 ### Git 写入互斥与生命周期
 
 - `git_repository_locks` 以 Git common dir 的规范化路径为键，覆盖同一仓库的主检出与其他 Worktree。`DeliveryOperations` 在 merge/rebase/discard/abort/fix 前获取锁，原目录的 `StageExecutor.executeRepository` 使用同一把锁，直到 Git 写入、清理和状态保存结束才释放。`revalidate` 释放后，运行状态仍阻止其他交付操作。
+- `run_execution_leases` 以运行和 fencing token 绑定执行所有者，在同一 SQLite 事务内分配 Profile 级并发槽位。租约从阶段启动保持到子 Agent 完全停止，暂停只保存状态而不提前释放；其他存活 Host 持有租约时禁止 resume/retry/delete，旧 PID 退出后才回收。关闭 Store 只等待自己的租约，不阻断其他 Host。
 - 锁通过 SQLite `BEGIN IMMEDIATE` 获取，活进程持有期间其他 Host 得到 `REPOSITORY_BUSY`，不能靠外部副作用后的 CAS 决定输赢。死进程残留可回收。Git 写入的 owner 不按陈旧心跳抢占；普通工作流仍按原心跳规则恢复。`RunStore.close()` 清理死锁但拒绝活锁，Runner 卸载等待阶段和交付操作完成。
 - 冲突修复控制器和仓库锁保留到 child `activation.dispose()`、结果结算和状态持久化完成，不能在 timeout 后让旧 child 继续写或覆盖新 attempt。`StageExecutor` 同时比较 `taskPlanHash`，改任务计划时禁用仓库和批次复用；相同计划仍按原修订和验证策略复用。
 - 文件系统与 Git 锁不提供跨进程机器沙箱，也不阻止用户直接编辑仓库。它是 Helios 操作之间的互斥与恢复边界，不是对所有外部写入的所有权证明。
@@ -298,6 +299,8 @@ workflows:{ <id>: { entry, stages } }
 
 ### 运行中心的信息分层
 
+- 新运行卡片只从公开的 `helios_start` tool result 或 `/helios run` command lifecycle 取得 runId，再通过 Remote 读取完整快照并刷新；历史 `plugin:helios/run` 记录只读回放，生产代码不再写私有 Session record。Remote 不可用时只显示读取错误或运行中心入口，不根据不完整启动数据开放审批和交付操作。
+
 - `RunCenterView` 按查看会话隔离状态，`SessionCenter` 管理 `all / attention / evaluation` 三种视图。前两者共享搜索、工作区及四项高级筛选；试点区有独立工作区，滚动报告与建批共用，已有批次与到期队列不使用该筛选。候选路径来自当前运行目录，不能把目录前 500 条误当成报告的样本范围。
 - `Evaluation` 按需激活一个工具。进入试点区且已有目录后，前台不再轮询隐藏运行列表，保留全局计数与打开的详情，已授权的后台通知仍可查询目录。离开工具移除报告、时薪和授权，不预取其他工具；同会话对照草稿保留在内存中，切回时重读最新版本。切换会话重建整个视图。
 - 到期复核 `helios/dueReviews` 与 `/helios quality --due` 共用根 Agent、Profile、应用证据及 168 小时校验。只接收可选 UUID 游标，每页最多 20 条，仅返回运行 ID、到期时间和下一页游标。客户端复用目录标题，目录外显示 ID；用户点击才读原运行并展开复核，写入后按当前游标重查。该入口不改变 `attention_kind` 或交付资格。
@@ -308,7 +311,7 @@ workflows:{ <id>: { entry, stages } }
 - `ApprovalDecision` 只预览最新产物的 `on[outcome]` 和 `nextEnabled`，按实际 `@complete` 判断是否结束，不把 `finalCheck` 当成终点。`rejectionTarget` 由 Host 和客户端共用，保留显式退回、隐式延期门禁和 L4 不得通过驳回结束的规则。`approveApproval` 仍可因检查点变化、风险证据缺失或接口发布失败而不推进。
 - `stageEvidence` 与汇总共用同一套评审、测试判定。`revisionProblem` 逐仓比对完整版本；界面还要求存在交付提交和检查记录、没有未设检查点的仓库才提示一致。这是快照间比对，不是 Git 实时检查。比较产物只展示文本和结构化变化类别；缺失、过期或裁剪的文件列表不报告精确总量。
 - 反馈按运行和审批令牌隔离；会话卡只保留最近编辑的一份，运行中心按版本保留内存草稿。跨阶段或切历史移除审批动作，显式核对新令牌后才能重新决定。非默认澄清未提交时禁止直接批准。`--confirm`、`--ack-risk` 与 Host 校验不变。
-- 应用、变基、重验、丢弃的本地确认绑定 `deliveryBasis`，包含运行更新时间、审批记录、交付判断和逐仓完整目标。观察到变化时本次渲染即撤销确认；改选变基分支也撤销待确认的变基或应用。该标识不发送给 Host，不是新的并发令牌；最后一次刷新到执行之间仍由 Host 门禁、Git 现场检查和操作日志保护。
+- 应用、变基、重验、丢弃的本地确认绑定 `deliveryBasis`，包含运行更新时间、审批记录、交付判断和逐仓完整目标。文件、警告、集成现场或相关审批内容被聊天投影裁剪时不签发 `deliveryToken`，必须到运行中心读取完整快照。观察到变化时本次渲染即撤销确认；改选变基分支也撤销待确认的变基或应用。该标识用于新鲜度校验而非授权凭证；最后一次刷新到执行之间仍由 Host 门禁、Git 现场检查和操作日志保护。
 
 ### 人工投入账本
 

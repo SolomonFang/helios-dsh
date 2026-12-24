@@ -26,6 +26,7 @@ function fixture() {
   service['active'].set(run.id, entry)
   service['read'] = async () => run
   const saved = vi.spyOn(service.store, 'save').mockImplementation(() => {})
+  vi.spyOn(service.store, 'assertExecutionLeaseInactive').mockImplementation(() => {})
   vi.spyOn(repository, 'normalizeRepositoryPath').mockImplementation(async path => path)
   return { agent, service, run, entry, saved }
 }
@@ -84,10 +85,12 @@ describe('target preparation interruption', () => {
     await started.promise
     await service.pause(agent, run.id)
     service['drive'] = vi.fn() // Hold the resumed drive while the old one drains.
-    await service.resume(agent, undefined, run.id)
-    saved.mockClear()
+    await expect(service.resume(agent, undefined, run.id)).rejects.toThrow(/EXECUTION_STOPPING/)
     finish.resolve()
     await loop
+    service['active'].delete(run.id)
+    await service.resume(agent, undefined, run.id)
+    saved.mockClear()
     expect(cleanup).toHaveBeenCalledExactlyOnceWith([target])
     expect(run.status).toBe('running')
     expect(run.currentStage).toBe('requirements')

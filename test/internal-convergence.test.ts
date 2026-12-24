@@ -44,7 +44,7 @@ describe('internal convergence start inputs', () => {
 
   afterEach(async () => {
     for (const service of services) {
-      service.store.close()
+      await service.close()
     }
     services = []
     if (previousHome === undefined) delete process.env.DSH_HOME

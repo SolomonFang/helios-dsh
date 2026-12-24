@@ -103,7 +103,7 @@ export class DeliveryOperations {
 
   private conflictFixProfile(agent: Agent, run: RunSnapshot): AgentDefinition | undefined {
     const config = this.config(agent, this.workspaceFor(agent, run))
-    return resolveConflictFixAgent(config.agents, this.host.conflictFixPrompt?.() ?? '')
+    return resolveConflictFixAgent(config.agents, this.host.conflictFixPrompt?.() ?? '', config.conflictFixOverrides)
   }
 
   private fixRunner(agent: Agent): FixRunner {
@@ -138,6 +138,7 @@ export class DeliveryOperations {
             else options.signal.addEventListener('abort', stop, { once: true })
           }),
         ])
+        await capture.ready()
         const diagnostic = result.diagnostic?.trim() || capture.failureDetail()
         return {
           result: {
@@ -150,6 +151,7 @@ export class DeliveryOperations {
         }
       } catch (error) {
         await activation.dispose().catch(cleanupError => this.ctx.logger.warn('Helios conflict-fix cleanup failed: %o', cleanupError))
+        await capture.ready()
         throw new Error(`Conflict-fix agent did not return a result (child ${activation.childId}): ${capture.failureDetail() ?? errorMessage(error)}`)
       } finally {
         capture.dispose()
@@ -272,11 +274,15 @@ export class DeliveryOperations {
         if (controller.signal.aborted) onAbort()
         else controller.signal.addEventListener('abort', onAbort, { once: true })
       })
-      resolution = await Promise.race([
-        resolveConflictWithAgent(run, this.integrationDeps(agent, run), { signal: controller.signal })
-          .catch(error => ({ status: 'failed' as const, error: error instanceof Error ? error.message : String(error) })),
-        aborted,
-      ])
+      const resolving = resolveConflictWithAgent(run, this.integrationDeps(agent, run), { signal: controller.signal })
+        .catch(error => ({ status: 'failed' as const, error: error instanceof Error ? error.message : String(error) }))
+      resolution = await Promise.race([resolving, aborted])
+      if (controller.signal.aborted && resolution.status === 'failed') {
+        // The timeout settles the user-facing race first, but it must not make
+        // the repository writable while the old child is still disposing. The
+        // fix runner resolves only after activation disposal has finished.
+        resolution = await resolving
+      }
       if (controller.signal.aborted && resolution.status === 'failed') {
         this.ctx.logger.warn('Helios conflict fix aborted after %dms: %s', timeout, resolution.error ?? 'no error')
       }

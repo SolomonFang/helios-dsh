@@ -134,6 +134,8 @@ Check `entries[].fact.usageRoutes` in `/helios evidence <runId> --json` for obse
 - Configuration layers: built-in defaults → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`. Default `agents.*.timeoutMs` is 30 minutes (override in YAML up to 2 hours). Do **not** paste full built-in prompts into `agents.*.instructions`—doing so replaces built-in instructions and blocks prompt upgrades. Settings UI prompt boxes **append** text.
 - Legacy YAML `profile` and `lanes` keys are ignored; old snapshots with `mode: fast/strict`, `policyProfile` or `lanes` still load for viewing. Legacy registry `profile.preview` data is preserved on read/save but never executed.
 - Worktrees isolate working trees, **not** the machine. Non-development stages have Shell and network without write/edit tools—read-only is a persona constraint, not an OS boundary. Use the Host filesystem/shell sandbox and approval policy for untrusted repositories or PRDs.
+- Ignored-file copying rejects source and destination symlink segments, verifies realpath containment and writes the final file through no-follow handles. `missing` uses exclusive creation; `overwrite` never follows a final symlink.
+- New chat cards derive only a run id from public start tool/command results, then read complete snapshots through Remote. Legacy `plugin:helios/run` records remain read-only replay data; production code does not append private Session records.
 
 For full configuration tables, security boundaries, troubleshooting and migration notes, read [readme.md](readme.md) (Chinese user guide) and [docs/technical-design.md](docs/technical-design.md) (maintainer technical design).
 

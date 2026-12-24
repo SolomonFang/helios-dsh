@@ -243,7 +243,7 @@ describe('contract at run time', () => {
       expect(run.clarifications[0]?.default).toBe('显示国内 tab')
     } finally {
       warn.mockRestore()
-      service.store.close()
+      await service.close()
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
       rmSync(root, { recursive: true, force: true })
@@ -306,7 +306,7 @@ describe('contract gate failures', () => {
       expect(run.error).toContain('决策表契约无效')
       expect(run.error).toContain('未覆盖维度')
     } finally {
-      service.store.close()
+      await service.close()
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
       rmSync(root, { recursive: true, force: true })

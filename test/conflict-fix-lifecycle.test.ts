@@ -19,7 +19,8 @@ it('disposes an unresponsive conflict child before releasing its write lock', as
     },
     releaseRepositoryLocks: (lock: { keys: readonly string[] }) => { for (const key of lock.keys) locks.delete(key) },
   } as unknown as RunStore
-  const dispose = vi.fn(async () => {})
+  let finishDisposal!: () => void
+  const dispose = vi.fn(() => new Promise<void>(resolve => { finishDisposal = resolve }))
   let activationPrompt = ''
   const ctx = {
     logger: { warn: vi.fn() },
@@ -53,7 +54,12 @@ it('disposes an unresponsive conflict child before releasing its write lock', as
   expect(activationPrompt).toContain('Working directory (Worktree)')
   expect(ops.hasActiveFix(run.id)).toBe(true)
   await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1))
-  await ops.close()
+  const closing = ops.close()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(ops.hasActiveFix(run.id)).toBe(true)
+  expect(locks.size).toBe(1)
+  finishDisposal()
+  await closing
   expect(ops.hasActiveFix(run.id)).toBe(false)
   expect(locks.size).toBe(0)
   expect(run.integration?.fixAttempts.at(-1)?.status).toBe('failed')

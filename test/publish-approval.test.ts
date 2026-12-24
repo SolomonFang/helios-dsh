@@ -101,8 +101,8 @@ describe('design approval publishing', () => {
     service = new HeliosService(ctx, { isolationEnabled: () => false })
   })
 
-  afterEach(() => {
-    service.store.close()
+  afterEach(async () => {
+    await service.close()
     delete process.env.FAKE_STATE
     delete process.env.FAKE_STARTED
     delete process.env.FAKE_RELEASE
@@ -180,7 +180,7 @@ describe('design approval publishing', () => {
     } finally {
       writeFileSync(process.env.FAKE_RELEASE!, 'release')
       await approval
-      peer.store.close()
+      await peer.close()
     }
   })
 })

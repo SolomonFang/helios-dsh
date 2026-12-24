@@ -62,8 +62,10 @@
     "@deepseek-ai/dsh-agent": "0.3.0-rc.2",
     "@deepseek-ai/dsh-api-remotes": "0.3.0-rc.2",
     "@deepseek-ai/dsh-client-locale": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-store": "0.3.0-rc.2",
     "@deepseek-ai/dsh-client-ui-chat": "0.3.0-rc.2",
     "@deepseek-ai/dsh-client-ui-conversation": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.2",
     "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.2",
     "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.2",
     "@deepseek-ai/dsh-client-ui-sidebar-right": "0.3.0-rc.2",
@@ -85,12 +87,14 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitest/coverage-v8": "5.1.2",
+    "immer": "^10.2.0",
     "jsdom": "^31.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tsdown": "^0.22.2",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "zustand": "~4.5.7"
   },
   "packageManager": "pnpm@10.33.1",
   "keywords": [

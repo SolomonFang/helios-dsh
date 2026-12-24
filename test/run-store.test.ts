@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { SessionId, SessionLogOffset, buildSessionHeader, checkSessionLog } from '@deepseek-ai/dsh-session'
 import { ArraySessionData, type SessionDataService } from '@deepseek-ai/dsh-session-data'
-import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { Session, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RunConflictError, RunStore, cardRecordOf, ownerIsAlive } from '../src/run-store.js'
@@ -60,7 +60,7 @@ function seed(databasePath: string, run: RunSnapshot, owner: string | null, hear
       run.workflowId,
       run.mode,
       '/workspace',
-      null,
+      run.deliveryState ?? null,
       run.createdAt,
       run.updatedAt,
       JSON.stringify(run),
@@ -119,6 +119,21 @@ it('projects indexed baseline pauses and risk from the same save', () => {
 })
 
 describe('RunStore evidence journal', () => {
+  it('keeps evidence, effort and quality readable for pre-profile rows', () => {
+    const path = tempDatabase()
+    createSchema(path)
+    const run = makeRun({ status: 'completed', deliveryState: 'applied' })
+    seed(path, run, null, null)
+    const store = new RunStore(path)
+    try {
+      expect(store.getGlobal(run.id)?.id).toBe(run.id)
+      expect(store.evidence(run.id).runId).toBe(run.id)
+      expect(store.effort({ runId: run.id, action: 'show' }).runId).toBe(run.id)
+      expect(store.quality({ runId: run.id, action: 'show' }).runId).toBe(run.id)
+      expect(store.dueReviews().items).toEqual([])
+    } finally { store.close() }
+  })
+
   it('keeps individual rebases but counts a multi-repository confirmation only once', () => {
     const run = makeRun({ status: 'completed', deliveryState: 'pending' })
     const store = new RunStore(tempDatabase())
@@ -645,6 +660,7 @@ describe('RunStore deletion', () => {
         output: { outcome: 'passed', summary: marker, artifact: marker, findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] },
       })]
       store.save(agent, run)
+      appendPluginRecord(session, 'plugin:helios/run' as never, cardRecordOf(run) as never)
       expect(store.listAllItems()).toHaveLength(1)
       olderEvents = session.snapshotEvents()
       expect(olderEvents.some(event => pluginRecordOf(event)?.type === 'plugin:helios/run')).toBe(true)

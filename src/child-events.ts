@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 
 /**
  * Capture a sub agent's session events while the child is still alive.
@@ -44,6 +44,8 @@ export interface ChildEventCapture {
   structuredOutputFailure(): string | undefined
   /** Salvageable assistant text: newest attempt stream, else newest message. */
   salvageText(): string | undefined
+  /** Wait for the public asynchronous fork/early-event backfill. */
+  ready(): Promise<void>
   /** Release the subscription; idempotent on every activation exit path. */
   dispose(): void
 }
@@ -59,8 +61,9 @@ const EVIDENCE_TYPES = new Set<string>(['tool/call', 'tool/result', 'turn/end'])
 
 interface ChildSession {
   readonly id?: unknown
+  readonly inheritedEventCount?: number
   isOwnSeq?(seq: number): boolean
-  ownEvents?(): readonly unknown[]
+  readEvents?(fromSeq?: unknown, toSeqExclusive?: unknown): Promise<readonly unknown[]>
 }
 
 /** Project one session event onto the evidence subset, or drop it. */
@@ -285,13 +288,13 @@ function isOwnEvent(emitting: unknown, handle: ChildSession | undefined, event: 
  * emitted events before the listener exists. The synchronous read fills that
  * window and `seq` deduplication keeps live events from doubling it.
  *
- * `ownEvents()` is a deprecated synchronous read (dsh-session prohibits new
- * callers), used here exactly once because it is the only public way to split
- * a fork seed. Everything else goes through the live subscription.
+ * `readEvents()` is the public asynchronous reader. Sequence de-duplication
+ * covers live events admitted while its backfill is still in flight.
  */
-function ownEventsOf(session: ChildSession | undefined): readonly unknown[] {
+async function ownEventsOf(session: ChildSession | undefined): Promise<readonly unknown[]> {
   try {
-    return typeof session?.ownEvents === 'function' ? session.ownEvents() : []
+    if (typeof session?.readEvents !== 'function') return []
+    return await session.readEvents(SessionLogOffset(session.inheritedEventCount ?? 0))
   } catch {
     return []
   }
@@ -365,9 +368,11 @@ export function captureChildEvents(ctx: Context, childId: string | number, meter
     ctx.logger.warn('Helios could not observe child session %s: %o', id, error)
   }
 
-  // Subscribe first, then backfill in the same synchronous frame: no gap, no
-  // duplicate, and a fork seed never leaks into the child's own evidence.
-  for (const event of ownEventsOf(session)) absorb(event)
+  // Subscribe first, then backfill through readEvents. Sequence de-duplication
+  // covers events admitted while the asynchronous read was in flight.
+  const ready = ownEventsOf(session).then(events => {
+    for (const event of events) absorb(event)
+  })
 
   return {
     childId: id,
@@ -375,6 +380,7 @@ export function captureChildEvents(ctx: Context, childId: string | number, meter
     failureDetail: () => failureDetailOf(events),
     structuredOutputFailure: () => structuredOutputFailureOf(events),
     salvageText: () => salvageTextOf({ attempts, messages }),
+    ready: () => ready,
     dispose: () => {
       if (disposed) return
       disposed = true

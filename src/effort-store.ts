@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { effortQuerySchema, effortReportSchema, emptyEffortCategories, maxEffortSeconds,
   type EffortCategory, type EffortReport, type EffortQuery } from './effort.js'
 import { idChunks, placeholders } from './sql-batch.js'
+import { visibleRunProfile } from './visibility.js'
 
 // Immutable corrections consume exactly one older entry. No progress save,
 // workflow retry or UI refresh can implicitly start, stop or change a timer.
@@ -26,7 +27,7 @@ export const effortSchema = `
     BEGIN SELECT RAISE(ABORT,'Delete the run before removing effort'); END;
 `
 
-const visible = `r.profile = ? AND CASE WHEN json_valid(r.snapshot) THEN json_extract(r.snapshot, '$.deletedAt') IS NULL ELSE 0 END`
+const visible = `${visibleRunProfile('r')} AND CASE WHEN json_valid(r.snapshot) THEN json_extract(r.snapshot, '$.deletedAt') IS NULL ELSE 0 END`
 const current = `NOT EXISTS (SELECT 1 FROM run_effort newer WHERE newer.run_id=e.run_id AND newer.replaces=e.revision)`
 const evidenceSeq = `COALESCE((SELECT MAX(seq) FROM run_evidence WHERE run_id=r.id),0)`
 type Timer = NonNullable<EffortReport['active']>

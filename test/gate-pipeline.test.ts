@@ -75,8 +75,8 @@ describe('HeliosService custom gates', () => {
   let service: HeliosService | undefined
   let previousHome: string | undefined
 
-  afterEach(() => {
-    service?.store.close()
+  afterEach(async () => {
+    await service?.close()
     service = undefined
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome

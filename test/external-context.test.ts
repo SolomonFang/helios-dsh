@@ -198,8 +198,8 @@ describe('external context in a run', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
 
-  afterEach(() => {
-    service?.store.close()
+  afterEach(async () => {
+    await service?.close()
     service = undefined
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome

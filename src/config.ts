@@ -108,27 +108,29 @@ export const BUILTIN_CONFLICT_FIX: AgentDefinition = defaultAgents['conflict-fix
  * model settings (preset/backend/provider/model/limits) and only fields the
  * user explicitly changed on `agents.conflict-fix` override them.
  */
-export function resolveConflictFixAgent(agents: Record<string, AgentDefinition>, prompt = ''): AgentDefinition | undefined {
+export function resolveConflictFixAgent(agents: Record<string, AgentDefinition>, prompt = '', explicitFields?: ReadonlyArray<keyof AgentDefinition>): AgentDefinition | undefined {
   const development = agents.development
   const conflict = agents['conflict-fix']
   if (!development && !conflict) return undefined
   const profile: AgentDefinition = { ...(development ?? (conflict as AgentDefinition)) }
   if (conflict) {
+    const overrides = explicitFields ? new Set(explicitFields) : undefined
+    const overridden = (field: keyof AgentDefinition): boolean => overrides?.has(field) ?? conflict[field] !== BUILTIN_CONFLICT_FIX[field]
     profile.description = conflict.description
     profile.instructions = conflict.instructions
-    if (conflict.preset !== BUILTIN_CONFLICT_FIX.preset) profile.preset = conflict.preset
-    if (conflict.backend !== BUILTIN_CONFLICT_FIX.backend) profile.backend = conflict.backend
-    if (conflict.provider && conflict.model) {
+    if (overridden('preset')) profile.preset = conflict.preset
+    if (overridden('backend')) profile.backend = conflict.backend
+    if ((overridden('provider') || overridden('model')) && conflict.provider && conflict.model) {
       profile.provider = conflict.provider
       profile.model = conflict.model
     }
-    if (conflict.reasoningEffort !== BUILTIN_CONFLICT_FIX.reasoningEffort && conflict.reasoningEffort) {
+    if (overridden('reasoningEffort') && conflict.reasoningEffort) {
       profile.reasoningEffort = conflict.reasoningEffort
     }
-    if (conflict.maxTokens !== BUILTIN_CONFLICT_FIX.maxTokens && conflict.maxTokens) {
+    if (overridden('maxTokens') && conflict.maxTokens) {
       profile.maxTokens = conflict.maxTokens
     }
-    if (conflict.timeoutMs !== BUILTIN_CONFLICT_FIX.timeoutMs) profile.timeoutMs = conflict.timeoutMs
+    if (overridden('timeoutMs')) profile.timeoutMs = conflict.timeoutMs
   }
   const trimmed = prompt.trim()
   if (trimmed) profile.instructions = `${profile.instructions}\n${trimmed}`
@@ -220,6 +222,10 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
     // able to inherit an approval given to an earlier one.
     untrusted: base.untrusted,
     promptOverrides: base.promptOverrides,
+    conflictFixOverrides: [...new Set([
+      ...(base.conflictFixOverrides ?? []),
+      ...Object.keys(override.agents['conflict-fix'] ?? {}) as Array<keyof AgentDefinition>,
+    ])],
   }
 }
 
@@ -233,7 +239,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
+  return { checks: checksConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, conflictFixOverrides: [], workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()

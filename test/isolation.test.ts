@@ -11,6 +11,7 @@ import {
   captureUnmergedFiles,
   checkpointDelivery,
   conflictLimitError,
+  continueRepositoryRebase,
   createRepositoryTarget,
   listSourceBranches,
   rebaseRepositoryTarget,
@@ -63,6 +64,34 @@ afterEach(() => {
 })
 
 describe('worktree isolation', () => {
+  it('does not execute repository hooks when continuing a repaired rebase', async () => {
+    const baseBranch = git(repo, ['symbolic-ref', '--short', 'HEAD']).trim()
+    const proof = join(root, 'hook-ran')
+    mkdirSync(join(repo, '.githooks'), { recursive: true })
+    git(repo, ['config', 'core.hooksPath', '.githooks'])
+    for (const name of ['prepare-commit-msg', 'post-commit', 'post-rewrite']) {
+      const hook = join(repo, '.githooks', name)
+      writeFileSync(hook, `#!/bin/sh\nprintf '${name}\\n' >> "${proof}"\n`)
+      chmodSync(hook, 0o755)
+    }
+    git(repo, ['checkout', '-q', '-b', 'delivery'])
+    writeFileSync(join(repo, 'app.txt'), 'delivery\n')
+    commitRepo('delivery')
+    git(repo, ['checkout', '-q', baseBranch])
+    writeFileSync(join(repo, 'app.txt'), 'target\n')
+    commitRepo('target')
+    git(repo, ['checkout', '-q', '-b', 'target'])
+    git(repo, ['checkout', '-q', 'delivery'])
+    rmSync(proof, { force: true })
+    expect(() => git(repo, ['rebase', 'target'])).toThrow()
+    writeFileSync(join(repo, 'app.txt'), 'resolved\n')
+
+    const result = await continueRepositoryRebase({ sourcePath: repo, path: repo, isolated: true }, { paths: ['app.txt'] })
+
+    expect(result.status).toBe('succeeded')
+    expect(existsSync(proof)).toBe(false)
+  })
+
   it('creates a dedicated branch worktree without touching the source repository', async () => {
     const target = await createRepositoryTarget(repo, 'run-1', 0, true)
     expect(target.isolated).toBe(true)

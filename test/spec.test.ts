@@ -177,7 +177,7 @@ describe('spec prompt injection', () => {
       }
       expect((await service.get(agent, started.id)).status).toBe('paused')
     } finally {
-      service.store.close()
+      await service.close()
       delete process.env.FAKE_PRD
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
@@ -206,7 +206,7 @@ describe('spec start gate', () => {
     try {
       await expect(startTestRun(service, agent, '需求：https://a.feishu.cn/docx/missing')).rejects.toThrow(/需求包读取失败/)
     } finally {
-      service.store.close()
+      await service.close()
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
       rmSync(root, { recursive: true, force: true })

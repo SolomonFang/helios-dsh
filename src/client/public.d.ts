@@ -4,7 +4,20 @@ import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { RecentRepository } from '../project-schema.js'
+
+declare module '@deepseek-ai/dsh-client-ui-chat/client' {
+  interface ChatNodeDataMap {
+    'helios-run': unknown
+  }
+}
+
+/** Public repository discovery result used by the settings editor. */
+export interface RecentRepository {
+  name: string
+  path: string
+  primary: boolean
+  updatedAt?: string
+}
 
 /** Translate function injected by the DSH locale-aware slot renderer. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string
@@ -14,8 +27,8 @@ export declare const inject: string[]
 /** Client entry: registers dictionaries, mounts the Remote contribution and every Helios slot. */
 export declare function apply(ctx: Context): void
 
-/** Conversation card rendered for `plugin:helios/run` records. */
-export declare function HeliosRunCard(props: ChatNodeViewProps<'helios-run'> & {
+/** Conversation card for legacy run records and public start tool/command results. */
+export declare function HeliosRunCard(props: Omit<ChatNodeViewProps<'helios-run'>, 't'> & {
   execute: (sessionId: string, command: string) => Promise<void>
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   t: Translate

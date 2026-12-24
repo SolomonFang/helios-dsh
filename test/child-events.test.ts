@@ -124,12 +124,12 @@ describe('child event projection', () => {
 })
 
 describe('child event capture', () => {
-  it('meters only own calls once across backfill, live overlap, sibling sessions and disposal', () => {
+  it('meters only own calls once across backfill, live overlap, sibling sessions and disposal', async () => {
     const ctx = new Context()
     const message = (seq: number) => ({ seq, type: 'assistant/message', data: {
       turn: 1, step: seq, usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
     } })
-    const session = { ownEvents: () => [message(5)], isOwnSeq: (seq: number) => seq >= 5 }
+    const session = { readEvents: async () => [message(5)], isOwnSeq: (seq: number) => seq >= 5 }
     ctx.provide('agents', { get: () => ({ session }) } as unknown as Context['agents'])
     const u = emptyUsage()
     const capture = captureChildEvents(ctx, 'child', childMeter(u, []))
@@ -137,6 +137,7 @@ describe('child event capture', () => {
     emit(ctx, 'child', message(1))
     emit(ctx, 'child', message(5))
     emit(ctx, 'child', message(6))
+    await capture.ready()
     capture.dispose()
     emit(ctx, 'child', message(7))
     expect(u).toMatchObject({ activations: 1, attempts: 2, measured: 2, totalTokens: 60 })
@@ -200,7 +201,7 @@ describe('child event capture', () => {
     second.dispose()
   })
 
-  it('splits fork seeds with isOwnSeq', () => {
+  it('splits fork seeds with isOwnSeq', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const ctx = new Context()
     // Event 0 is the inherited parent seed; only seq >= 2 belong to the child.
@@ -208,10 +209,14 @@ describe('child event capture', () => {
       id: 'child-fork',
       inheritedEventCount: 2,
       isOwnSeq: (seq: number) => seq >= 2,
-      ownEvents: () => [bashCall(2, 'call-own'), bashResult(3, 'call-own')],
+      readEvents: async (fromSeq: number) => {
+        expect(fromSeq).toBe(2)
+        return [bashCall(2, 'call-own'), bashResult(3, 'call-own')]
+      },
     }
     ctx.provide('agents', { get: () => ({ session: stub }) } as unknown as Context['agents'])
     const capture = captureChildEvents(ctx, 'child-fork')
+    await capture.ready()
 
     // Replayed parent failure must not be reported as the child's own error.
     ctx.emit('session/event', session('child-fork') as never, {
@@ -251,15 +256,16 @@ describe('child event capture', () => {
     capture.dispose()
   })
 
-  it('deduplicates backfill and live events by seq', () => {
+  it('deduplicates backfill and live events by seq', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const ctx = new Context()
     const stub = {
       id: 'child-1',
-      ownEvents: () => [bashCall(5), bashResult(6)],
+      readEvents: async () => [bashCall(5), bashResult(6)],
     }
     ctx.provide('agents', { get: () => ({ session: stub }) } as unknown as Context['agents'])
     const capture = captureChildEvents(ctx, 'child-1')
+    await capture.ready()
     expect(capture.events()).toHaveLength(2)
     emit(ctx, 'child-1', bashCall(5))
     emit(ctx, 'child-1', bashResult(6))

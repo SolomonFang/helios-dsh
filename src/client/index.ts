@@ -286,13 +286,19 @@ export function apply(ctx: Context): void {
     name: 'conversation.chat.node',
     key: 'helios-run',
     locale: HELIOS_LOCALE,
-  }, (props: ChatNodeViewProps<'helios-run'>) => createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...props, execute, loadFileDiff, t: props.t as unknown as HeliosTranslate & ChatNodeViewProps<'helios-run'>['t'] })))))
+  }, (props: unknown) => {
+    const typed = props as Omit<ChatNodeViewProps<'helios-run'>, 't'> & { sessionId?: string; t: HeliosTranslate }
+    return createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...typed, execute, loadFileDiff, inspect: runCenterDriver.inspect, sessionId: typed.sessionId, t: typed.t })))
+  }))
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'helios-runs',
     locale: HELIOS_LOCALE,
     label: () => t('nav.runCenter'),
-  }, (props: ConvViewProps & PropsRenderFactories & { sessionId: string; t: HeliosTranslate }) => createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, renderFactorySlot: props.renderFactorySlot, t: props.t })))))
+  }, (props: unknown) => {
+    const typed = props as ConvViewProps & PropsRenderFactories & { sessionId: string; t: HeliosTranslate }
+    return createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: typed.sessionId, driver: runCenterDriver, store: runCenterStore, renderFactorySlot: typed.renderFactorySlot, t: typed.t })))
+  }))
   ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'helios',

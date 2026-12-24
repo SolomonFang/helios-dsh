@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
-import { chmod, copyFile, lstat, mkdir, readdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { constants, createReadStream, createWriteStream } from 'node:fs'
+import { chmod, lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import type { RepositoryTarget } from './domain.js'
 import type { HeliosLanguage } from './language.js'
@@ -63,6 +65,84 @@ function globToRegExp(pattern: string): RegExp {
   }
   source += '$'
   return new RegExp(source)
+}
+
+function outside(root: string, path: string): boolean {
+  const rel = relative(root, path)
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+}
+
+/** Reject every symlink below root, including the final file itself. */
+async function assertNoSymlinkSegments(root: string, path: string): Promise<void> {
+  if (outside(root, path)) throw new Error(`Path escapes the repository: ${path}`)
+  const rel = relative(root, path)
+  if (!rel) return
+  let current = root
+  for (const part of rel.split(sep)) {
+    current = join(current, part)
+    const info = await lstat(current).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!info) break
+    if (info.isSymbolicLink()) throw new Error(`Symbolic links are not allowed in ignored-file copy paths: ${current}`)
+  }
+}
+
+async function assertRealpathInside(root: string, path: string): Promise<void> {
+  const canonical = await realpath(path)
+  if (outside(root, canonical)) throw new Error(`Resolved path escapes the repository: ${canonical}`)
+}
+
+/** Create missing parents one segment at a time without following symlinks. */
+async function ensureSafeParents(root: string, directory: string): Promise<void> {
+  if (outside(root, directory)) throw new Error(`Destination escapes the worktree: ${directory}`)
+  const rel = relative(root, directory)
+  let current = root
+  for (const part of rel ? rel.split(sep) : []) {
+    current = join(current, part)
+    let info = await lstat(current).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!info) {
+      await mkdir(current)
+      info = await lstat(current)
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`Symbolic link or non-directory ignored-file destination parent: ${current}`)
+  }
+}
+
+/** Copy through file handles so the final path cannot be a symlink either. */
+async function copyRegularFile(sourceRoot: string, source: string, destinationRoot: string, destination: string, overwrite: boolean): Promise<void> {
+  const [canonicalSourceRoot, canonicalDestinationRoot] = await Promise.all([realpath(sourceRoot), realpath(destinationRoot)])
+  await assertNoSymlinkSegments(sourceRoot, source)
+  await assertRealpathInside(canonicalSourceRoot, source)
+  await ensureSafeParents(destinationRoot, dirname(destination))
+  await assertRealpathInside(canonicalDestinationRoot, dirname(destination))
+  const destinationInfo = await lstat(destination).catch(error => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  })
+  if (destinationInfo?.isSymbolicLink()) throw new Error(`Symbolic link copy destinations are not allowed: ${destination}`)
+
+  const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    if (!(await input.stat()).isFile()) throw new Error(`Ignored-file source is not a regular file: ${source}`)
+    const flags = overwrite
+      ? constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW
+      : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+    const output = await open(destination, flags)
+    try {
+      if (!(await output.stat()).isFile()) throw new Error(`Ignored-file destination is not a regular file: ${destination}`)
+      await pipeline(createReadStream('', { fd: input.fd, autoClose: false }), createWriteStream('', { fd: output.fd, autoClose: false }))
+      await output.sync()
+    } finally {
+      await output.close()
+    }
+  } finally {
+    await input.close()
+  }
 }
 
 async function listFiles(root: string): Promise<string[]> {
@@ -167,6 +247,7 @@ async function copyRule(
     try {
       const destinationInfo = await lstat(destination)
       exists = true
+      if (destinationInfo.isSymbolicLink()) throw new Error(`Symbolic link copy destinations are not allowed: ${destination}`)
       if (!destinationInfo.isFile()) {
         result.skipped.push({ pattern: rule.pattern, path, reason: pick(language, '目标不是普通文件', 'Destination is not a regular file') })
         continue
@@ -184,8 +265,7 @@ async function copyRule(
         `已按显式规则拷贝敏感文件：${path}`,
         `Copied a sensitive file because the rule names it explicitly: ${path}`))
     }
-    await mkdir(dirname(destination), { recursive: true })
-    await copyFile(source, destination)
+    await copyRegularFile(sourcePath, source, target.path, destination, rule.mode === 'overwrite')
     if (isSensitivePath(path)) await chmod(destination, 0o600).catch(() => {})
     result.copied.push({ pattern: rule.pattern, path, bytes: info.size })
   }

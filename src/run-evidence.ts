@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { visibleRunProfile } from './visibility.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { RunSnapshot, StageExecution } from './domain.js'
 import { runStageKind } from './stage-kind.js'
@@ -215,7 +216,7 @@ export function evidencePage(db: DatabaseSync, profile: string, runId: string, b
 function readPage(db: DatabaseSync, profile: string, runId: string, before?: number): EvidencePage {
   const rows = db.prepare(`SELECT e.seq, e.fact_key, e.payload FROM runs r
     LEFT JOIN run_evidence e ON e.run_id = r.id AND e.seq < ?
-    WHERE r.id = ? AND r.profile = ? AND json_extract(r.snapshot, '$.deletedAt') IS NULL
+    WHERE r.id = ? AND ${visibleRunProfile('r')} AND json_extract(r.snapshot, '$.deletedAt') IS NULL
     ORDER BY e.seq DESC LIMIT 21`).all(before ?? Number.MAX_SAFE_INTEGER, runId, profile)
   if (!rows.length) throw new Error(`Unknown run: ${runId}`)
   const entries = rows.slice(0, 20).flatMap(row => row.seq === null ? [] : [{

@@ -134,4 +134,23 @@ describe('typert host artifact', () => {
     expect(input.parse({ agentId: 'session-1', patch: { role: null, baseBranch: null } })).toEqual({ agentId: 'session-1', patch: { role: null, baseBranch: null } })
     expect(() => input.parse({ agentId: 'session-1', patch: { role: 'qa' } })).toThrow()
   })
+
+  it('rejects nested unknown fields only in strict input mode', () => {
+    const descriptors = TYPERT_REMOTE.descriptors as unknown as Array<{
+      method: string
+      input: (options?: { strict?: boolean }) => { create: () => { parse: (value: unknown) => unknown } }
+    }>
+    const update = descriptors.find(descriptor => descriptor.method === 'setSessionStartOptions')!
+    const strictPatch = { role: 'backend', unexpected: { nested: true } }
+    expect(update.input({ strict: false }).create().parse({ agentId: 'session-1', patch: strictPatch }))
+      .toEqual({ agentId: 'session-1', patch: { role: 'backend' } })
+    expect(() => update.input({ strict: true }).create().parse({ agentId: 'session-1', patch: strictPatch })).toThrow()
+
+    const page = descriptors.find(descriptor => descriptor.method === 'runCenterPage')!
+    expect(() => page.input({ strict: true }).create().parse({ agentId: 'session-1', query: { search: 'x', unexpected: true } })).toThrow()
+    const activity = descriptors.find(descriptor => descriptor.method === 'activity')!
+    expect(() => activity.input({ strict: true }).create().parse({
+      agentId: 'session-1', query: { runId: '00000000-0000-4000-8000-000000000001', unexpected: true },
+    })).toThrow()
+  })
 })

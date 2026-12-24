@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { approvalTokenFor, assertApprovalToken } from '../src/approval-token.js'
+import { deliveryTokenFor } from '../src/delivery-confirmation.js'
+import { changeListSchema } from '../src/domain.js'
 import { cardRecordOf } from '../src/run-projection.js'
 import { emptyUsage } from '../src/usage.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -59,5 +61,74 @@ describe('approval version binding', () => {
     const token = approvalTokenFor(run)
     latest.repositoryRevisions.backend = 'c'
     expect(() => assertApprovalToken(run, token)).toThrow(/STALE_APPROVAL/)
+  })
+
+  it('withholds delivery authorization when the replay card clips changed files', () => {
+    const run = makeRun({ status: 'completed', deliveryState: 'pending' })
+    run.changes = changeListSchema.parse({
+      capturedAt: '2026-12-25T00:00:00.000Z',
+      totalFiles: 51,
+      sets: [{
+        sourcePath: '/repo', path: '/worktree', isolated: true, base: 'HEAD', fileCount: 51,
+        files: Array.from({ length: 51 }, (_, index) => ({ path: `src/file-${index}.ts`, changeType: 'modified' })),
+      }],
+    })
+    const card = cardRecordOf(run)
+    expect(card.changes?.sets[0]?.files).toHaveLength(50)
+    expect(card.changes?.sets[0]?.fileCount).toBe(51)
+    expect(card.deliveryToken).toBeUndefined()
+
+    run.changes.sets[0]!.files.pop()
+    run.changes.sets[0]!.fileCount = 50
+    run.changes.totalFiles = 50
+    const completeCard = cardRecordOf(run)
+    expect(completeCard.changes?.sets[0]?.files).toHaveLength(50)
+    expect(completeCard.deliveryToken).toBe(deliveryTokenFor(run))
+  })
+
+  it('withholds delivery authorization when integration or approval evidence is clipped', () => {
+    const integrationRun = makeRun({ status: 'completed', deliveryState: 'pending' })
+    integrationRun.integration = { status: 'failed', attempt: 1, conflicts: [], fixAttempts: [], rawOutput: 'x'.repeat(2001) }
+    expect(cardRecordOf(integrationRun).deliveryToken).toBeUndefined()
+
+    const approvalRun = makeRun({ status: 'completed', deliveryState: 'pending' })
+    approvalRun.approvalHistory = [{
+      stage: 'testing', attempt: 1, action: 'approved', target: '@complete', outcome: 'passed',
+      feedback: 'x'.repeat(2001), repositoryRevisions: {}, decidedAt: approvalRun.createdAt,
+    }]
+    expect(cardRecordOf(approvalRun).deliveryToken).toBeUndefined()
+  })
+
+  it('keeps delivery authorization when integration, approval and stage evidence are complete', () => {
+    const run = makeRun({ status: 'waiting_approval', currentStage: 'testing', deliveryState: 'pending' })
+    run.integration = { status: 'succeeded', attempt: 1, conflicts: [], fixAttempts: [] }
+    run.approvalHistory = [{
+      stage: 'testing', attempt: 1, action: 'approved', target: '@complete', outcome: 'passed',
+      feedback: 'reviewed', repositoryRevisions: {}, decidedAt: run.createdAt,
+    }]
+    run.stages.testing = {
+      visits: 1,
+      status: 'waiting_approval',
+      history: [makeExecution(1, { output: { outcome: 'passed', summary: 'done', artifact: '# evidence', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] } })],
+    }
+    const card = cardRecordOf(run)
+    expect(card.approvalToken).toBe(approvalTokenFor(run))
+    expect(card.deliveryToken).toBe(deliveryTokenFor(run))
+  })
+
+  it('keeps short optional integration, discovery and specification projections', () => {
+    const run = makeRun({ status: 'completed', deliveryState: 'pending' })
+    run.integration = { status: 'succeeded', attempt: 1, conflicts: [], fixAttempts: [], message: 'integration note', rawOutput: 'integration output' }
+    run.repositoryDiscovery = { roots: [], repositories: [], complete: true, warnings: ['scan warning'] }
+    run.spec = {
+      sources: [], content: 'PRD content', interfaceContent: 'interface content', metadata: {}, sections: [], blankSections: [], decisionTables: 0, findings: [], checkedAt: run.createdAt,
+    }
+    const card = cardRecordOf(run)
+    expect(card.integration?.message).toBe('integration note')
+    expect(card.integration?.rawOutput).toBe('integration output')
+    expect(card.repositoryDiscovery?.warnings).toEqual(['scan warning'])
+    expect(card.spec?.content).toBe('PRD content')
+    expect(card.spec?.interfaceContent).toBe('interface content')
+    expect(card.deliveryToken).toBe(deliveryTokenFor(run))
   })
 })

@@ -8,6 +8,7 @@ import { contractSummary } from '../contract.js'
 import { endLabel } from '../coverage.js'
 import { commandWithRunId } from '../format.js'
 import { conciseTaskLabel, deliveryDisplayStatus } from './run-center-logic.js'
+import { claimRunNotification, runCenterStateKey } from './run-center-logic.js'
 import { deliveryDecision } from '../integration-rules.js'
 import { actionLabel, formatDateTime, formatDuration, getActiveLocale, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import type { CardKey } from './locales/card.js'
@@ -38,35 +39,83 @@ import { ArtifactOpenButton } from './artifact-open.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
-    'helios-run': RunSnapshot
+    'helios-run': RunSnapshot | HeliosRunReference
   }
 }
 
+export interface HeliosRunReference {
+  runId: string
+}
 
-export const runNodeDefinition: ConversationNodeDefinition<RunSnapshot> = {
+function isRunSnapshot(data: RunSnapshot | HeliosRunReference | null | undefined): data is RunSnapshot {
+  return data !== null && data !== undefined && 'stages' in data
+}
+
+function runReferenceFromResult(event: { data?: unknown }): HeliosRunReference | null {
+  const message = (event.data as { message?: { isError?: unknown; content?: unknown } } | undefined)?.message
+  if (!message || message.isError || !Array.isArray(message.content)) return null
+  const text = message.content.find(block => (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string')
+  if (!text) return null
+  try {
+    const payload = JSON.parse((text as { text: string }).text) as { id?: unknown; workflow?: unknown; currentStage?: unknown; status?: unknown }
+    return typeof payload.id === 'string' && payload.id && typeof payload.workflow === 'string'
+      && typeof payload.currentStage === 'string' && typeof payload.status === 'string' ? { runId: payload.id } : null
+  } catch {
+    return null
+  }
+}
+
+function runReferenceFromCommand(event: { data?: unknown }): HeliosRunReference | null {
+  const data = event.data as { kind?: unknown; text?: unknown } | undefined
+  if (data?.kind !== 'success' || typeof data.text !== 'string') return null
+  const id = /^Started Helios run\.\s*\nRun:\s*([0-9a-f-]{36})\b/m.exec(data.text)?.[1]
+  return id ? { runId: id } : null
+}
+
+export const runNodeDefinition: ConversationNodeDefinition<RunSnapshot | HeliosRunReference | null> = {
   kind: 'helios-run',
   target: 'chat',
-  // Match only the record envelope; the full snapshot is validated by start and
-  // update. Reading `event.data.id` here must not throw for a malformed record.
   match: (event) => {
-    if (event.type !== RUN_RECORD) return null
-    const data = event.data as { id?: unknown } | undefined
-    return data && typeof data.id === 'string' ? { id: data.id, role: 'start' } : null
+    if (event.type === RUN_RECORD) {
+      const data = event.data as { id?: unknown } | undefined
+      return data && typeof data.id === 'string' ? { id: data.id, role: 'start' } : null
+    }
+    if (event.type === 'tool/result') {
+      const reference = runReferenceFromResult(event)
+      return reference ? { id: reference.runId, role: 'start' } : null
+    }
+    if (event.type === 'command/done') {
+      const reference = runReferenceFromCommand(event)
+      return reference ? { id: reference.runId, role: 'start' } : null
+    }
+    return null
   },
   start: (_context, match) => {
-    if (match.event.type !== RUN_RECORD) throw new Error('helios-run requires plugin:helios/run')
-    const parsed = runSnapshotSchema.safeParse(match.event.data)
-    // The conversation layer expects a state value; buildViewNode treats a falsy
-    // state as "no card" and a malformed historical record must not throw.
-    return (parsed.success ? parsed.data : null) as RunSnapshot
+    if (match.event.type === RUN_RECORD) {
+      const parsed = runSnapshotSchema.safeParse(match.event.data)
+      return parsed.success ? parsed.data : null
+    }
+    if (match.event.type === 'tool/result') return runReferenceFromResult(match.event)
+    if (match.event.type === 'command/done') return runReferenceFromCommand(match.event)
+    return { runId: '' }
   },
-  update: (_context, match) => {
-    if (match.event.type !== RUN_RECORD) throw new Error('helios-run requires plugin:helios/run')
-    const parsed = runSnapshotSchema.safeParse(match.event.data)
-    return (parsed.success ? parsed.data : null) as RunSnapshot
+  update: (context, match) => {
+    if (match.event.type === RUN_RECORD) {
+      const parsed = runSnapshotSchema.safeParse(match.event.data)
+      return parsed.success ? parsed.data : null
+    }
+    if (match.event.type === 'tool/result') {
+      const reference = runReferenceFromResult(match.event)
+      return reference && !isRunSnapshot(context.state) ? reference : context.state
+    }
+    if (match.event.type === 'command/done') {
+      const reference = runReferenceFromCommand(match.event)
+      return reference && !isRunSnapshot(context.state) ? reference : context.state
+    }
+    return context.state
   },
   buildViewNode: (context) => {
-    if (!context.state) return null
+    if (!context.state || (!isRunSnapshot(context.state) && !context.state.runId)) return null
     return {
       key: context.key,
       kind: 'helios-run',
@@ -1030,9 +1079,12 @@ export interface RunCommandExecutor {
   (sessionId: string, command: string): Promise<void>
 }
 
-export interface RunCardProps extends ChatNodeViewProps<'helios-run'> {
+export interface RunCardProps extends Omit<ChatNodeViewProps<'helios-run'>, 't'> {
   execute: RunCommandExecutor
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
+  inspect?: ((sessionId: string, runId: string) => Promise<RunSnapshot>) | undefined
+  sessionId?: string | undefined
+  t: HeliosTranslate
 }
 
 function ClarificationPanel({ items, answers, setAnswers, busy, onSubmit, t }: {
@@ -1081,6 +1133,7 @@ export interface HeliosRunCardContentProps {
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   initialFeedback?: string | undefined
   onFeedbackChange?: ((value: string) => void) | undefined
+  onRefresh?: (() => Promise<void>) | undefined
   refreshPending?: boolean | undefined
   renderFactorySlot?: RenderFactorySlot | undefined
   t: HeliosTranslate
@@ -1091,11 +1144,69 @@ export interface HeliosRunCardContentProps {
  * `node.data`; the dialog in the run center reuses {@link HeliosRunCardContent}
  * with an explicitly fetched snapshot instead of fabricating node props.
  */
-export function HeliosRunCard({ node, execute, loadFileDiff, renderFactorySlot, t }: RunCardProps & { t: HeliosTranslate }) {
-  return createElement(HeliosRunCardContent, { run: node.data, execute, loadFileDiff, renderFactorySlot, t, compact: true })
+export function HeliosRunCard({ node, execute, loadFileDiff, renderFactorySlot, t, inspect, sessionId }: RunCardProps) {
+  const snapshot = isRunSnapshot(node.data) ? node.data : undefined
+  const reference: HeliosRunReference | undefined = snapshot ? undefined : node.data as HeliosRunReference
+  const runId = snapshot?.id ?? reference?.runId ?? ''
+  const [remoteRun, setRemoteRun] = useState<RunSnapshot | undefined>(snapshot)
+  const [loadError, setLoadError] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshGeneration = useRef(0)
+  const requestedSessionId = sessionId ?? snapshot?.sessionId ?? ''
+  const refresh = useCallback(async () => {
+    if (!inspect || !runId) return
+    const generation = ++refreshGeneration.current
+    setRefreshing(true)
+    try {
+      const next = await inspect(requestedSessionId, runId)
+      if (generation !== refreshGeneration.current) return
+      setRemoteRun(current => current?.updatedAt === next.updatedAt && current.writeVersion === next.writeVersion ? current : next)
+      setLoadError('')
+    } catch (error) {
+      if (generation === refreshGeneration.current) setLoadError(t('center.error.detail', { message: error instanceof Error ? error.message : String(error) }))
+      throw error
+    } finally {
+      if (generation === refreshGeneration.current) setRefreshing(false)
+    }
+  }, [inspect, requestedSessionId, runId, t])
+
+  useEffect(() => {
+    if (!runId) return
+    let alive = true
+    let timer: number | undefined
+    setRemoteRun(snapshot)
+    setLoadError('')
+    if (!inspect) {
+      if (!snapshot) setLoadError(t('center.error.remoteUnavailable'))
+      return
+    }
+    const poll = async () => {
+      try { await refresh() } catch { /* Keep the previous snapshot visible with its stale warning. */ }
+      if (alive) timer = window.setTimeout(() => void poll(), 5000)
+    }
+    void poll()
+    return () => {
+      alive = false
+      refreshGeneration.current += 1
+      setRefreshing(false)
+      window.clearTimeout(timer)
+    }
+  }, [inspect, refresh, runId, snapshot, t])
+
+  const run = remoteRun ?? snapshot
+  if (run) return <>
+    {loadError ? <div className="helios-notice" role="alert" style={{ borderColor: tone(theme.error, 20), background: tone(theme.error, 7), color: theme.error }}>{loadError}</div> : null}
+    {createElement(HeliosRunCardContent, {
+      run, execute, loadFileDiff, renderFactorySlot, t, compact: true,
+      onRefresh: refresh, refreshPending: refreshing || Boolean(loadError),
+    })}
+  </>
+  return <section className="helios-themed helios-card helios-run-card" style={{ ...cardStyle, background: theme.card }} role={loadError ? 'alert' : 'status'} aria-busy={!loadError}>
+    {loadError || t('center.loading')}
+  </section>
 }
 
-export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, onFeedbackChange, refreshPending = false, compact = false, renderFactorySlot, t }: HeliosRunCardContentProps) {
+export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, onFeedbackChange, onRefresh, refreshPending = false, compact = false, renderFactorySlot, t }: HeliosRunCardContentProps) {
   const [expanded, setExpanded] = useState(false)
   const [logOpen, setLogOpen] = useState(false)
   const showDetails = !compact || expanded
@@ -1129,7 +1240,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => notificationsSupported ? Notification.permission : 'denied')
   const [notificationBusy, setNotificationBusy] = useState(false)
   const [notificationHint, setNotificationHint] = useState('')
-  const previousNotificationState = useRef({ id: run.id, status: run.status })
+  const previousNotificationState = useRef({ id: run.id, state: runCenterStateKey(run) })
   const previousStageId = useRef(run.currentStage)
   const changeFeedback = useCallback((value: string) => {
     setFeedback({ key: draftKey, value })
@@ -1198,19 +1309,14 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
 
   useEffect(() => {
     const previous = previousNotificationState.current
-    previousNotificationState.current = { id: run.id, status: run.status }
-    if (previous.id === run.id && previous.status !== run.status && notificationPermission === 'granted' && document.hidden) {
-      const shouldNotify = ['waiting_approval', 'completed', 'failed'].includes(run.status)
-        || (run.status === 'paused' && Boolean(run.error))
-        || waitingForClarification(run)
-      if (shouldNotify) {
-        try {
-          new Notification(t('card.notify.title', { status: statusText(t, run) }), {
-            body: `${stageLabel(t, run.currentStage)} · ${run.task.slice(0, 120)}`,
-            tag: `helios-${run.id}`,
-          })
-        } catch {}
-      }
+    previousNotificationState.current = { id: run.id, state: runCenterStateKey(run) }
+    if (claimRunNotification(run, previous.id === run.id ? previous.state : undefined, notificationPermission, document.hidden, waitingForClarification(run) || Boolean(run.baselineBlock))) {
+      try {
+        new Notification(t('card.notify.title', { status: statusText(t, run) }), {
+          body: `${stageLabel(t, run.currentStage)} · ${run.task.slice(0, 120)}`,
+          tag: `helios-${run.id}`,
+        })
+      } catch {}
     }
   }, [run, notificationPermission, t])
 
@@ -1224,6 +1330,10 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     setError('')
     try {
       await execute(run.sessionId, commandWithRunId(command, run.id))
+      if (onRefresh) {
+        setAwaitingRefresh(true)
+        await onRefresh()
+      }
       changeFeedback('')
       setAwaitingRefresh(false)
     } catch (cause) {
@@ -1233,7 +1343,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
       setBusy(false)
       setConfirmingCancel(false)
     }
-  }, [awaitingRefresh, changeFeedback, execute, refreshPending, run.sessionId, run.id, t])
+  }, [awaitingRefresh, changeFeedback, execute, onRefresh, refreshPending, run.sessionId, run.id, t])
 
   useEffect(() => {
     if (!refreshPending) setAwaitingRefresh(false)
@@ -1246,13 +1356,14 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     setError('')
     try {
       await execute(run.sessionId, commandWithRunId(`/helios clarify --confirm ${run.approvalToken}${changed ? ' --rework' : ''} ${clarificationPayload(run.clarifications, answers)}`, run.id))
+      await onRefresh?.()
       changeFeedback('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy(false)
     }
-  }, [actionBusy, approvalReady, changeFeedback, execute, run.approvalToken, run.clarifications, run.id, run.sessionId])
+  }, [actionBusy, approvalReady, changeFeedback, execute, onRefresh, run.approvalToken, run.clarifications, run.id, run.sessionId])
 
   const enableNotifications = useCallback(async () => {
     if (!notificationsSupported || notificationBusy) return

@@ -6,8 +6,6 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runSnapshotSchema, userRoleSchema, type DeliveryMode, type IntegrationStatus, type RunSnapshot, type RunStatus, type UserRole } from './domain.js'
 import { attentionKindOf, type RunCenterItem } from './format.js'
-import { hostAppendPluginRecord } from './host-session.js'
-import { RUN_RECORD } from './records.js'
 import { appendEvidence, captureTransitions, evidencePage, evidenceSchema, prepareEvidence, type SealedExecutions } from './run-evidence.js'
 import { cardRecordOf, tombstoneOf } from './run-projection.js'
 import { parseRequirementIdentity } from './identity.js'
@@ -64,9 +62,6 @@ const platformExpression = `COALESCE(${snapshotPlatformExpression}, json_extract
 const maxLoadedSessions = 64
 const heartbeatIntervalMs = 30_000
 
-// Resolved once from the Host installation; undefined disables only the replayed card.
-const appendRecord = hostAppendPluginRecord()
-let recordWarningShown = false
 const staleHeartbeatMs = 120_000
 
 export class RunConflictError extends Error {
@@ -145,9 +140,9 @@ export class RunStore {
   private readonly sessions = new Map<string, Map<string, RunSnapshot>>()
   private readonly ownerId = `${process.pid}-${randomUUID().slice(0, 8)}`
   private readonly warnedBadRows = new Set<string>()
-  private readonly lastRecord = new Map<string, { at: number; status: string; stage: string }>()
   private readonly versions = new WeakMap<RunSnapshot, number>()
   private readonly sealed = new WeakMap<RunSnapshot, SealedExecutions>()
+  private readonly executionLeases = new WeakMap<RunSnapshot, string>()
   private database: DatabaseSync | undefined
   private recovered = false
   private disposed = false
@@ -210,6 +205,15 @@ export class RunStore {
         owner_pid INTEGER NOT NULL,
         acquired_at TEXT NOT NULL
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS run_execution_leases (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+        owner TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL,
+        token TEXT NOT NULL,
+        heartbeat_at TEXT NOT NULL,
+        profile TEXT
+      );
+      CREATE INDEX IF NOT EXISTS run_execution_leases_profile_idx ON run_execution_leases(profile);
       CREATE TABLE IF NOT EXISTS run_repositories (
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
         source_path TEXT NOT NULL,
@@ -246,6 +250,9 @@ export class RunStore {
       this.database
         ?.prepare(`UPDATE runs SET heartbeat_at = ? WHERE owner = ? AND ${ownedWork}`)
         .run(new Date().toISOString(), this.ownerId)
+      this.database
+        ?.prepare('UPDATE run_execution_leases SET heartbeat_at = ? WHERE owner = ?')
+        .run(new Date().toISOString(), this.ownerId)
     } catch {
       // A locked or closed database only delays the next heartbeat.
     }
@@ -260,6 +267,12 @@ export class RunStore {
       }
       const liveLocks = this.database.prepare('SELECT COUNT(*) AS count FROM git_repository_locks').get() as { count: number }
       if (liveLocks.count) throw new Error('Cannot close the Helios run store while a repository write is still active.')
+      const leases = this.database.prepare('SELECT run_id, owner FROM run_execution_leases').all() as Array<{ run_id: string; owner: string }>
+      for (const lease of leases) {
+        if (!ownerIsAlive(lease.owner, undefined)) this.database.prepare('DELETE FROM run_execution_leases WHERE run_id = ?').run(lease.run_id)
+      }
+      const activeLeases = this.database.prepare('SELECT run_id FROM run_execution_leases WHERE owner = ?').all(this.ownerId) as Array<{ run_id: string }>
+      if (activeLeases.length) throw new Error(`Cannot close the Helios run store while a stage execution is still active: ${activeLeases.map(row => row.run_id).join(', ')}`)
     }
     // Pause instead of leaving queued rows behind: the next store instance in
     // this process retires this owner id and can recover them, and an explicit
@@ -270,7 +283,6 @@ export class RunStore {
     this.heartbeat = undefined
     this.database?.close()
     this.database = undefined
-    this.lastRecord.clear()
     retiredOwners.add(this.ownerId)
     while (retiredOwners.size > maxRetiredOwners) {
       const oldest = retiredOwners.values().next().value
@@ -388,6 +400,71 @@ export class RunStore {
     }
   }
 
+  /** Reclaim only owners that cannot write anymore. A live but stalled PID is
+   * deliberately retained: a heartbeat is not proof that its child is quiet. */
+  private reclaimDeadExecutionLeases(database: DatabaseSync): void {
+    const rows = database.prepare('SELECT run_id, owner FROM run_execution_leases').all() as Array<{ run_id: string; owner: string }>
+    for (const row of rows) {
+      if (!ownerIsAlive(row.owner, undefined)) database.prepare('DELETE FROM run_execution_leases WHERE run_id = ?').run(row.run_id)
+    }
+  }
+
+  /** Atomically reserve one Profile-wide execution slot for this exact run. */
+  tryAcquireExecutionLease(run: RunSnapshot, limit: number): string | undefined {
+    const database = this.ensureOpen()
+    const token = randomUUID()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      this.reclaimDeadExecutionLeases(database)
+      if (database.prepare('SELECT 1 FROM run_execution_leases WHERE run_id = ?').get(run.id)) {
+        database.exec('COMMIT')
+        return undefined
+      }
+      const leaseCount = Number((database.prepare('SELECT COUNT(*) AS count FROM run_execution_leases WHERE (profile IS NULL OR profile = ?)').get(this.profile) as { count: number }).count)
+      const legacy = database.prepare(`SELECT owner FROM runs WHERE status = 'running' AND id <> ?
+        AND (profile IS NULL OR profile = ?)
+        AND NOT EXISTS (SELECT 1 FROM run_execution_leases WHERE run_execution_leases.run_id = runs.id)`)
+        .all(run.id, this.profile) as Array<{ owner: string | null }>
+      const legacyActive = legacy.filter(row => ownerIsAlive(row.owner, undefined)).length
+      if (leaseCount + legacyActive >= Math.max(1, Math.floor(limit))) {
+        database.exec('COMMIT')
+        return undefined
+      }
+      database.prepare('INSERT INTO run_execution_leases(run_id,owner,owner_pid,token,heartbeat_at,profile) VALUES(?,?,?,?,?,?)')
+        .run(run.id, this.ownerId, process.pid, token, new Date().toISOString(), this.profile)
+      database.exec('COMMIT')
+      this.executionLeases.set(run, token)
+      return token
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** A paused run is resumable only after its previous execution is quiescent. */
+  assertExecutionLeaseInactive(runId: string): void {
+    const database = this.ensureOpen()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      this.reclaimDeadExecutionLeases(database)
+      if (database.prepare('SELECT 1 FROM run_execution_leases WHERE run_id = ?').get(runId)) {
+        throw new Error(`EXECUTION_STOPPING: the previous stage is still stopping for run ${runId}; wait for its child agent to be disposed before resuming.`)
+      }
+      database.exec('COMMIT')
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  releaseExecutionLease(run: RunSnapshot): void {
+    const token = this.executionLeases.get(run)
+    if (!token) return
+    const database = this.ensureOpen()
+    database.prepare('DELETE FROM run_execution_leases WHERE run_id = ? AND token = ?').run(run.id, token)
+    this.executionLeases.delete(run)
+  }
+
   releaseRepositoryLocks(lock: { token: string; keys: readonly string[] }): void {
     const database = this.ensureOpen()
     database.exec('BEGIN IMMEDIATE')
@@ -447,6 +524,12 @@ export class RunStore {
     const heartbeatAt = owner ? new Date().toISOString() : null
     try {
       if (deletion) assertDeletionImpact(database, this.profile, run.id, deletion.deletionToken)
+      const lease = database.prepare('SELECT token FROM run_execution_leases WHERE run_id = ?').get(run.id) as { token: string } | undefined
+      const leaseToken = this.executionLeases.get(working ?? run)
+      // Human pause/cancel may cross Hosts, but a stale worker must not write a
+      // terminal or running state after another Host acquired a new lease.
+      if (lease && lease.token !== leaseToken && run.status !== 'paused' && run.status !== 'cancelled') throw new RunConflictError(run.id)
+      if (!lease && leaseToken) throw new RunConflictError(run.id)
       captureTransitions(database, run, nextVersion, evidence)
       const result = database.prepare(`
         INSERT INTO runs (id, session_id, task, status, current_stage, workflow_id, mode, workspace, delivery_state, created_at, updated_at, snapshot, error, summary, attention_kind, attention_since, owner, heartbeat_at, profile, write_version)
@@ -814,36 +897,5 @@ export class RunStore {
     this.sessions.get(String(agent.session.id))?.set(run.id, run.deletedAt ? snapshot : run)
     this.touch(String(agent.session.id))
     if (checkpoint === 'journal') return
-    // SQLite is the source of truth; the session record only feeds card replay.
-    // Intermediate progress saves are limited to one per second, while terminal
-    // and human-action states always publish immediately.
-    const previous = this.lastRecord.get(run.id)
-    const significant = !previous
-      || previous.status !== run.status
-      || previous.stage !== run.currentStage
-      || ['waiting_approval', 'paused', 'completed', 'failed', 'cancelled'].includes(run.status)
-      || Date.now() - previous.at >= 1000
-    if (!significant) return
-    if (!appendRecord) {
-      // Without the Host's own dsh-session copy the record cannot be written
-      // (the bundled copy fails on the Session's private brand). SQLite still
-      // holds the run; only the in-conversation card is unavailable.
-      if (!recordWarningShown) {
-        recordWarningShown = true
-        console.warn('helios: could not resolve the Host session module; the run card will not replay (runs remain available in the run center).')
-      }
-    } else {
-      try {
-        // `appendPluginRecord` is DSH's experimental plugin-record API. SQLite is
-        // the source of truth, so a session-format change may cost the replayed
-        // card but must never fail the run itself. The record is a compact card
-        // projection; appending the full snapshot here would grow the session
-        // log with every repository and stage transition.
-        appendRecord(agent.session, RUN_RECORD, cardRecordOf(snapshot))
-      } catch (error) {
-        console.warn('helios: could not append the session run record:', error)
-      }
-    }
-    this.lastRecord.set(run.id, { at: Date.now(), status: run.status, stage: run.currentStage })
   }
 }

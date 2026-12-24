@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -56,6 +56,63 @@ describe('repository target setup', () => {
     }, 'en')
     expect(result.copied).toHaveLength(1)
     expect(readFileSync(join(worktree, '.config', 'local.yml'), 'utf8')).toBe('debug: true\n')
+  })
+
+  it('rejects a destination parent symlink without creating a file outside the worktree', async () => {
+    const source = join(root, 'source')
+    const worktree = join(root, 'worktree')
+    const outside = join(root, 'outside')
+    mkdirSync(join(source, 'config'), { recursive: true })
+    mkdirSync(worktree)
+    mkdirSync(outside)
+    writeFileSync(join(source, 'config', 'local.yml'), 'created-through-symlink')
+    symlinkSync(outside, join(worktree, 'config'), 'dir')
+
+    await expect(prepareRepositoryTarget(target(source, worktree), {
+      copyIgnored: [{ pattern: 'config/local.yml', required: true, mode: 'missing' }],
+    }, 'en')).rejects.toThrow(/Symbolic links?|symlink/)
+    expect(existsSync(join(outside, 'local.yml'))).toBe(false)
+  })
+
+  it('rejects parent and final symlinks without overwriting external content', async () => {
+    const source = join(root, 'source')
+    const worktree = join(root, 'worktree')
+    const outside = join(root, 'outside')
+    mkdirSync(join(source, 'config'), { recursive: true })
+    mkdirSync(worktree)
+    mkdirSync(outside)
+    writeFileSync(join(source, 'config', 'local.yml'), 'replacement')
+    writeFileSync(join(outside, 'local.yml'), 'original')
+    symlinkSync(outside, join(worktree, 'config'), 'dir')
+
+    await expect(prepareRepositoryTarget(target(source, worktree), {
+      copyIgnored: [{ pattern: 'config/local.yml', required: true, mode: 'overwrite' }],
+    }, 'en')).rejects.toThrow(/Symbolic links?|symlink/)
+    expect(readFileSync(join(outside, 'local.yml'), 'utf8')).toBe('original')
+
+    rmSync(join(worktree, 'config'), { recursive: true, force: true })
+    mkdirSync(join(worktree, 'config'), { recursive: true })
+    symlinkSync(join(outside, 'local.yml'), join(worktree, 'config', 'local.yml'), 'file')
+    await expect(prepareRepositoryTarget(target(source, worktree), {
+      copyIgnored: [{ pattern: 'config/local.yml', required: true, mode: 'overwrite' }],
+    }, 'en')).rejects.toThrow(/Symbolic links?|symlink/)
+    expect(readFileSync(join(outside, 'local.yml'), 'utf8')).toBe('original')
+  })
+
+  it('rejects a source parent symlink instead of reading outside the repository', async () => {
+    const source = join(root, 'source')
+    const worktree = join(root, 'worktree')
+    const outside = join(root, 'outside')
+    mkdirSync(source)
+    mkdirSync(worktree)
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'local.yml'), 'outside-secret')
+    symlinkSync(outside, join(source, 'config'), 'dir')
+
+    await expect(prepareRepositoryTarget(target(source, worktree), {
+      copyIgnored: [{ pattern: 'config/local.yml', required: true, mode: 'missing' }],
+    }, 'en')).rejects.toThrow(/Symbolic links?|symlink/)
+    expect(existsSync(join(worktree, 'config', 'local.yml'))).toBe(false)
   })
 
   it('blocks an initialization command that modifies tracked files', async () => {

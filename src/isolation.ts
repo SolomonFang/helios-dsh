@@ -711,7 +711,7 @@ export async function continueRepositoryRebase(target: RepositoryTarget, options
     }
   }
   const continued = await gitResult(target.path, [
-    '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
+    '-c', hooksPathConfig(), '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
     '-c', 'core.editor=true', '-c', 'commit.gpgsign=false', 'rebase', '--continue',
   ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(continued.stdout, continued.stderr)

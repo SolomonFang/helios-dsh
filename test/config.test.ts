@@ -366,6 +366,23 @@ describe('resolveConflictFixAgent', () => {
     expect(overridden).toMatchObject({ provider: 'another', model: 'another-model', timeoutMs: 300000, maxTokens: 2048 })
     expect(overridden?.instructions).toContain('team rules')
   })
+
+  it('honors conflict-fix fields explicitly set to the built-in values', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'agents:',
+      '  development:',
+      '    preset: custom-development',
+      '    backend: fork',
+      '    timeoutMs: 1800000',
+      '  conflict-fix:',
+      '    preset: helios-development',
+      '    backend: spawn',
+      '    timeoutMs: 600000',
+    ].join('\n'))
+    const config = loadResolvedConfig(project)
+    const profile = resolveConflictFixAgent(config.agents, '', config.conflictFixOverrides)
+    expect(profile).toMatchObject({ preset: 'helios-development', backend: 'spawn', timeoutMs: 600000 })
+  })
 })
 
 describe('plugin defaults', () => {

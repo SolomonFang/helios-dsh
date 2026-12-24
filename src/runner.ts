@@ -51,6 +51,7 @@ import { changedCheckpoint, type ApprovalContext } from './approval.js'
 import { ApprovalOperations, assertPublishingSettled } from './approval-operations.js'
 import { approvalTokenFor } from './approval-token.js'
 import { deliveryTokenFor } from './delivery-confirmation.js'
+import { repositoryLockKey } from './repository-lock-key.js'
 import { assessRisk, missingRiskChecks, riskGateApplies } from './risk.js'
 import type { ActivityQuery } from './activity.js'
 import type { PilotQuery, PilotReport } from './pilot.js'
@@ -161,6 +162,7 @@ export class HeliosService extends TypertRemoteService {
   private readonly beforeStageHooks: readonly BeforeStageHook[]
   private readonly recoverExternalContext: boolean
   private stopping = false
+  private closing: Promise<void> | undefined
 
   constructor(ctx: Context, private readonly options: HeliosRuntimeOptions = {}) {
     super(ctx, 'helios')
@@ -194,15 +196,22 @@ export class HeliosService extends TypertRemoteService {
       config: (agent, workspace) => this.config(agent, workspace),
       workspaceFor: (agent, run) => this.workspaceFor(agent, run),
     })
-    ctx.effect(() => async () => {
+    ctx.effect(() => () => this.close())
+  }
+
+  /** Stop all writers before closing persistent state. Safe to call repeatedly. */
+  close(): Promise<void> {
+    this.closing ??= (async () => {
       this.stopping = true
       for (const entry of this.active.values()) entry.controller.abort()
       await Promise.allSettled([...this.active.values()].map(entry => entry.done))
       await this.delivery.close()
+      await Promise.allSettled([...this.preflights.values()].map(entry => entry.done))
       this.preflights.clear()
       this.preflightDone.clear()
       this.store.close()
-    })
+    })()
+    return this.closing
   }
 
   language(): HeliosLanguage {
@@ -731,11 +740,19 @@ export class HeliosService extends TypertRemoteService {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       this.assertDeletable(run)
+      this.assertExecutionStopped(run.id)
       const checkedToken = this.store.checkDeletion(run.id, deletionToken)
       try {
         // Idempotent: worktrees already removed by apply/discard are skipped,
-        // while a cleanup that failed during apply is retried here.
-        await removeRepositoryTargets(run.repositoryTargets)
+        // while a cleanup that failed during apply is retried here. Applied
+        // worktrees retain the dirty-worktree protection used by merge cleanup.
+        const keys = await Promise.all(run.repositoryTargets.map(target => repositoryLockKey(target.sourcePath)))
+        const lock = this.store.acquireRepositoryLocks(run.id, keys)
+        try {
+          await removeRepositoryTargets(run.repositoryTargets, { applied: run.deliveryState === 'applied' })
+        } finally {
+          this.store.releaseRepositoryLocks(lock)
+        }
       } catch (error) {
         throw new Error(`Cannot delete this run because its isolated worktrees could not be removed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -752,6 +769,7 @@ export class HeliosService extends TypertRemoteService {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       if (run.status !== 'paused') throw new Error(`Cannot resume a ${run.status} run.`)
+      this.assertExecutionStopped(run.id)
       let normalizedFeedback = normalizeFeedback(feedback)
       const baselinePause = Boolean(run.baselineBlock)
       if (baselinePause || /^--(?:refresh-)?baseline(?:\s|$)/.test(normalizedFeedback ?? '')) {
@@ -805,6 +823,7 @@ export class HeliosService extends TypertRemoteService {
     return this.serialized(agent, async () => {
       const run = await this.read(agent, runId)
       if (run.status !== 'failed') throw new Error(`Cannot retry a ${run.status} run.`)
+      this.assertExecutionStopped(run.id)
       const definition = run.workflow.stages[run.currentStage]
       const stage = run.stages[run.currentStage]
       if (!definition || !stage) throw new Error(`Unknown workflow stage: ${run.currentStage}`)
@@ -871,12 +890,6 @@ export class HeliosService extends TypertRemoteService {
       return
     }
     this.parents.set(run.id, agent)
-    const limit = Math.max(1, Math.floor(this.options.maxConcurrentRuns?.() ?? 2))
-    if (this.active.size >= limit && !this.active.has(run.id)) {
-      run.status = 'queued'
-      this.store.save(agent, run)
-      return
-    }
     const active = this.active.get(run.id)
     if (active) {
       if (!active.redrive) {
@@ -885,6 +898,12 @@ export class HeliosService extends TypertRemoteService {
           if (run.status === 'running') this.drive(agent, run)
         })
       }
+      return
+    }
+    const limit = Math.max(1, Math.floor(this.options.maxConcurrentRuns?.() ?? 2))
+    if (!this.store.tryAcquireExecutionLease(run, limit)) {
+      run.status = 'queued'
+      this.store.save(agent, run)
       return
     }
     const entry: ActiveRun = { parent: agent, controller: new AbortController(), redrive: false, done: Promise.resolve() }
@@ -904,10 +923,21 @@ export class HeliosService extends TypertRemoteService {
         this.store.save(agent, run)
       }
     }).finally(() => {
-      this.active.delete(run.id)
-      if (run.status !== 'running' && run.status !== 'queued') this.parents.delete(run.id)
-      this.pump()
+      try {
+        this.store.releaseExecutionLease(run)
+      } finally {
+        this.active.delete(run.id)
+        if (run.status !== 'running' && run.status !== 'queued') this.parents.delete(run.id)
+        this.pump()
+      }
     })
+  }
+
+  private assertExecutionStopped(runId: string): void {
+    if (this.active.has(runId)) {
+      throw new Error(`EXECUTION_STOPPING: the previous stage is still stopping for run ${runId}; wait for its child agent to be disposed before resuming.`)
+    }
+    this.store.assertExecutionLeaseInactive(runId)
   }
 
   private pump(): void {

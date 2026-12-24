@@ -107,8 +107,8 @@ describe('stage failure reporting', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
 
-  afterEach(() => {
-    service?.store.close()
+  afterEach(async () => {
+    await service?.close()
     service = undefined
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
@@ -249,7 +249,7 @@ describe('stage failure reporting', () => {
     const limited = await waitForPaused(limitedAgent, limitedRun.id)
     expect(limited?.error).toContain('output-token limit')
     expect(limited?.error).toContain('maxTokens')
-    service!.store.close()
+    await service!.close()
 
     const abortedAgent = setup({ stopReason: 'aborted' })
     const abortedRun = await startTestRun(service!, abortedAgent, 'interrupted')
@@ -295,7 +295,7 @@ describe('stage failure reporting', () => {
     expect(startFailure?.error).toContain('Could not start stage agent')
     expect(startFailure?.error).toContain('child limit reached')
     expect(startFailure?.error).toContain('provider/model configuration')
-    service!.store.close()
+    await service!.close()
 
     const resultAgent = setup({ resultError: new Error('capture crashed') })
     const resultRun = await startTestRun(service!, resultAgent, 'result failure')

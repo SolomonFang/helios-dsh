@@ -22,12 +22,14 @@ const sessionStartOptionsState = () => z.object({
   baseBranch: z.string().nullable(),
   defaultRole: userRole().nullable(),
 })
-const sessionStartOptionsPatch = () => z.object({
+const sessionStartOptionsPatchShape = {
   role: userRole().nullable().optional(),
   baseBranch: z.string().max(200).nullable().optional(),
-})
+}
+const sessionStartOptionsPatch = () => z.object(sessionStartOptionsPatchShape)
+const strictSessionStartOptionsPatch = () => z.strictObject(sessionStartOptionsPatchShape)
 const workspaceBranchesState = () => workspaceBranchesSchema
-const query = () => z.object({
+const queryShape = {
   status: z.enum(runStatuses).optional(),
   workspace: z.string().optional(),
   repository: z.string().optional(),
@@ -36,7 +38,9 @@ const query = () => z.object({
   iterationId: z.string().optional(),
   search: z.string().optional(),
   attention: z.boolean().optional(),
-}).optional()
+}
+const query = () => z.object(queryShape).optional()
+const strictQuery = () => z.strictObject(queryShape).optional()
 const runId = () => z.string()
 const runCenterItem = () => z.object({
   id: z.string(),
@@ -71,7 +75,9 @@ const runCenterPage = () => z.object({
 const run = () => runSnapshotSchema
 const count = () => z.number()
 const fileDiffQuery = () => z.object({ runId: z.string().uuid(), sourcePath: z.string().max(4096), path: z.string().max(1000) })
+const strictFileDiffQuery = () => z.strictObject({ runId: z.string().uuid(), sourcePath: z.string().max(4096), path: z.string().max(1000) })
 const repositoryDiscoveryQuery = () => z.object({ root: z.string().min(1).max(4096) })
+const strictRepositoryDiscoveryQuery = () => z.strictObject({ root: z.string().min(1).max(4096) })
 const recentRepositoryDiscovery = () => z.object({
   repositories: z.array(recentRepositorySchema),
   warnings: z.array(z.string()),
@@ -98,7 +104,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
           source: 'json',
           acceptsUndefined: true,
           codec: { mode: 'strict', typeSymbol: 'helios-dsh#RunQuery', create: query },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RunQuery', create: query },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RunQuery', create: strictQuery },
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#RunCenterItem[]', create: runItems },
@@ -116,7 +122,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         {
           name: 'query', source: 'json', acceptsUndefined: true,
           codec: { mode: 'strict', typeSymbol: 'helios-dsh#RunQuery', create: query },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RunQuery', create: query },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RunQuery', create: strictQuery },
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#RunCenterPage', create: runCenterPage },
@@ -174,7 +180,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         {
           name: 'query', source: 'json',
           codec: { mode: 'strict', typeSymbol: 'helios-dsh#ActivityQuery', create: () => activityQuerySchema },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#ActivityQuery', create: () => activityQuerySchema },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#ActivityQuery', create: () => activityQuerySchema.strict() },
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#ActivityPage', create: () => activityPageSchema },
@@ -282,7 +288,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         {
           name: 'query', source: 'json',
           codec: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffQuery', create: fileDiffQuery },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffQuery', create: fileDiffQuery },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffQuery', create: strictFileDiffQuery },
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#FileDiffText', create: () => z.string() },
@@ -336,7 +342,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
           name: 'patch',
           source: 'json',
           codec: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsPatch', create: sessionStartOptionsPatch },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsPatch', create: sessionStartOptionsPatch },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsPatch', create: strictSessionStartOptionsPatch },
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#SessionStartOptionsState', create: sessionStartOptionsState },
@@ -365,7 +371,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
           name: 'query',
           source: 'json',
           codec: { mode: 'strict', typeSymbol: 'helios-dsh#RepositoryDiscoveryQuery', create: repositoryDiscoveryQuery },
-          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RepositoryDiscoveryQuery', create: repositoryDiscoveryQuery },
+          strictCodec: { mode: 'strict', typeSymbol: 'helios-dsh#RepositoryDiscoveryQuery', create: strictRepositoryDiscoveryQuery },
         },
       ],
       result: { mode: 'strict', typeSymbol: 'helios-dsh#RecentRepositoryDiscovery', create: recentRepositoryDiscovery },

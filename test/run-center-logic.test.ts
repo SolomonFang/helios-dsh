@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { canDeleteRun, conciseTaskLabel, groupRuns, nextActionFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, sameRunCenterItems, shouldPollRunCenter, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
-import { runCenterItem } from '../src/format.js'
+import { canDeleteRun, claimRunNotification, clearRunNotificationLedger, conciseTaskLabel, groupRuns, nextActionFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, sameRunCenterItems, shouldPollRunCenter, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
 import { makeRun } from './helpers.js'
+import { runCenterItem } from '../src/format.js'
 
 describe('run center logic', () => {
   it('keeps active integrations out of attention and offers inspection after failure', () => {
@@ -108,6 +108,29 @@ describe('run center logic', () => {
 
   it('includes the attention kind in the notification transition key', () => {
     expect(runCenterStateKey({ status: 'paused' })).not.toBe(runCenterStateKey({ status: 'paused', attentionKind: 'clarification' }))
+  })
+
+  it('claims a transition once across the center and detail card', () => {
+    clearRunNotificationLedger()
+    const run = { id: 'run-1', status: 'waiting_approval' as const }
+    const previous = runCenterStateKey({ status: 'running' })
+    expect(claimRunNotification(run, previous, 'granted', true)).toBe(true)
+    expect(claimRunNotification(run, previous, 'granted', true)).toBe(false)
+    const failed = { ...run, status: 'failed' as const }
+    expect(claimRunNotification(failed, runCenterStateKey(run), 'granted', true)).toBe(true)
+    expect(claimRunNotification(failed, runCenterStateKey(run), 'granted', true)).toBe(false)
+    clearRunNotificationLedger()
+  })
+
+  it('uses the same transition key for center items and full snapshots', () => {
+    clearRunNotificationLedger()
+    const snapshot = makeRun({ status: 'waiting_approval' })
+    const center = { id: snapshot.id, status: snapshot.status, attentionKind: 'approval' as const }
+    const previous = runCenterStateKey({ status: 'running' })
+    expect(runCenterStateKey(center)).toBe(runCenterStateKey(snapshot))
+    expect(claimRunNotification(center, previous, 'granted', true)).toBe(true)
+    expect(claimRunNotification(snapshot, previous, 'granted', true)).toBe(false)
+    clearRunNotificationLedger()
   })
 
   it('notifies only for new attention states while hidden and granted', () => {

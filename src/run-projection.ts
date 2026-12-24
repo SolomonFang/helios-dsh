@@ -123,7 +123,14 @@ export function cardRecordOf(run: RunSnapshot): RunSnapshot {
   ) ? approvalTokenFor(run) : undefined
   if (token) card.approvalToken = token
   else delete card.approvalToken
-  const deliveryToken = deliveryTokenFor(run)
+  // Delivery actions cover the whole change set and recovery journal. If any
+  // of that evidence was clipped for chat, require the full Run Center detail
+  // instead of authorizing files the operator could not inspect.
+  const deliveryBasisVisible = isDeepStrictEqual(run.changes, card.changes)
+    && isDeepStrictEqual(run.integration, card.integration)
+    && isDeepStrictEqual(run.approvalHistory, card.approvalHistory)
+    && (run.status !== 'waiting_approval' || Boolean(token))
+  const deliveryToken = deliveryBasisVisible ? deliveryTokenFor(run) : undefined
   if (deliveryToken) card.deliveryToken = deliveryToken
   else delete card.deliveryToken
   // Metering is not approval evidence. Do not publish provider rates or copy

@@ -1,5 +1,6 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type Schema from '@deepseek-ai/schemastery'
 import { registerCommands } from './commands.js'
 import { HeliosService, isRootAgent } from './runner.js'
 import { registerTools } from './tools.js'
@@ -66,7 +67,7 @@ export const Config = z.object({
   developmentEnabled: stageOverride(),
   reviewEnabled: stageOverride(),
   testingEnabled: stageOverride(),
-})
+}) as unknown as Schema<Config>
 
 const AUTO_DISPATCH_GUIDANCE = `Helios multi-agent delivery is available for internal software delivery tasks. When the user asks for a substantial software delivery task that benefits from requirements analysis, technical design, implementation, review and testing, call helios_start once to start the workflow with the complete original task and relevant context. Start inputs: role (frontend, backend, or fullstack) and base_branch (local base branch). Omit role and base_branch unless the user explicitly stated them in the current message: the host uses the session start bar selections in the composer tool row, plus the configured default role for role. If the host reports a missing role or base_branch, ask the user only for what is missing and never guess or default to the current branch. Also extract the requirement-card fields requirement_id, iteration_id (6 digits), requirement_title and platform from the user's requirement; use read-only requirement/PRD queries to confirm them when available, ask the user if key fields are missing or conflicting, and never invent values. Omit the identity fields only when the requirement genuinely has no ids. Do not require the user to type a slash command.
 

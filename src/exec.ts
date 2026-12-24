@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { redactSecrets } from './redact.js'
 
 export interface ProcessOutcome {
   ok: boolean
@@ -18,13 +19,13 @@ export function runProcess(command: string, args: string[], timeoutMs: number, c
         resolvePromise({
           ok: false,
           code: typeof failure.code === 'number' ? failure.code : 1,
-          stdout: String(stdout ?? ''),
-          stderr: String(stderr ?? ''),
-          error: timedOut ? 'timed out' : failure.message,
+          stdout: redactSecrets(String(stdout ?? '')),
+          stderr: redactSecrets(String(stderr ?? '')),
+          error: timedOut ? 'timed out' : redactSecrets(failure.message),
         })
         return
       }
-      resolvePromise({ ok: true, code: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
+      resolvePromise({ ok: true, code: 0, stdout: redactSecrets(String(stdout ?? '')), stderr: redactSecrets(String(stderr ?? '')) })
     })
   })
 }

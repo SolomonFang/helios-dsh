@@ -1,4 +1,4 @@
-/** The session record namespace helios owns, shared by the Host store and the client card. */
+/** Legacy session record namespace read by the client card for historical replay. */
 export const RUN_RECORD = 'plugin:helios/run'
 
 /** Return the payload of one Helios run record, or undefined for any other event. */

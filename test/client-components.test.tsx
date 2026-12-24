@@ -6,7 +6,7 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interfaceEndpointSchema, type ChangeFile } from '../src/domain.js'
-import { HeliosRunCardContent } from '../src/client/run-card.js'
+import { HeliosRunCard, HeliosRunCardContent } from '../src/client/run-card.js'
 import { MarkdownArtifact } from '../src/client/markdown.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
 import { HeliosSessionInputs, type SessionInputsProps } from '../src/client/session-inputs.js'
@@ -80,6 +80,62 @@ function waitingRun() {
 }
 
 describe('run card DOM interactions', () => {
+  it('loads a new run reference through the public Remote API', async () => {
+    const run = makeRun()
+    const inspect = vi.fn(async () => run)
+    await render(createElement(HeliosRunCard, {
+      node: { data: { runId: run.id } },
+      execute: vi.fn(), inspect, sessionId: run.sessionId, t,
+    } as never))
+    await act(async () => { await Promise.resolve() })
+    expect(inspect).toHaveBeenCalledWith(run.sessionId, run.id)
+    expect(container.textContent).toContain(run.task)
+  })
+
+  it('forces a Remote readback after a successful control command', async () => {
+    let current = makeRun({ status: 'running' })
+    const inspect = vi.fn(async () => current)
+    const execute = vi.fn(async () => {
+      current = { ...current, status: 'completed', updatedAt: '2026-12-25T00:00:00.000Z' }
+    })
+    await render(createElement(HeliosRunCard, {
+      node: { data: { runId: current.id } }, execute, inspect, sessionId: current.sessionId, t,
+    } as never))
+    await act(async () => { await Promise.resolve() })
+    await click(button(t('card.inspect')))
+    await click(button(t('card.action.cancelRun')))
+    await click(button(t('card.cancel.confirm')))
+    await act(async () => { await Promise.resolve() })
+    expect(execute).toHaveBeenCalledWith(current.sessionId, `/helios cancel --run ${current.id}`)
+    expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(container.textContent).toContain(t('status.completed'))
+  })
+
+  it('surfaces a stale refresh failure and disables further actions', async () => {
+    const run = makeRun({ status: 'running' })
+    const inspect = vi.fn()
+      .mockResolvedValueOnce(run)
+      .mockRejectedValue(new Error('offline'))
+    await render(createElement(HeliosRunCard, {
+      node: { data: { runId: run.id } }, execute: vi.fn(), inspect, sessionId: run.sessionId, t,
+    } as never))
+    await act(async () => { await Promise.resolve() })
+    await click(button(t('card.inspect')))
+    await click(button(t('card.action.cancelRun')))
+    await click(button(t('card.cancel.confirm')))
+    await act(async () => { await Promise.resolve() })
+    const alert = container.querySelector<HTMLElement>('.helios-notice[role="alert"]')!
+    expect(alert.textContent).toContain('offline')
+    expect(button(t('card.action.cancelRun')).disabled).toBe(true)
+  })
+
+  it('does not fabricate a card when the Remote API is unavailable', async () => {
+    await render(createElement(HeliosRunCard, {
+      node: { data: { runId: 'run-missing' } }, execute: vi.fn(), sessionId: 'session-1', t,
+    } as never))
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(t('center.error.remoteUnavailable'))
+  })
+
   it('renders Markdown through the host Factory and displays finding code excerpts', async () => {
     const run = waitingRun()
     const output = run.stages.design!.history[0]!.output!
@@ -592,6 +648,33 @@ describe('settings DOM interactions', () => {
     const saved = (set as unknown as { mock: { calls: Array<[string, string]> } }).mock.calls.find(([field]) => field === 'projectRegistry')
     expect(saved?.[1]).toContain('"name": "order-api"')
     expect(saved?.[1]).toContain('"path": "/work/order-api"')
+  })
+
+  it('supports keyboard navigation and linked panels for repository add modes', async () => {
+    const { form } = settingsHarness()
+    const discoverRepositories = vi.fn(async () => ({ repositories: [], warnings: [] }))
+    await render(createElement(HeliosSettings, { form, t, discoverRepositories }))
+    await click(button(t('settings.tabs.repositories')))
+    await click(button(t('settings.repositories.addRepository')))
+    const tablist = container.querySelector<HTMLElement>(`[role="tablist"][aria-label="${t('settings.repositories.addMode')}"]`)!
+    const discoverTab = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === t('settings.repositories.discover'))!
+    const manualTab = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === t('settings.repositories.manual'))!
+    expect(discoverTab.tabIndex).toBe(0)
+    expect(manualTab.tabIndex).toBe(-1)
+    expect(document.getElementById(discoverTab.getAttribute('aria-controls')!)?.getAttribute('role')).toBe('tabpanel')
+    expect(container.querySelector(`input[aria-label="${t('settings.repositories.name')}"]`)).toBeNull()
+
+    await act(async () => { tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+    expect(manualTab.tabIndex).toBe(0)
+    expect(manualTab.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(manualTab)
+    expect(document.getElementById(manualTab.getAttribute('aria-controls')!)?.getAttribute('role')).toBe('tabpanel')
+    expect(container.querySelector(`input[aria-label="${t('settings.repositories.name')}"]`)).not.toBeNull()
+
+    await act(async () => { tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })) })
+    expect(discoverTab.getAttribute('aria-selected')).toBe('true')
+    await act(async () => { tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
+    expect(manualTab.getAttribute('aria-selected')).toBe('true')
   })
 })
 

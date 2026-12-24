@@ -1097,6 +1097,8 @@ export interface ResolvedConfig {
   batches: BatchesConfig
   repositoryRoots: string[]
   agents: Record<string, AgentDefinition>
+  /** Fields explicitly declared on agents.conflict-fix across YAML layers. */
+  readonly conflictFixOverrides?: ReadonlyArray<keyof AgentDefinition>
   workflows: Record<string, WorkflowDefinition>
   sources: string[]
   /**

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { defectCount, emptyQualityData, qualityDataSchema, qualityQuerySchema, qualityReportSchema,
   type QualityQuery, type QualityReport } from './quality.js'
 import { idChunks, placeholders } from './sql-batch.js'
+import { visibleRunProfile } from './visibility.js'
 
 export const qualitySchema = `
   CREATE TABLE IF NOT EXISTS run_quality (
@@ -21,7 +22,7 @@ export const qualitySchema = `
 `
 
 const windowMs = 7 * 86_400_000
-const visible = `profile=? AND delivery_state='applied'
+const visible = `${visibleRunProfile('runs')} AND delivery_state='applied'
   AND CASE WHEN json_valid(snapshot) THEN json_extract(snapshot,'$.deletedAt') IS NULL ELSE 0 END`
 const application = `(SELECT json_extract(payload,'$.at') FROM run_evidence WHERE run_id=runs.id
   AND json_extract(payload,'$.kind')='delivery' AND json_extract(payload,'$.state')='applied' ORDER BY seq LIMIT 1)`
