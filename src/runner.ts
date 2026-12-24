@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { aggregateRepositoryOutputs, AmbiguousRepositoryOutcomes } from './aggregate.js'
 import { deliveryCommitMessage } from './delivery.js'
-import { stageArtifactDirectory, writeRunContextArtifact, writeStageArtifact } from './artifacts.js'
+import { stageArtifactDirectory, stageArtifactPath, writeRunContextArtifact, writeStageArtifact } from './artifacts.js'
 import { changeRepositoryPaths, validateEvidence } from './evidence.js'
 export { stageArtifactDirectory, stageArtifactPath } from './artifacts.js'
 export { validateEvidence } from './evidence.js'
@@ -570,6 +570,20 @@ export class HeliosService extends TypertRemoteService {
     const run = await this.inspectRun(agent, query.runId)
     if (String(agent.session.id) !== run.sessionId) throw new Error('Run belongs to another session.')
     return historicalFileDiff(run, query)
+  }
+
+  async artifactPath(agent: Agent, query: { runId: string; stage: string; attempt: number }): Promise<string> {
+    const run = await this.inspectRun(agent, query.runId)
+    if (String(agent.session.id) !== run.sessionId) throw new Error('Run belongs to another session.')
+    const execution = run.stages[query.stage]?.history.find(item => item.attempt === query.attempt)
+    if (!execution?.output) throw new Error(`No artifact for stage ${query.stage} #${query.attempt}.`)
+    const path = stageArtifactPath(run.id, query.stage, query.attempt)
+    try {
+      if (await readFile(path, 'utf8') !== execution.output.artifact) throw new Error('artifact content changed')
+    } catch {
+      throw new Error(`Artifact file is unavailable for stage ${query.stage} #${query.attempt}.`)
+    }
+    return path
   }
 
   async attentionCount(agent: Agent): Promise<number> {

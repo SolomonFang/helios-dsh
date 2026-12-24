@@ -91,7 +91,8 @@ describe('structured workflow recovery', () => {
     const question = 'Which repository should change?'
     const run = stopped({ feedback: question }, { output: output({ outcome: 'needs_clarification', artifact: question }) })
     await act(async () => root.render(<HeliosRunCardContent run={run} compact t={t} execute={vi.fn()} />))
-    await act(async () => buttons(t('card.inspectBlock'))[0]!.click())
+    await act(async () => buttons(t('card.attention.previewNote'))[0]!.click())
+    expect(container.querySelector('.helios-output')).not.toBeNull()
     expect(document.activeElement).toBe(container.querySelector('textarea'))
   })
 

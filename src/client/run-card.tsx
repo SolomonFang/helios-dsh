@@ -7,7 +7,7 @@ import { clarificationPayload, clarificationValue } from '../clarify.js'
 import { contractSummary } from '../contract.js'
 import { endLabel } from '../coverage.js'
 import { commandWithRunId } from '../format.js'
-import { deliveryDisplayStatus } from './run-center-logic.js'
+import { conciseTaskLabel, deliveryDisplayStatus } from './run-center-logic.js'
 import { deliveryDecision } from '../integration-rules.js'
 import { actionLabel, formatDateTime, formatDuration, getActiveLocale, modeLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import type { CardKey } from './locales/card.js'
@@ -33,6 +33,8 @@ import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
 import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 import { isAcceptedCommandError } from './command-result.js'
 import { MarkdownArtifact } from './markdown.js'
+import { CompactRunAttention, CompactRunProgress } from './run-card-compact.js'
+import { ArtifactOpenButton } from './artifact-open.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -218,6 +220,7 @@ const RunDuration = memo(function RunDuration({ createdAt, t }: { createdAt: str
 
 interface HeaderProps {
   run: RunSnapshot
+  compact: boolean
   active: boolean
   notificationsSupported: boolean
   notificationPermission: NotificationPermission
@@ -226,16 +229,17 @@ interface HeaderProps {
   t: HeliosTranslate
 }
 
-const RunCardHeader = memo(function RunCardHeader({ run, active, notificationsSupported, notificationPermission, notificationBusy, onEnableNotifications, t }: HeaderProps) {
+const RunCardHeader = memo(function RunCardHeader({ run, compact, active, notificationsSupported, notificationPermission, notificationBusy, onEnableNotifications, t }: HeaderProps) {
   const color = statusColor[statusTone(run)]
   const text = statusText(t, run)
+  const title = compact ? conciseTaskLabel(run.task, 120) : t('card.title')
   return (
     <header className="helios-run-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
         <span className="helios-brand">H</span>
         <div style={{ minWidth: 0 }}>
-          <div className="helios-run-title" style={{ fontSize: 16, lineHeight: '22px', fontWeight: 650, letterSpacing: '-.01em' }}>{t('card.title')}</div>
-          <div style={{ fontSize: 11, lineHeight: '17px', color: theme.tertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{run.workflowId} · {modeLabel(t, run.mode ?? 'standard')} · {run.id.slice(0, 8)}</div>
+          <div className="helios-run-title" title={compact ? run.task : undefined} style={{ fontSize: 16, lineHeight: '22px', fontWeight: 650, letterSpacing: '-.01em' }}>{title}</div>
+          <div style={{ fontSize: 11, lineHeight: '17px', color: theme.tertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{compact ? t('card.title') : `${run.workflowId} · ${modeLabel(t, run.mode ?? 'standard')} · ${run.id.slice(0, 8)}`}</div>
         </div>
       </div>
       <div className="helios-run-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -670,6 +674,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+          {output && selectedExecution ? <ArtifactOpenButton run={run} stageId={selectedStageId} attempt={selectedExecution.attempt} t={t} /> : null}
           {selectedStageId !== run.currentStage || selectedAttempt !== null ? (
             <button
               type="button"
@@ -812,7 +817,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
               </details>
             ) : null}
             <details className="helios-details" style={{ marginTop: 10, paddingTop: 9, borderTop: `1px solid ${theme.border}` }}>
-              <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.output.fullArtifact')}</summary>
+              <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.output.previewArtifact')}</summary>
               <div className="helios-details-body">
                 <MarkdownArtifact text={output.artifact} ariaLabel={t('card.output.fullArtifactAria', { stage: stageLabel(t, selectedStageId) })} renderFactorySlot={renderFactorySlot} />
               </div>
@@ -1365,9 +1370,10 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   </>
 
   return (
-    <section className="helios-themed helios-card helios-run-card" data-running={run.status === 'running'} style={cardStyle} aria-label={t('card.aria')} aria-busy={busy} tabIndex={-1}>
+    <section className="helios-themed helios-card helios-run-card" data-running={run.status === 'running'} data-compact={compact || undefined} data-expanded={showDetails || undefined} style={compact ? { ...cardStyle, padding: 18, gap: 14, background: theme.card, boxShadow: `0 1px 2px ${tone(theme.primary, 3)}, 0 8px 24px ${tone(theme.primary, 4)}` } : cardStyle} aria-label={t('card.aria')} aria-busy={busy} tabIndex={-1}>
       <RunCardHeader
         run={run}
+        compact={compact}
         active={active}
         notificationsSupported={notificationsSupported}
         notificationPermission={notificationPermission}
@@ -1376,16 +1382,20 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
         t={t}
       />
 
-      <TaskSection task={run.task} expanded={taskExpanded} onToggle={() => setTaskExpanded(value => !value)} t={t} />
+      {!compact ? <TaskSection task={run.task} expanded={taskExpanded} onToggle={() => setTaskExpanded(value => !value)} t={t} /> : null}
 
-      {run.initiallyDirty ? (
+      {run.initiallyDirty && (!compact || showDetails) ? (
         <div className="helios-notice" style={{ borderColor: tone(theme.warning, 22), background: tone(theme.warning, 7), color: theme.warning }}>
           <Icon name="alert" size={16} style={{ flexShrink: 0, marginTop: 2 }} />
           <span>{t('card.dirtyNotice')}</span>
         </div>
       ) : null}
 
-      {(!waiting || !showDetails) && <div ref={overviewRef} tabIndex={-1}><DeliveryOverview run={run} compact={!showDetails} t={t} /></div>}
+      {(!compact || showDetails) && (!waiting || !showDetails) ? <div ref={overviewRef} tabIndex={-1}><DeliveryOverview run={run} compact={!showDetails} t={t} /></div> : null}
+      {compact && !showDetails ? <>
+        <CompactRunProgress run={run} currentStatus={statusText(t, run)} t={t} />
+        <CompactRunAttention run={run} onPreview={() => { setExpanded(true); inspectStage(run.currentStage) }} t={t} />
+      </> : null}
       {compact ? <button type="button" aria-expanded={expanded} aria-controls={detailId} style={{ ...buttonStyle(expanded ? 'secondary' : 'primary'), justifySelf: 'start' }} onClick={() => setExpanded(value => !value)}>
         {t(expanded ? 'card.hideDetails' : detailAction(run))}
       </button> : null}

@@ -44,6 +44,7 @@ function harness(cwd = '/workspace') {
     effort: method('effort', { runId: completed.id, revision: 0, runVersion: 3, canConfirm: true, totalSeconds: 0, entries: [] }),
     pilot: method('pilot', { from: 'start', asOf: 'end', days: 30, total: { samples: 0 }, byRisk: [] }),
     inspectRun: method('inspectRun', makeRun()),
+    artifactPath: method('artifactPath', '/tmp/helios/testing-1.md'),
     evidence: method('evidence', { runId: 'r', before: 7,
       metrics: { usage: emptyUsage(), stages: [{ stage: 'testing', agent: 'qa', usage: emptyUsage() }] }, entries: [{ seq: 7, fact: {
       kind: 'decision', stage: 'testing', attempt: 1, action: 'skipped', at: completed.updatedAt, revisions: [], feedback: 'no environment',
@@ -342,6 +343,17 @@ describe('/helios command parsing', () => {
       'get', 'listRuns', 'listAllRuns', 'listAllRunItems', 'attentionCount',
       'inspectRun', 'config', 'config', 'get', 'get',
     ])
+  })
+
+  it('returns native artifact paths through the existing command channel', async () => {
+    const { run, calls, agent, completed } = harness()
+    const result = await run(`/helios artifact --run ${completed.id} testing --path 1`)
+    expect(result).toEqual({ kind: 'success', text: '/tmp/helios/testing-1.md' })
+    expect(calls.map(call => call.method)).toEqual(['get', 'artifactPath'])
+    expect(calls[0]).toEqual({ method: 'get', args: [agent, completed.id] })
+    expect(calls[1]).toEqual({ method: 'artifactPath', args: [agent, { runId: completed.id, stage: 'testing', attempt: 1 }] })
+    expect((await run('/helios artifact testing --path nope')).kind).toBe('error')
+    expect((await run('/helios artifact testing --path 2')).kind).toBe('error')
   })
 })
 

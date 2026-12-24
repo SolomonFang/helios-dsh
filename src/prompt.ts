@@ -198,6 +198,10 @@ export function buildStagePrompt(
     ),
     L('所有产物、摘要、findings、检查说明和验收标准都使用原始任务的语言。', 'Write every artifact, summary, finding, check description and acceptance criterion in the language of the original task.'),
     L(
+      '当 outcome=needs_clarification 时，summary 是主卡片直接展示给用户的操作清单：只写需要用户回答、选择或授权的事项，每项一行，每项不超过 200 字；不要写调查过程、GAP 编号、命令、提交哈希、仓库路径或代码片段。完整证据和背景只放 artifact。',
+      'When outcome=needs_clarification, summary is the action list shown directly on the main card: include only questions, choices or authorizations needed from the user, one per line and at most 200 characters each. Do not include investigation notes, GAP ids, commands, commit hashes, repository paths or code excerpts. Keep full evidence and background in artifact only.',
+    ),
+    L(
       '问题定位：每条非 info 的 finding 都必须返回 code 和 file，并在能确定源码行时返回 line；评审 finding 的 file 和 line 都必填。code 复制与问题直接相关的真实源码最小片段（通常 3–15 行）；非代码问题则在 file 写明配置、契约、文档或错误记录定位，并在 code 摘录对应原文，不得编造。artifact 只给 critical/high 或阻断问题展示必要的 Markdown 代码块，其余问题保留在结构化 findings 中，避免正文重复。critical/high 以及导致 failed 或 changes_requested 的问题尤其不能只写结论。',
       'Finding locations: every non-info finding must return code and file, plus line whenever the source line is known; review findings always require file and line. Copy the smallest exact relevant source excerpt into code (usually 3–15 lines). For non-code findings, use file for a concrete configuration, contract, document or error locator and quote its actual content in code; never invent an excerpt. In artifact, include necessary Markdown fences only for critical/high or blocking findings; keep the others in structured findings to avoid duplication. In particular, never give only a conclusion for critical/high findings or findings that cause failed or changes_requested.',
     ),

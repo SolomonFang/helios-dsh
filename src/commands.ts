@@ -110,7 +110,8 @@ const HELP = `Helios commands:
   /helios changes                    Refresh the changed-file list
   /helios agents                     List effective Agent definitions
   /helios workflows                  List effective workflows
-  /helios artifact [stage]           Print the latest stage artifact
+  /helios artifact [stage] [--path [attempt]]
+                                     Print an artifact, or return its file path
   /helios summary [runId]            Print the run result summary
   /helios trust [--accept|--revoke]  Review the external commands, CLIs and discovery roots this project's .helios.yml declares; --accept records approval for the exact values, --revoke clears this project's approvals
 
@@ -491,10 +492,19 @@ export function registerCommands(ctx: Context, service: HeliosService): void {
           case 'workflows':
             return { kind: 'success', text: renderWorkflows(service.config(agent)) }
           case 'artifact': {
-            const run = await service.get(agent)
-            const stage = rest[0] ?? run.currentStage
-            const output = run.stages[stage]?.history.findLast((execution) => execution.output)?.output
+            const run = await service.get(agent, controlRunId)
+            const args = controlRunId ? rest.slice(2) : rest
+            const pathRequest = args.includes('--path')
+            if (pathRequest && !/^(?:[a-z][a-z0-9-]{0,31} )?--path(?: [1-9]\d*)?$/.test(args.join(' '))) {
+              return { kind: 'error', text: 'Usage: /helios artifact [stage] [--path [attempt]]' }
+            }
+            const stage = args[0] === '--path' || !args[0] ? run.currentStage : args[0]
+            const pathIndex = args.indexOf('--path')
+            const attempt = pathRequest && args[pathIndex + 1] ? Number(args[pathIndex + 1]) : undefined
+            const execution = run.stages[stage]?.history.findLast(item => item.output && (attempt === undefined || item.attempt === attempt))
+            const output = execution?.output
             if (!output) return { kind: 'error', text: `No artifact for stage ${stage}.` }
+            if (pathRequest) return { kind: 'success', text: await service.artifactPath(agent, { runId: run.id, stage, attempt: execution.attempt }) }
             return { kind: 'success', text: `# ${stage}\n\n${output.artifact}` }
           }
           case 'summary': {

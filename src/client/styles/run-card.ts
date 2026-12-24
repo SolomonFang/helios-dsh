@@ -278,4 +278,171 @@ export const runCardStyles = `
 .helios-action-bar button svg,
 .helios-link-button svg {
   transition: transform .2s cubic-bezier(.2,.8,.2,1);
-}`
+}
+.helios-run-card[data-compact='true'] .helios-run-header {
+  border-bottom-color: color-mix(in srgb, var(--dsw-alias-border-l2) 58%, transparent);
+  padding-bottom: 12px;
+}
+.helios-run-card[data-compact='true'] .helios-run-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.helios-run-card[data-compact='true'][data-expanded='true'] .helios-run-title {
+  display: block;
+  overflow: visible;
+}
+.helios-compact-progress {
+  display: grid;
+  gap: 10px;
+}
+.helios-compact-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
+  font-size: 11px;
+  line-height: 17px;
+}
+.helios-compact-progress-meta > :first-child {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 600;
+}
+.helios-compact-progress ol {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(60px, 1fr);
+  overflow-x: auto;
+  margin: 0;
+  padding: 0 1px 3px;
+  list-style: none;
+}
+.helios-compact-progress ol:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--helios-business-text, var(--dsw-alias-state-business-primary)));
+  outline-offset: 3px;
+  border-radius: var(--dsw-radius-sm);
+}
+.helios-compact-progress li {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.helios-compact-progress li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  top: 11px;
+  left: calc(50% + 15px);
+  width: calc(100% - 30px);
+  height: 1px;
+  background: var(--dsw-alias-border-l2);
+}
+.helios-compact-progress li[data-state='done']:not(:last-child)::after {
+  background: color-mix(in srgb, var(--helios-success-text, var(--dsw-alias-state-success-primary)) 42%, transparent);
+}
+.helios-compact-progress-node {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 10px;
+  font-weight: 650;
+}
+.helios-compact-progress li[data-state='done'] {
+  color: var(--helios-success-text, var(--dsw-alias-state-success-primary));
+}
+.helios-compact-progress li[data-state='done'] .helios-compact-progress-node {
+  border-color: color-mix(in srgb, currentColor 48%, transparent);
+  background: color-mix(in srgb, currentColor 9%, var(--dsw-alias-bg-layer-1));
+}
+.helios-compact-progress li[data-state='current'] {
+  color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
+  font-weight: 650;
+}
+.helios-compact-progress li[data-state='current'] .helios-compact-progress-node {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 10%, var(--dsw-alias-bg-layer-1));
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 7%, transparent);
+}
+.helios-compact-progress[data-run-status='paused'] li[data-state='current'],
+.helios-compact-progress[data-run-status='waiting_approval'] li[data-state='current'] {
+  color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
+}
+.helios-compact-progress[data-run-status='failed'] li[data-state='current'] {
+  color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
+}
+.helios-compact-progress li[data-state='disabled'] { opacity: .55; }
+.helios-compact-attention {
+  border-left: 2px solid var(--helios-business-text, var(--dsw-alias-state-business-primary));
+  border-radius: 0 var(--dsw-radius-sm) var(--dsw-radius-sm) 0;
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 5%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.helios-compact-attention[data-tone='warning'] {
+  border-left-color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
+  background: color-mix(in srgb, var(--helios-warning-text, var(--dsw-alias-state-warn-primary)) 5%, transparent);
+}
+.helios-compact-attention[data-tone='error'] {
+  border-left-color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
+  background: color-mix(in srgb, var(--helios-error-text, var(--dsw-alias-state-error-primary)) 5%, transparent);
+}
+.helios-compact-attention > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 650;
+}
+.helios-compact-attention ul {
+  display: grid;
+  gap: 5px;
+  margin: 5px 0 0;
+  padding-left: 19px;
+}
+.helios-compact-attention li::marker {
+  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
+}
+.helios-artifact-open { margin-top: 3px; }
+.helios-compact-document-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.helios-artifact-open-error {
+  display: block;
+  margin-top: 4px;
+  color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
+  font-size: 11px;
+  line-height: 1.5;
+}
+.helios-recovery-question-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 3px;
+  padding-left: 20px;
+}
+.helios-recovery-preview { margin-top: 5px; }
+@media (max-width: 560px) {
+  .helios-compact-progress-meta { flex-wrap: wrap; gap: 2px 12px; }
+  .helios-compact-progress ol { grid-auto-columns: minmax(68px, 1fr); }
+}
+`

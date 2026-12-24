@@ -7,10 +7,12 @@ import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/clie
 import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { runSnapshotSchema, type RunSnapshot } from '../domain.js'
+import { commandWithRunId } from '../format.js'
 import { activityPageSchema, type ActivityPage, type ActivityQuery } from '../activity.js'
 import { pilotReportSchema, type PilotQuery, type PilotReport } from '../pilot.js'
 import { effortReportSchema, type EffortQuery, type EffortReport } from '../effort.js'
@@ -29,6 +31,7 @@ import {
 } from './session-inputs.js'
 import { ensureThemedControlStyles } from './theme.js'
 import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from './run-center.js'
+import { ArtifactOpen, sessionFileAddress, type OpenArtifact } from './artifact-open.js'
 
 export { HeliosRunCard, HeliosRunCardContent, runNodeDefinition } from './run-card.js'
 export { RunCenterHeader, RunCenterStore, RunCenterView } from './run-center.js'
@@ -58,7 +61,7 @@ interface HeliosRemote {
   discoverRepositories(query: { root: string }): Promise<RemoteResult<{ repositories: RecentRepository[]; warnings: string[] }>>
 }
 
-export const inject = ['slots', 'uiConversation', 'uiWorkspace', 'remote', 'remote.commands', 'remote.directoryPicker', 'configForms', 'locale']
+export const inject = ['slots', 'uiConversation', 'uiWorkspace', 'sidebarRight', 'remote', 'remote.commands', 'remote.directoryPicker', 'configForms', 'locale']
 
 interface HeliosHeroOptionsProps {
   sessionId: string
@@ -151,6 +154,14 @@ export function apply(ctx: Context): void {
   const loadFileDiff = async (sessionId: string, runId: string, sourcePath: string, path: string) => {
     if (!heliosRemote) throw new Error(t('center.error.remoteUnavailable'))
     return unwrap(await heliosRemote.fileDiff(sessionId as SessionId, { runId, sourcePath, path }))
+  }
+  const openArtifact: OpenArtifact = async (sessionId, runId, stage, attempt) => {
+    const command = commandWithRunId(`/helios artifact ${stage} --path ${attempt}`, runId)
+    const path = (await executeText(sessionId, command)).trim()
+    if (!path || /[\r\n]/.test(path) || !(path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path))) {
+      throw new Error(t('card.output.openArtifactFailed'))
+    }
+    ctx.sidebarRight.openResource(sessionFileAddress(sessionId, path))
   }
   const directoryPicker = (ctx.remote as unknown as {
     directoryPicker?: {
@@ -275,13 +286,13 @@ export function apply(ctx: Context): void {
     name: 'conversation.chat.node',
     key: 'helios-run',
     locale: HELIOS_LOCALE,
-  }, (props: ChatNodeViewProps<'helios-run'>) => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...props, execute, loadFileDiff, t: props.t as unknown as HeliosTranslate & ChatNodeViewProps<'helios-run'>['t'] }))))
+  }, (props: ChatNodeViewProps<'helios-run'>) => createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(HeliosRunCard, { ...props, execute, loadFileDiff, t: props.t as unknown as HeliosTranslate & ChatNodeViewProps<'helios-run'>['t'] })))))
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'helios-runs',
     locale: HELIOS_LOCALE,
     label: () => t('nav.runCenter'),
-  }, (props: ConvViewProps & PropsRenderFactories & { sessionId: string; t: HeliosTranslate }) => createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, renderFactorySlot: props.renderFactorySlot, t: props.t }))))
+  }, (props: ConvViewProps & PropsRenderFactories & { sessionId: string; t: HeliosTranslate }) => createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: props.sessionId, driver: runCenterDriver, store: runCenterStore, renderFactorySlot: props.renderFactorySlot, t: props.t })))))
   ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'helios',

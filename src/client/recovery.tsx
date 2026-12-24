@@ -7,6 +7,8 @@ import { stageLabel } from './copy.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
 import { MarkdownArtifact } from './markdown.js'
+import { clarificationItems } from './run-card-attention.js'
+import { ArtifactOpenButton } from './artifact-open.js'
 
 function ReuseFacts({ execution, t }: { execution: StageExecution; t: HeliosTranslate }) {
   const repositories = execution.repositoryExecutions
@@ -55,6 +57,8 @@ export function StageRecoveryPanel({ run, onInspectStage, panelRef, renderFactor
   const location = kind === 'discarded' ? undefined : !run.repositoryTargets.length ? t('recovery.location.none') : t(direct ? 'recovery.location.original' : 'recovery.location.isolated')
   const question = kind === 'questions' || kind === 'target'
     ? run.stages[id]!.history.findLast(item => item.output)?.output?.artifact : undefined
+  const questionExecution = question ? run.stages[id]!.history.findLast(item => item.output) : undefined
+  const questions = question ? clarificationItems(questionExecution?.output?.summary ?? '', run.feedback ?? question) : []
   const error = run.error && kind !== 'baseline' && kind !== 'isolation' ? run.error : undefined
   return <section ref={panelRef} tabIndex={-1} aria-label={t(`recovery.${kind}.title`)} className="helios-notice" style={{
     display: 'grid', gap: 10, borderColor: tone(blocked ? theme.error : theme.warning, 24),
@@ -67,7 +71,14 @@ export function StageRecoveryPanel({ run, onInspectStage, panelRef, renderFactor
     <span>{t(`recovery.${kind}.body`, { count: 100, target: targetLabel(recovery, run, t) })}</span>
     {question ? <div style={{ padding: '10px 12px', borderRadius: theme.radiusMedium, background: theme.input }}>
       <strong>{t('recovery.questionsLabel')}</strong>
-      <MarkdownArtifact text={question} ariaLabel={t('recovery.questionsLabel')} renderFactorySlot={renderFactorySlot} />
+      {questions.length ? <ol className="helios-recovery-question-list">
+        {questions.map(item => <li key={item}>{item}</li>)}
+      </ol> : null}
+      {questionExecution ? <ArtifactOpenButton run={run} stageId={id} attempt={questionExecution.attempt} label={t('card.attention.openNote')} t={t} /> : null}
+      <details className="helios-details helios-recovery-preview">
+        <summary>{t('card.output.previewArtifact')}</summary>
+        <MarkdownArtifact text={question} ariaLabel={t('recovery.questionsLabel')} renderFactorySlot={renderFactorySlot} />
+      </details>
     </div> : null}
     <span style={{ color: theme.secondary }}>{stageLabel(t, id)}{' · '}{latest ? t('recovery.attempt', { attempt: latest.attempt }) : t('recovery.noAttempt')}</span>
     {location ? <span>{location}</span> : null}
