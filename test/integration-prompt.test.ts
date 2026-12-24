@@ -43,4 +43,17 @@ describe('conflict-fix prompt', () => {
     expect(prompt).toContain('最近一次 Git 输出:\n' + clipped)
     expect(prompt).not.toContain(rawOutput)
   })
+
+  it('uses resolved instructions and English context, including lookup failures', () => {
+    const run = makeRun({
+      role: 'fullstack',
+      externalContext: { command: 'rdc detail', status: 'failed', reason: 'remote unavailable', text: 'stale facts', fetchedAt: new Date().toISOString() },
+    })
+    const prompt = buildConflictFixPrompt(run, target, state, 'CUSTOM CONFLICT RULE', 'en')
+    expect(prompt).toContain('CUSTOM CONFLICT RULE')
+    expect(prompt).toContain('Working directory (Worktree)')
+    expect(prompt).toContain('Conflict files')
+    expect(prompt).toContain('Lookup failed: remote unavailable')
+    expect(prompt).not.toContain('原始任务')
+  })
 })

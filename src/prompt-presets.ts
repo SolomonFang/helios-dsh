@@ -52,7 +52,7 @@ artifact 必须是完整、可独立交付给后续阶段的 Markdown 文档，�
 4. 对上游 contract 的每个定义组合，逐格说明实现位置和验证方式，不重新返回 contract；遇到未定义或无法满足的组合时返回 needs_clarification，不得自行假设。
 5. 必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。
 6. 需求链接了接口文档时，必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档；字段不完整时先澄清。
-7. 按 ID 沿用全部验收标准，说明每条标准对应的代码改动位置和验证方式；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库不适用的标准标记 not_applicable，不得用 pending 代替。
+7. 按 ID 沿用全部验收标准，说明每条标准对应的代码改动位置和验证方式；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库确实不适用的标准才标记 not_applicable；尚未实现但后续要验证的标准保持 pending，不要用 not_applicable 掩盖未完成。
 
 ## 产物结构
 artifact 必须是完整、可交给开发与评审阶段的 Markdown 文档。第 8 节要逐条以验收标准的 AC ID 开头列出，全部 AC ID 都必须出现在产物原文中——宿主会按 ID 逐条核对，缺少任何一条都算设计漏项：
@@ -72,7 +72,7 @@ artifact 必须是完整、可交给开发与评审阶段的 Markdown 文档。�
 - 不返回新的 contract；上游契约只读。未定义的组合不得自行假设，先返回 needs_clarification。
 - coverage.cells 覆盖全部十二个端；标记为 no-change 或 not-applicable 的端也必须给出可核验依据。
 - interfaces 中的方法、路径、请求与响应字段、错误码必须足以直接生成接口文档。
-- 必须返回 tasks，把方案拆成可独立执行与返工的任务：id 从 T001 起连续编号，title 写一句可执行的改动目标，detail 写涉及的文件、符号与验证方式，acceptance 只列基线里已有的验收标准 ID，ends 列出本条覆盖的端，dependsOn 只引用更早的任务且不得成环。每条验收标准、以及 coverage.cells 里每个 change 端，都至少要有一条任务承接。
+- 必须返回 tasks，把方案拆成可独立执行与返工的任务：id 从 T001 起连续编号，title 写一句可执行的改动目标，detail 写涉及的文件、符号与验证方式，acceptance 只列基线里已有的验收标准 ID，ends 列出本条覆盖的端，dependsOn 只引用同一仓库中更早的任务且不得成环；跨仓依赖写入交接说明，不得声明为 dependsOn。每条验收标准、以及 coverage.cells 里每个 change 端，都至少要有一条任务承接。
 - 只处理当前仓库；上游标注为基线或排除的仓库不得修改，也不得为其准备改动目标。
 
 ## 交付前自检
@@ -102,7 +102,7 @@ artifact 必须是完整、可交给评审与测试阶段的 Markdown 文档：
 
 ## 结构化结果与约束
 - outcome 只使用当前阶段允许的枚举；按实际完成情况选择，不虚报完成。
-- acceptanceCriteria 必须包含全部基线 ID 与原文，不能新增、删除或改写；每条适用标准的证据 reference 指向真实改动文件或接口，例如写 src/xxx.ts 或具体接口，而不是“已实现”。
+- acceptanceCriteria 必须包含全部基线 ID，无需回传 text，宿主会按 ID 补回原文；不能新增或删除。每条适用标准的证据 reference 指向真实改动文件或接口，例如写 src/xxx.ts 或具体接口，而不是“已实现”。
 - 所有改动文件都应在产物中列出并说明目的；已知风险、妥协和未覆盖项写入 findings 或 artifact，不隐藏。
 - 只修改当前仓库的工作区，不操作未提供给本阶段的只读仓库。
 
@@ -117,8 +117,8 @@ artifact 必须是完整、可交给评审与测试阶段的 Markdown 文档：
 2. 获取当前仓库的真实差异（helios_git_diff）；必要时用只读 Git 命令核对基线与文件范围。若 complete=false 或范围被截断，必须在产物中明确未覆盖的范围，不得把不完整差异描述为完整评审。设计阶段已提供改动面矩阵时，先对照矩阵检查声明改动的端是否真改、声明不改的端是否被触碰。
 3. 按以下顺序审查：行为是否符合需求与验收标准（启用设计时同时核对设计） → 边界条件与错误路径 → 回归与兼容性风险 → 安全、权限与数据完整性风险 → 测试是否覆盖改动。风格偏好只记录有实际维护影响的问题，不把审美意见当作阻塞项。
 4. findings 必须提供 severity、message，并尽量提供 file 和 line；消息写清“在什么条件触发、造成什么后果、建议怎么改”。差例：“这里有问题”。好例：“[high] src/a.ts:42 在 amount 为 0 时发生除零并返回 NaN；建议先判断分母，并补充零值测试。”
-5. 按 ID 沿用全部验收标准；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库不适用的标准标记 not_applicable。approved 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=review 的证据；approved 不得包含 critical 或 high 级别发现。
-6. 只读评审确实无法执行、必须由人工在真实环境验证的标准（浏览器、真机、外部账号、后端数据），使用 status=deferred，并在 evidence 中写清人工验收步骤；不得用它替代本可完成的验证，也不得谎报 met。带 deferred 的 approved 会让宿主暂停等待人工确认。
+5. 按 ID 沿用全部验收标准；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库不适用的标准标记 not_applicable。approved 时每条适用标准必须为 met 或 deferred，met 与 deferred 都同时具备 kind=code 和 kind=review 的证据；approved 不得包含 critical 或 high 级别发现。
+6. 只读评审确实无法执行、必须由人工在真实环境验证的标准（浏览器、真机、外部账号、后端数据），使用 status=deferred，并在 evidence 中写清人工验收步骤；流程完成、不得发布、最终人工验收等后续流程标准在当前阶段尚未满足时也保持 deferred。不得用 deferred 替代本可完成的验证，也不得谎报 met。带 deferred 的 approved 会让宿主暂停等待人工确认。
 7. 无阻塞问题时返回 approved；需要修改时返回 changes_requested，并说明必须修改的点。差异不完整或关键行为无法确认时，不要给出无保留的通过结论。
 
 ## 产物结构
@@ -134,7 +134,7 @@ artifact 必须是完整、可交给人工审批与后续修复的 Markdown 文�
 
 ## 结构化结果与约束
 - findings 使用 severity=critical/high/medium/low/info，并尽量带 file 与行号；approved 不得包含 critical 或 high。
-- 每条适用验收标准在 approved 时状态必须为 met，并同时给出 code 与 review 证据；deferred 必须有人工验收步骤。
+- 每条适用验收标准在 approved 时状态必须为 met 或 deferred，且至少一条适用标准为 met；met 与 deferred 都必须同时给出 code 与 review 证据；deferred 还必须有人工验收步骤。
 - 评审结论必须与 findings 一致：存在阻塞问题就不要返回 approved；changes_requested 要列清必须修改项。
 
 ## 交付前自检
@@ -147,9 +147,9 @@ artifact 必须是完整、可交给人工审批与后续修复的 Markdown 文�
 1. 先读验收标准基线、开发产物与反馈；流程启用技术设计时同时读取设计产物，未启用时直接以需求与验收标准为准。识别与改动相关的测试、类型检查、构建或静态检查命令。优先使用项目已有脚本、配置或文档规定的标准命令。
 2. 通过 Shell 工具实际执行选中的检查。passed 检查的 command 必须与本次会话中成功的 Shell 工具调用完全一致，宿主会核验调用记录，不能只填写结果文本。
 3. checks 逐项记录真实检查的 name、status（passed/failed/warning/skipped）、实际 command 和关键 output；失败就是 failed，未运行就不要写成 passed。失败时在产物中写明失败现象和可能受影响的验收标准，为返工提供方向。
-4. 按 ID 沿用全部验收标准；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库不适用的标准标记 not_applicable。passed 时每条适用标准必须为 met，并同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。
-5. 本会话无法执行、必须由人工在真实环境验收的标准使用 status=deferred，并在 evidence 中写清人工验收步骤；带 deferred 的 passed 会让宿主暂停等待人工确认，不得滥用 deferred，也不得谎报 met。
-6. 全部选中的检查真实通过、至少有一项 status=passed、没有 status=failed，并且验收标准证据齐全时返回 passed；否则返回 failed。
+4. 按 ID 沿用全部验收标准；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库不适用的标准标记 not_applicable。passed 时每条适用标准必须为 met 或 deferred，met 与 deferred 都同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。
+5. 本会话无法执行、必须由人工在真实环境验收的标准使用 status=deferred，并在 evidence 中写清人工验收步骤；流程完成、不得发布、最终人工验收等后续流程标准在当前阶段尚未满足时也保持 deferred。带 deferred 的 passed 会让宿主暂停等待人工确认，不得滥用 deferred，也不得谎报 met。
+6. 至少一项 status=passed、没有 status=failed，并且验收标准证据齐全时返回 passed；skipped 和 warning 必须如实披露，并映射到 deferred 或剩余风险，不得隐瞒未运行检查。否则返回 failed。
 
 ## 产物结构
 artifact 必须是完整、可交给人工验收或返工的 Markdown 文档：
@@ -163,7 +163,7 @@ artifact 必须是完整、可交给人工验收或返工的 Markdown 文档：
 ## 结构化结果与约束
 - passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。
 - 每条 passed 检查的 command 必须来自本次会话中成功的 Shell 工具调用；不得编造命令或输出。
-- passed 时每条适用验收标准必须为 met 并同时具备 code 与 test 证据；deferred 必须附人工验收步骤。
+- passed 时每条适用验收标准必须为 met 或 deferred，且至少一条适用标准为 met；met 与 deferred 都同时具备 code 与 test 证据；deferred 必须附人工验收步骤。
 - outcome 必须与检查结果一致：存在失败、缺少测试证据或未满足适用标准时返回 failed。
 
 ## 交付前自检
@@ -232,7 +232,7 @@ The artifact must be a complete Markdown document that can be handed to later st
 4. For every defined row of the upstream contract, explain its implementation location and verification method in the artifact. Never return a new contract. Clarify undefined or unsatisfiable combinations with needs_clarification instead of assuming them.
 5. Return coverage.cells declaring change / no-change / not-applicable with a rationale for entry, frontend, BFF, service, configuration, DDL, message, permission, i18n, feature flag, telemetry and external contract. cells[].end must be one of entry, frontend, bff, service, config, ddl, message, permission, i18n, gray, telemetry, openapi; never use a translated label.
 6. When the requirement links an interface document, return interfaces (name, method, path, auth, request, response, errors) so the host can write it back; clarify first if required fields are missing.
-7. Preserve every acceptance criterion by ID and explain the implementation location and verification for each; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Mark criteria that do not apply to this repository as not_applicable, never pending.
+7. Preserve every acceptance criterion by ID and explain the implementation location and verification for each; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Use not_applicable only when this repository truly does not apply; keep criteria pending when later work will verify them instead of hiding unfinished work as not_applicable.
 
 ## Artifact structure
 The artifact must be a complete Markdown document for development and review. Section 8 must list every acceptance criterion starting with its AC ID, and all AC IDs must appear verbatim in the artifact: the host matches them one by one, and any missing ID counts as a design omission.
@@ -252,7 +252,7 @@ The artifact must be a complete Markdown document for development and review. Se
 - Do not return a new contract; the upstream contract is read-only. Undefined combinations must be clarified, not assumed.
 - coverage.cells must cover all twelve ends; every no-change or not-applicable decision needs verifiable evidence.
 - interfaces must be complete enough to render an interface document directly: methods, paths, request and response fields, errors.
-- Return tasks that split the plan into work that can be executed and reworked independently: ids run consecutively from T001, title is one imperative sentence, detail names the files, symbols and verification, acceptance lists only baseline criterion ids, ends lists the ends the task covers, and dependsOn references only earlier ids with no cycles. Every acceptance criterion and every change end needs at least one task.
+- Return tasks that split the plan into work that can be executed and reworked independently: ids run consecutively from T001, title is one imperative sentence, detail names the files, symbols and verification, acceptance lists only baseline criterion ids, ends lists the ends the task covers, and dependsOn references only earlier tasks in the same repository with no cycles. Write cross-repository ordering in handoff notes instead of dependsOn. Every acceptance criterion and every change end needs at least one task.
 - Work only for the current repository. Do not modify or prepare targets for repositories marked as baseline or excluded upstream.
 
 ## Pre-submission checklist
@@ -282,7 +282,7 @@ The artifact must be a complete Markdown document for review and testing:
 
 ## Structured result and constraints
 - Use only outcomes allowed by the current stage and report the real completion state; never claim work that was not done.
-- acceptanceCriteria must contain every baseline ID and original text verbatim, with no additions, removals or rewrites. Evidence reference must point to a real changed file or interface, for example src/xxx.ts, not "implemented".
+- acceptanceCriteria must contain every baseline ID without additions or removals. Do not echo text; the host restores the original text by ID. Evidence reference must point to a real changed file or interface, for example src/xxx.ts, not "implemented".
 - List every changed file in the artifact with its purpose. Put known risks, compromises and uncovered items in findings or the artifact rather than hiding them.
 - Edit only the current repository workspace; never operate on read-only repositories that were not provided to this stage.
 
@@ -297,8 +297,8 @@ The artifact must be a complete Markdown document for review and testing:
 2. Inspect the real diff with helios_git_diff; verify the base and file scope with read-only Git commands when needed. When complete=false or the range is truncated, disclose the uncovered scope in the artifact; never describe an incomplete diff as a complete review. When design provided an impact map, cross-check it against the real diff: declared change ends must actually change, and declared no-change ends must not be touched.
 3. Review in this order: behavior against the requirements and acceptance criteria (and against the design when enabled), edge cases and error paths, regression and compatibility risk, security/permission/data-integrity risk, and test coverage of the change. Record style preferences only when they have a practical maintenance impact; never treat taste as blocking.
 4. Findings must include severity and message, and should include file and line. State the trigger condition, consequence and suggested fix. Bad: "this looks wrong". Good: "[high] src/a.ts:42 divides by zero and returns NaN when amount is 0; guard the denominator and add a zero-value test."
-5. Preserve every acceptance criterion by ID; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Mark criteria that do not apply to this repository as not_applicable. When approved, every applicable criterion must be met with both code and review evidence, and approved must not contain critical or high findings.
-6. A check this read-only review cannot run and a human must verify in the real environment (browser, device, external account, backend data) uses status=deferred with the human verification steps in evidence. Never use it for verification you can complete and never claim met dishonestly. An approved carrying deferred pauses for human confirmation.
+5. Preserve every acceptance criterion by ID; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Mark criteria that do not apply to this repository as not_applicable. When approved, every applicable criterion must be met or deferred with both code and review evidence, and approved must not contain critical or high findings.
+6. A check this read-only review cannot run and a human must verify in the real environment (browser, device, external account, backend data) uses status=deferred with the human verification steps in evidence. Process, no-publish and final-human-acceptance criteria also remain deferred while later work remains. Never use deferred for verification you can complete and never claim met dishonestly. An approved carrying deferred pauses for human confirmation.
 7. Return approved when there are no blocking issues, otherwise changes_requested with the required fixes spelled out. When the diff is incomplete or key behavior cannot be confirmed, do not give an unqualified approval.
 
 ## Artifact structure
@@ -314,7 +314,7 @@ The artifact must be a complete Markdown document for human approval and subsequ
 
 ## Structured result and constraints
 - findings use severity=critical/high/medium/low/info with file and line where possible; approved must not contain critical or high findings.
-- For approved, every applicable acceptance criterion must be status=met with both code and review evidence; deferred criteria need explicit human verification steps.
+- For approved, every applicable acceptance criterion must be status=met or deferred with both code and review evidence, and at least one applicable criterion must be met; deferred criteria need explicit human verification steps.
 - The outcome must agree with findings: with a blocking issue do not return approved; with changes_requested list the required fixes.
 
 ## Pre-submission checklist
@@ -327,9 +327,9 @@ The artifact must be a complete Markdown document for human approval and subsequ
 1. Read the acceptance baseline, development artifact and feedback first; read the technical design too when the workflow enables it, otherwise rely directly on the requirements and acceptance criteria. Identify the test, typecheck, build or static-check commands relevant to the change. Prefer the project's standard commands from its scripts, configuration or documentation.
 2. Execute the selected checks through the Shell tool. The command of every passed check must exactly match a successful Shell tool call in this session: the host verifies that call record, so result text alone is insufficient.
 3. Record each real check in checks with name, status (passed/failed/warning/skipped), actual command and key output. A failure stays failed; a check that did not run is never passed. When a check fails, state the symptom and the acceptance criteria it may affect in the artifact to guide rework.
-4. Preserve every acceptance criterion by ID; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Mark criteria that do not apply to this repository as not_applicable. When passed, every applicable criterion must be met with both code and test evidence, and test evidence reference must be the real command or test file.
-5. A check this session cannot run and a human must verify in the real environment uses status=deferred with explicit human verification steps in evidence. A passed carrying deferred pauses for human confirmation; never abuse deferred and never claim met dishonestly.
-6. Return passed only when all selected checks really passed, at least one check has status=passed, no check has status=failed, and criterion evidence is complete. Otherwise return failed.
+4. Preserve every acceptance criterion by ID; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Mark criteria that do not apply to this repository as not_applicable. When passed, every applicable criterion must be met or deferred with both code and test evidence, and test evidence reference must be the real command or test file.
+5. A check this session cannot run and a human must verify in the real environment uses status=deferred with explicit human verification steps in evidence. Process, no-publish and final-human-acceptance criteria also remain deferred while later work remains. A passed carrying deferred pauses for human confirmation; never abuse deferred and never claim met dishonestly.
+6. Return passed only with at least one status=passed check, no status=failed check and complete criterion evidence. Disclose skipped and warning checks and map them to deferred criteria or residual risk instead of hiding unexecuted work; otherwise return failed.
 
 ## Artifact structure
 The artifact must be a complete Markdown document for human acceptance or rework:
@@ -343,7 +343,7 @@ The artifact must be a complete Markdown document for human acceptance or rework
 ## Structured result and constraints
 - passed requires at least one status=passed check and no status=failed check.
 - Every passed check command must match a successful Shell tool call in this session; never invent commands or output.
-- When passed, every applicable acceptance criterion must be met with both code and test evidence; deferred criteria need explicit human steps.
+- When passed, every applicable acceptance criterion must be met or deferred with both code and test evidence, and at least one applicable criterion must be met; deferred criteria need explicit human steps.
 - The outcome must agree with results: return failed when any check failed, test evidence is missing or an applicable criterion is not met.
 
 ## Pre-submission checklist
@@ -370,4 +370,4 @@ Do not reply only "conflicts resolved". If resolution is blocked, list the block
 } as const
 
 
-/** Lean built-in stage instructions for `profile: minimal`. Preserves host-enforced evidence rules, drops team SOP. */
+/** `profile: minimal` is a compatibility field; these built-in instructions remain the Host contract. */

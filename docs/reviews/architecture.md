@@ -6,6 +6,13 @@
 
 [运行指标](../../src/activity-metrics.ts)按全部历史事实汇总，与[证据时间线](../../src/client/activity.tsx)当前页共享读快照。待办计时、审批中断与交付结果和运行版本在同一写事务提交，历史查询不改变交付资格。
 
+## P4-7 复审：提示词与执行边界的一致性
+
+- `evidence.reference` 上限为 2000 字符，detail 等其他上限保持原值。`OUTPUT_LIMITS` 是共享常量，Zod 为最终强校验；DSH enforced JSON Schema 不支持 `maxLength`，所以 description 和 prompt 负责事前告知，stage-output 对 reference 超长给出定位/日志分流 hint，不静默截断。
+- 评审/测试 approved/passed 的适用标准为 met 或 deferred，deferred 也必须有相应证据；至少一条 met，且 deferred 的通过结论触发人工门禁。默认澄清只有 answered 才能称为人工决定，诊断/反馈中的命令只读不可直接执行。旧 contract 使用与 acceptanceBaseline 相同的时间选择器。
+- 冲突修复传递 resolved instructions 和运行语言，并只 stage 冲突路径，避免 `git add -A` 带入额外产物。聚合或阶段门禁失败时不再复用全部成功分仓输出；只有真实存在失败分仓时才复用其他成功分仓。跨仓 dependsOn fail-closed，防止并发开发吞掉依赖。
+- 仍需区分结构化自报证据与机器证明：passed Shell 检查绑定真实 Host verification，但 AC code/review/test 引用和跨端 read/grep 尚无统一机器绑定。不要把长度或提示词一致性误称为完整证据验证。
+
 ## P4-6 复审：先封锁并发写入，再验收真实环境
 
 - 复审发现原目录阶段执行、交付合并、回滚和 Host 卸载恢复可能交错，不能仅靠 session 队列或 SQLite CAS。新增 `git_repository_locks`，以 Git common dir 锁定同一仓库的不同工作树；外部副作用前取得锁，清理和状态保存后释放。`RunStore.close()` 拒绝活动写锁，运行卸载等待阶段与交付操作完成。

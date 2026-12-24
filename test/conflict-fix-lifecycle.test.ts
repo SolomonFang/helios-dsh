@@ -20,23 +20,27 @@ it('disposes an unresponsive conflict child before releasing its write lock', as
     releaseRepositoryLocks: (lock: { keys: readonly string[] }) => { for (const key of lock.keys) locks.delete(key) },
   } as unknown as RunStore
   const dispose = vi.fn(async () => {})
+  let activationPrompt = ''
   const ctx = {
     logger: { warn: vi.fn() },
     agents: { get: () => undefined },
     on: () => () => true,
     subagents: {
-      startActivation: vi.fn(async () => ({
-        childId: 'child-a',
-        result: new Promise(() => {}),
-        dispose,
-      })),
+      startActivation: vi.fn(async (options: { prompt: Array<{ text: string }> }) => {
+        activationPrompt = options.prompt.map(part => part.text).join('\n')
+        return {
+          childId: 'child-a',
+          result: new Promise(() => {}),
+          dispose,
+        }
+      }),
     },
   } as unknown as Context
   const host: DeliveryOperationsHost = {
     ctx,
     store,
     language: () => 'en',
-    config: () => ({ agents: { development: { description: 'dev', instructions: '', preset: 'helios-development', backend: 'spawn', timeoutMs: 20 } } } as unknown as ResolvedConfig),
+    config: () => ({ agents: { development: { description: 'dev', instructions: 'CUSTOM CONFLICT RULE', preset: 'helios-development', backend: 'spawn', timeoutMs: 20 } } } as unknown as ResolvedConfig),
     workspaceFor: () => '/source',
     isStopping: () => false,
     serialized: async (_agent, operation) => operation(),
@@ -45,6 +49,8 @@ it('disposes an unresponsive conflict child before releasing its write lock', as
   }
   const ops = new DeliveryOperations(host)
   await ops.fix({} as Agent, run.id, deliveryTokenFor(run))
+  expect(activationPrompt).toContain('CUSTOM CONFLICT RULE')
+  expect(activationPrompt).toContain('Working directory (Worktree)')
   expect(ops.hasActiveFix(run.id)).toBe(true)
   await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1))
   await ops.close()

@@ -91,8 +91,7 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
   // Each repository designs its own breakdown with ids starting at T001, so a
   // multi-repository design has to be renumbered into one ledger. Dependencies
   // are remapped inside the repository that declared them; a dependency that
-  // crosses repositories cannot be expressed and is reported instead of dropped
-  // silently.
+  // crosses repositories fails closed rather than being silently dropped.
   const tasks: PlanTask[] = []
   const taskWarnings: string[] = []
   let taskSequence = 0
@@ -104,10 +103,9 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
       const dependsOn = task.dependsOn.flatMap(dependency => {
         const mapped = renamed.get(dependency)
         if (mapped) return [mapped]
-        taskWarnings.push(zh
-          ? `任务 ${task.id}（${execution.sourcePath}）依赖其他仓库的任务 ${dependency}，跨仓库依赖无法表达，已忽略。`
-          : `Task ${task.id} (${execution.sourcePath}) depends on ${dependency} from another repository; cross-repository dependencies cannot be expressed and were dropped.`)
-        return []
+        throw new Error(zh
+          ? `任务 ${task.id}（${execution.sourcePath}）依赖其他仓库的任务 ${dependency}；跨仓库依赖不会被执行或静默丢弃，请改为同仓依赖并写入交接说明。`
+          : `Task ${task.id} (${execution.sourcePath}) depends on ${dependency} from another repository; cross-repository dependencies cannot be dropped. Use same-repository dependsOn and document cross-repository ordering in handoff notes.`)
       })
       tasks.push({
         ...task,

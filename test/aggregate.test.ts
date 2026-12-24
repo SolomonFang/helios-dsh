@@ -211,16 +211,14 @@ describe('aggregateRepositoryOutputs', () => {
     expect(warnings).toEqual([])
   })
 
-  it('reports a dependency that no repository in the run can satisfy', () => {
-    const { output, warnings } = aggregateRepositoryOutputs([
+  it('rejects a cross-repository dependency instead of silently dropping it', () => {
+    expect(() => aggregateRepositoryOutputs([
       execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', tasks: [{ id: 'T001', title: 'a' }] }),
       execution('/repo/b', {
         outcome: 'completed', summary: 'b', artifact: 'B',
         tasks: [{ id: 'T001', title: 'b', dependsOn: ['T009'] }],
       }),
-    ])
-    expect(warnings.some(warning => warning.includes('跨仓库'))).toBe(true)
-    expect(output.tasks?.[1]?.dependsOn).toEqual([])
+    ])).toThrow(/cross-repository|跨仓库/)
   })
 
   it('keeps the review gap ledger through aggregation', () => {

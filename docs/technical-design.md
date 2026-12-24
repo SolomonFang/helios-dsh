@@ -93,6 +93,13 @@ requirements → design → [人工批准] → development → review → testin
 - 冲突修复控制器和仓库锁保留到 child `activation.dispose()`、结果结算和状态持久化完成，不能在 timeout 后让旧 child 继续写或覆盖新 attempt。`StageExecutor` 同时比较 `taskPlanHash`，改任务计划时禁用仓库和批次复用；相同计划仍按原修订和验证策略复用。
 - 文件系统与 Git 锁不提供跨进程机器沙箱，也不阻止用户直接编辑仓库。它是 Helios 操作之间的互斥与恢复边界，不是对所有外部写入的所有权证明。
 
+### 提示词与结构化输出契约
+
+- `OUTPUT_LIMITS` 共享模型文本上限：`evidence.reference` 为 2000 字符，`evidence.detail` 为 2000，`checks.output` 为 12000，其他上限不因一个失败样本普调。reference 只保存定位信息，日志节选放 `checks.output`，完整长说明放 `artifact`。
+- DSH 的 enforced JSON Schema 不支持 `maxLength`，因此 `config.ts` 用 description 告知字段预算，`prompt.ts` 对所有阶段和自定义 preset 明示常用上限，`stage-output.ts` 对超长 reference 提供重试 hint；Zod 仍负责最终拒绝，不能静默截断。
+- 评审 approved 和测试 passed 的适用标准为 met 或 deferred，deferred 仍需对应证据并触发人工门禁，至少一条适用标准为 met。只有 answered 的澄清才能称为人工决定，诊断中的命令只读不可直接执行。
+- 冲突修复使用 resolved instructions 和运行语言，只 stage 冲突路径。聚合/门禁失败不得复用全部成功分仓输出；跨仓 dependsOn fail-closed。模型自报的 AC/跨端证据与 Host verification 的机器绑定仍是不同层级，后续需独立加强。
+
 ## 4. 数据模型（RunSnapshot）
 
 | 字段 | 说明 |

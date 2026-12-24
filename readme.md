@@ -166,6 +166,7 @@ dsh plugin --profile web add "$PWD"
 - **开发前一致性检查与需求质量清单**：设计批准后进入开发前按需求基线核对 AC 落地、契约维度覆盖；质量清单把缺口归属为「宿主判定」或「评审者确认」，未确认项写入批准决定记录。
 - **接口契约冻结与回写**：批准设计时冻结契约 hash 与文档 revision，并按 `publish.mode` 回写接口文档；支持 `preview`（仅预览不写外部文档）、`append`、`update`，读回校验失败自动恢复写前快照并再次读回。
 - **评审交叉核对与返工缺口台账**：拿改动面核对真实 diff；敏感文件未披露、diff 缺失或截断直接阻塞评审。评审要求修改必须列出可追溯到 AC / 任务 / 端的缺口（`GAP-001` 起），下一轮开发按缺口返工，评审通过后清空。
+- **结构化证据的长度与分流**：`evidence.reference` 只放文件、接口、命令或测试产物定位，最多 2000 字符；`evidence.detail` 最多 2000，`checks.output` 最多 12000。日志节选放 `checks.output`，长说明放 `artifact`，不要把整段日志塞进 reference。评审/测试的适用标准可以是 met 或 deferred，deferred 也要证据，且至少一条适用标准为 met。
 - **分批开发与断点复用**：任务数超过 `batches.maxTasks` 时按依赖确定性分批执行并打检查点提交；失败/澄清恢复按任务集合和验证策略条件复用已完成批次，评审/测试返工只重跑受影响任务及其后继。
 - **项目原则门禁**：`forbidden-paths`、`max-changed-files`、`publish-required` 三类宿主可判定规则，启动时冻结进快照，评审时按真实 diff 检查。
 - **执行授权信任门禁**：项目 `.helios.yml` 声明的外部命令、CLI 与仓库扫描根必须经 `/helios trust --accept` 按值哈希授权后才生效。

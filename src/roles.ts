@@ -135,7 +135,7 @@ export function roleGuidance(role: UserRole, stage: RoleStage, language: HeliosL
   return [copy.heading, copy.scope, `${copy.focusLabel}${focus}`].join('\n')
 }
 
-/** Role context for conflict fixing; exported helper, not currently wired into the conflict-fix prompt. */
+/** Role context for conflict fixing; injected by integration.ts. */
 export function roleConflictGuidance(role: UserRole, language: HeliosLanguage): string {
   return roleGuidance(role, 'conflict', language)
 }

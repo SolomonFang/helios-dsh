@@ -102,17 +102,19 @@ export class StageExecutor {
     entry.controller.signal.throwIfAborted()
     const previousRepository = previousExecution?.repositoryExecutions.find(item => item.sourcePath === target.sourcePath)
     const samePlan = previousExecution?.taskPlanHash === execution.taskPlanHash
+    const hasFailedRepository = previousExecution?.repositoryExecutions.some(item => item.status === 'failed') ?? false
+    const canReuse = previousExecution?.status !== 'failed' || hasFailedRepository
     const conflictingOutcomes = previousExecution?.error?.startsWith('Repositories returned conflicting outcomes:') ?? false
     // Missing aggregate L4 evidence can pause a stage even though every
     // repository returned successfully. Reusing them would repeat that failure.
     const freshVerification = execution.risk?.level === 'L4' && isTestingStage(stageId, profile.preset, definition.kind)
-    const resumeCompleted = samePlan && !freshVerification && previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
+    const resumeCompleted = samePlan && hasFailedRepository && !freshVerification && previousExecution?.status === 'failed' && !conflictingOutcomes && previousRepository?.status === 'completed'
     // Tasks without an explicit repository may affect any target, so only a
     // definitely unrelated task set lets this repository reuse its result.
     const affectedForRepository = affectedTasks
       ? run.tasks.some(task => affectedTasks.has(task.id) && (!task.repository || task.repository === target.sourcePath))
       : undefined
-    const skipUnaffected = isDevelopmentStage(stageId, profile.preset, definition.kind)
+    const skipUnaffected = canReuse && isDevelopmentStage(stageId, profile.preset, definition.kind)
       && previousExecution?.output?.outcome === 'completed'
       && affectedForRepository === false
     let reusableExecution = previousExecution
@@ -242,6 +244,7 @@ export class StageExecutor {
   ): Promise<StageOutput> {
     const agent = entry.parent
     const samePlan = previousExecution?.taskPlanHash === execution.taskPlanHash
+    const canReuse = previousExecution?.status !== 'failed' || previousExecution.repositoryExecutions.some(item => item.status === 'failed')
     const total = plan.batches.length
     const completed: BatchOutput[] = []
     const progress: BatchProgress[] = []
@@ -280,7 +283,7 @@ export class StageExecutor {
         && item.output,
       ) : undefined
       const unaffected = affectedTasks !== undefined && !taskIds.some(id => affectedTasks.has(id))
-      if (previous?.output && (resumePrevious || unaffected)) {
+      if (previous?.output && canReuse && (resumePrevious || unaffected)) {
         const now = new Date().toISOString()
         completed.push({ batch, output: previous.output, ...(previous.commit ? { commit: previous.commit } : {}) })
         progress.push({ index: batch.index, taskIds, ...(previous.commit ? { commit: previous.commit } : {}) })

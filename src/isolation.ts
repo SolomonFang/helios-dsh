@@ -639,12 +639,14 @@ export async function isRebasedDeliveryHead(cwd: string, targetHead: string, hea
 export interface ContinueRebaseOptions {
   /** Rebase target recorded before the rebase; the delivery commits must sit on it. */
   expectedBase?: string
+  /** Conflict-fix only: stage these paths instead of every worktree change. */
+  paths?: readonly string[]
 }
 
 /**
  * Stage whatever the conflict fix produced and continue the pending rebase.
  *
- * The unresolved check runs before `git add -A` on purpose: staging clears the
+ * The unresolved check runs before `git add` on purpose: staging clears the
  * unmerged index entries, so checking afterwards can never fail.
  */
 export async function continueRepositoryRebase(target: RepositoryTarget, options: ContinueRebaseOptions = {}): Promise<RebaseResult> {
@@ -683,9 +685,14 @@ export async function continueRepositoryRebase(target: RepositoryTarget, options
       }
     }
   }
-  // The child agent edits files but does not stage them; mark every path resolved
-  // before continuing the rebase.
-  const staged = await gitResult(target.path, ['add', '-A'])
+  // The child agent edits files but does not stage them; a conflict fix may
+  // stage only its declared conflict paths, never unrelated worktree changes.
+  if (options.paths && !options.paths.length) {
+    return { status: 'failed', conflicts: [], output: '', message: 'No conflict paths were supplied for the conflict fix; nothing was continued.' }
+  }
+  const staged = options.paths
+    ? await gitResult(target.path, ['add', '--', ...options.paths])
+    : await gitResult(target.path, ['add', '-A'])
   if (!staged.ok) {
     return {
       status: 'failed',

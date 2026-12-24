@@ -52,6 +52,16 @@ P3 之后的问题不再是没有指标，而是日常交付者每次找待办�
 
 **扩展场景仍未完成：** 浅色主题、真实读屏、真实 500+ 数据、慢外部查询和两个独立 DSH Host 的并发未通过。临时 Git/SQLite 的双 Store 故障注入不是两个独立 DSH 进程的验收。
 
+### P4-7 提示词与输出契约复审
+
+逐份审查了 `prompt.ts`、`prompt-presets.ts`、`config.ts`、`roles.ts`、风险/批次/角色指引、`cordis.patch.yml` 和冲突修复调用链，并对照 Host 门禁。已修正默认假设冒充人工确认、met/deferred 冲突、开发回传原文矛盾、诊断命令注入、旧 contract、skipped/warning 规则、至少一条 met 的说明、跨仓 dependsOn 被丢弃、冲突修复自定义/英文提示丢失，以及非 owner 字段的提交说明。
+
+`evidence.reference` 上限从 1000 调整为 **2000 字符**，与真实 command 上限一致；`evidence.detail` 仍为 2000，`checks.output` 仍为 12000，其他上限不普调。Zod 继续强校验，DSH 不支持 `maxLength`，因此通过共享常量、Schema description、双语 prompt 和超长重试 hint 事前告知模型。reference 只放定位信息，日志去 checks.output，长说明去 artifact。
+
+执行侧同步修正：冲突修复实际使用 resolved instructions 和运行语言，只 stage 冲突路径；聚合/阶段门禁失败不再复用全部成功分仓输出；跨仓 dependsOn fail-closed，避免按仓并发吞掉顺序。需求 persona 的附件下载只允许指定临时目录。
+
+**边界与后续：** AC 的 code/review/test 证据大部分仍是模型结构化自报，只有 passed Shell 检查可靠绑定 Host verification；跨端 read/grep、所有 code diff 和 test reference 的全面机器绑定仍需单独设计。全 deferred/全 N/A 仓库仍需至少一条 met，提示已明确人工验收路径，未伪造完成路线。未映射 AC 每批返回的措辞和默认假设路线属于后续产品取舍。本轮全量检查为 110 个测试文件、1098 项测试通过，构建、市场和打包检查均通过。
+
 ### 后续优先级（待实测或实施）
 
 1. **P4-2 待验证**：让新用户在陌生仓库完成第一次交付，观察能否找到状态入口、解释隔离风险，在不读配置说明时识别错误基线。自动化测试不能回答这些问题。

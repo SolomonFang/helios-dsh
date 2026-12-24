@@ -1320,6 +1320,46 @@ workflows:
     for (const activation of activationOptions.slice(-2)) expect(JSON.stringify(activation.prompt)).toContain(feedback)
   })
 
+  it('does not reuse all completed repositories after an aggregate failure', async () => {
+    const sibling = join(root, 'sibling')
+    mkdirSync(sibling)
+    writeProjectConfig(`repositoryRoots: [../sibling]
+workflows:
+  assess:
+    entry: requirements
+    stages:
+      requirements:
+        agent: requirements
+        outcomes: [completed]
+        on: {completed: classify}
+      classify:
+        agent: design
+        outcomes: [ready, blocked]
+        on: {ready: '@complete', blocked: '@fail'}
+        maxVisits: 1
+`)
+    initRepository()
+    initRepository(sibling)
+    const criterion = (text: string) => [{ id: 'AC-001', text, status: 'met', evidence: [] }]
+    const endpoint = (type: string) => ({ name: 'invoice', method: 'POST', path: '/invoice', auth: 'none', request: [], response: [{ name: 'code', type }], errors: [], callers: [] })
+    const first = { ...completed(), outcome: 'ready', acceptanceCriteria: criterion('same'), interfaces: [endpoint('string')] }
+    const second = { ...completed(), outcome: 'ready', acceptanceCriteria: criterion('same'), interfaces: [endpoint('number')] }
+    const fixed = { ...completed(), outcome: 'ready', acceptanceCriteria: criterion('same'), interfaces: [endpoint('string')] }
+    setup({ requirements: [{ ...completed(), repositoryPaths: [workspace, sibling], repositoryRoles: changeRoles(workspace, sibling) }], design: [first, second, fixed, fixed] })
+    const run = await startTestRun(service!, agent, 'resolve aggregate conflict', 'assess')
+    const paused = await waitFor(run.id, r => r.status !== 'running')
+    expect(paused.status).toBe('paused')
+    expect(paused.error).toContain('Conflicting interface contract')
+    expect(paused.stages.classify!.history[0]!.repositoryExecutions.every(item => item.status === 'completed')).toBe(true)
+
+    await service!.resume(agent, 'Recheck both aggregate outputs with fresh evidence.', run.id)
+    const done = await waitFor(run.id, r => r.status !== 'running')
+    expect(done.status).toBe('completed')
+    expect(done.stages.classify!.history[1]!.repositoryExecutions.every(item => item.reusedFromAttempt === undefined)).toBe(true)
+    expect(calls.filter(id => id === 'design')).toHaveLength(4)
+    for (const activation of activationOptions.slice(-2)) expect(JSON.stringify(activation.prompt)).toContain('Recheck both aggregate outputs')
+  })
+
   it('reuses a completed repository when a sibling activation fails', async () => {
     const sibling = join(root, 'sibling')
     mkdirSync(sibling)

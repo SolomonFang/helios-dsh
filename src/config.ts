@@ -23,6 +23,7 @@ import {
   type WorkflowStage,
 } from './domain.js'
 import { DEFAULT_AGENT_INSTRUCTIONS } from './prompt-presets.js'
+import { OUTPUT_LIMITS } from './output-limits.js'
 import { projectAgentOverrides, projectExecution, trustStorePath, untrustedExecution, type ProjectExecution } from './trust.js'
 
 export const DEFAULT_STAGE_TIMEOUT_MS = 1800000
@@ -359,6 +360,7 @@ export function loadResolvedConfig(cwd: string, explicitPath?: string, language:
  * of learning it from a rejected parse.
  */
 const SLUG_HINT = 'Lowercase ASCII slug: only a-z, 0-9 and hyphens, starting with a letter, at most 32 characters (for example order-status). Put the human-readable label, including Chinese text, in name.'
+const bounded = (text: string, limit: number): string => `${text} Maximum ${limit} characters.`
 
 export interface OutputSchemaScope {
   /** Include the decision-table contract owned by requirements. */
@@ -375,8 +377,8 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
     additionalProperties: false,
     properties: {
       outcome: { type: 'string', enum: outcomes },
-      summary: { type: 'string' },
-      artifact: { type: 'string' },
+      summary: { type: 'string', description: bounded('Short factual stage summary.', OUTPUT_LIMITS.summary) },
+      artifact: { type: 'string', description: bounded('Complete Markdown handoff, not only a summary.', OUTPUT_LIMITS.artifact) },
       findings: {
         type: 'array',
         items: {
@@ -384,8 +386,8 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           additionalProperties: false,
           properties: {
             severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low', 'info'] },
-            message: { type: 'string' },
-            file: { type: 'string' },
+            message: { type: 'string', description: bounded('Actionable finding with trigger, consequence and suggested fix.', OUTPUT_LIMITS.findingMessage) },
+            file: { type: 'string', description: bounded('Relevant source file path.', OUTPUT_LIMITS.findingFile) },
             line: { type: 'integer' },
             repository: { type: 'string' },
           },
@@ -399,10 +401,10 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           type: 'object',
           additionalProperties: false,
           properties: {
-            name: { type: 'string' },
+            name: { type: 'string', description: bounded('Concise check name.', OUTPUT_LIMITS.checkName) },
             status: { type: 'string', enum: ['passed', 'failed', 'warning', 'skipped'] },
-            command: { type: 'string' },
-            output: { type: 'string' },
+            command: { type: 'string', description: bounded('Exact successful Shell command for a passed check.', OUTPUT_LIMITS.checkCommand) },
+            output: { type: 'string', description: bounded('Key command output only; do not paste a full unbounded log.', OUTPUT_LIMITS.checkOutput) },
             repository: { type: 'string' },
           },
           required: ['name', 'status'],
@@ -411,7 +413,7 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
       },
       repositoryPaths: {
         type: 'array',
-        items: { type: 'string' },
+        items: { type: 'string', description: bounded('Absolute change-repository path.', OUTPUT_LIMITS.repositoryPath) },
         default: [],
         description: 'Repositories that later stages must change. Include only change targets; put read-only baseline, counterpart or otherwise unchanged repositories in repositoryExclusions, never here.',
       },
@@ -423,7 +425,7 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           type: 'object',
           additionalProperties: false,
           properties: {
-            path: { type: 'string' },
+            path: { type: 'string', description: bounded('Absolute repository path.', OUTPUT_LIMITS.repositoryPath) },
             role: { type: 'string', enum: ['change', 'baseline', 'excluded'] },
           },
           required: ['path', 'role'],
@@ -437,9 +439,9 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           type: 'object',
           additionalProperties: false,
           properties: {
-            path: { type: 'string' },
-            reference: { type: 'string', description: 'Concrete file, interface or symbol read; when the task provides anchors, include at least one of them.' },
-            detail: { type: 'string', description: 'What the comparison showed, including the observed difference or the no-difference conclusion.' },
+            path: { type: 'string', description: bounded('Absolute counterpart repository path.', OUTPUT_LIMITS.repositoryPath) },
+            reference: { type: 'string', description: bounded('Concrete file, interface or symbol read; when the task provides anchors, include at least one of them.', OUTPUT_LIMITS.comparisonReference) },
+            detail: { type: 'string', description: bounded('What the comparison showed, including the observed difference or the no-difference conclusion.', OUTPUT_LIMITS.comparisonDetail) },
           },
           required: ['path', 'reference', 'detail'],
         },
@@ -452,8 +454,8 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           type: 'object',
           additionalProperties: false,
           properties: {
-            path: { type: 'string' },
-            reason: { type: 'string', description: 'Why this repository is not a change target, citing concrete evidence rather than a generic statement.' },
+            path: { type: 'string', description: bounded('Absolute baseline or excluded repository path.', OUTPUT_LIMITS.repositoryPath) },
+            reason: { type: 'string', description: bounded('Why this repository is not a change target, citing concrete evidence rather than a generic statement.', OUTPUT_LIMITS.exclusionReason) },
           },
           required: ['path', 'reason'],
         },
@@ -537,12 +539,12 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           additionalProperties: false,
           properties: {
             id: { type: 'string', description: 'Sequential task id in the T001 form.' },
-            title: { type: 'string', description: 'One imperative sentence describing the change.' },
-            detail: { type: 'string', description: 'Files, symbols and the verification for this task.' },
+            title: { type: 'string', description: bounded('One imperative sentence describing the change.', OUTPUT_LIMITS.taskTitle) },
+            detail: { type: 'string', description: bounded('Files, symbols and the verification for this task.', OUTPUT_LIMITS.taskDetail) },
             acceptance: { type: 'array', items: { type: 'string' }, description: 'Acceptance criterion ids this task discharges, copied verbatim from the baseline.' },
             ends: { type: 'array', items: { type: 'string' }, description: 'Ends from coverage.cells this task touches; required for every cell marked change.' },
             repository: { type: 'string', description: 'Change repository this task belongs to, when the run has more than one.' },
-            dependsOn: { type: 'array', items: { type: 'string' }, description: 'Task ids that must finish first; must reference earlier ids and form no cycle.' },
+            dependsOn: { type: 'array', items: { type: 'string' }, description: 'Task ids that must finish first in the same repository; reference earlier ids and form no cycle. Cross-repository ordering belongs in handoff notes, not dependsOn.' },
           },
           required: ['id', 'title'],
         },
@@ -560,8 +562,8 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
               description: 'missing: the artifacts ask for it and it is absent. partial: present but incomplete or unverified. contradicts: the delivery does something the artifacts rule out. unrequested: extra work the artifacts never asked for.',
             },
             severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low', 'info'] },
-            source: { type: 'string', description: 'Where the promise lives: an AC id from the baseline, a task id, coverage:<end>, or spec:/plan: followed by the artifact section.' },
-            detail: { type: 'string', description: 'What is missing or wrong, and what evidence shows it; specific enough to act on without re-reading the whole artifact.' },
+            source: { type: 'string', description: bounded('Where the promise lives: an AC id from the baseline, a task id, coverage:<end>, or spec:/plan: followed by the artifact section.', OUTPUT_LIMITS.gapSource) },
+            detail: { type: 'string', description: bounded('What is missing or wrong, and what evidence shows it; specific enough to act on without re-reading the whole artifact.', OUTPUT_LIMITS.gapDetail) },
           },
           required: ['kind', 'source', 'detail'],
         },
@@ -572,9 +574,9 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           type: 'object',
           additionalProperties: false,
           properties: {
-            id: { type: 'string', description: 'Stable criterion id such as AC-001; every later stage must reuse it verbatim.' },
-            text: { type: 'string', description: 'Requirements must give the full text. Later stages may omit it: the host re-attaches the baseline text for the same id, so report only the status and evidence.' },
-            status: { type: 'string', enum: ['pending', 'met', 'unmet', 'not_applicable', 'deferred'], description: 'pending until verified; met when this stage verified it; deferred when only a human can verify it in the real environment (forces a human approval gate); unmet when it failed; not_applicable when it does not apply to this repository.' },
+            id: { type: 'string', description: bounded('Stable criterion id such as AC-001; every later stage must reuse it verbatim.', OUTPUT_LIMITS.criterionId) },
+            text: { type: 'string', description: bounded('Requirements must give the full text. Later stages may omit it: the host re-attaches the baseline text for the same id, so report only the status and evidence.', OUTPUT_LIMITS.criterionText) },
+            status: { type: 'string', enum: ['pending', 'met', 'unmet', 'not_applicable', 'deferred'], description: 'pending until verified; met when this stage verified it; deferred when a later human or full workflow must verify it; an approved review or passed testing result carrying deferred forces a human approval gate; unmet when it failed; not_applicable when it does not apply to this repository.' },
             evidence: {
               type: 'array',
               items: {
@@ -582,8 +584,8 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
                 additionalProperties: false,
                 properties: {
                   kind: { type: 'string', enum: ['code', 'review', 'test'] },
-                  detail: { type: 'string' },
-                  reference: { type: 'string' },
+                  detail: { type: 'string', description: bounded('Evidence summary or the human verification steps.', OUTPUT_LIMITS.evidenceDetail) },
+                  reference: { type: 'string', description: bounded('One locator only: a file path (with optional line), interface, symbol, real test command or test artifact. Never paste stdout, stderr, a stack, a diff or a full log; use checks.output for excerpts and artifact for long Markdown.', OUTPUT_LIMITS.evidenceReference) },
                   repository: { type: 'string' },
                 },
                 required: ['kind', 'detail'],

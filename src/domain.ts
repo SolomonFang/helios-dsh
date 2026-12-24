@@ -3,6 +3,7 @@ import { DEFAULT_BRANCH_PATTERNS, DEFAULT_IDENTITY_PATTERN, compileIdentityPatte
 import { userRoles } from './roles.js'
 import { stageKindSchema } from './stage-kind.js'
 import { tokenPricesSchema, usageRoutesSchema, usageSchema } from './usage.js'
+import { OUTPUT_LIMITS } from './output-limits.js'
 
 const idSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'Use lowercase letters, digits and hyphens, starting with a letter')
 const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])])
@@ -312,12 +313,12 @@ export type UserConfig = z.infer<typeof userConfigSchema>
 export const findingSeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'info'])
 export const findingSchema = z.object({
   severity: findingSeveritySchema,
-  message: z.string().min(1).max(2000),
-  file: z.string().min(1).max(500).optional(),
+  message: z.string().min(1).max(OUTPUT_LIMITS.findingMessage),
+  file: z.string().min(1).max(OUTPUT_LIMITS.findingFile).optional(),
   line: z.number().int().positive().optional(),
   repository: z.string().min(1).optional(),
 })
-const findingInputSchema = z.union([z.string().max(2000), findingSchema]).transform(finding =>
+const findingInputSchema = z.union([z.string().max(OUTPUT_LIMITS.findingMessage), findingSchema]).transform(finding =>
   typeof finding === 'string' ? { severity: 'info' as const, message: finding } : finding,
 )
 
@@ -334,8 +335,8 @@ export const gapDraftSchema = z.object({
   kind: gapKindSchema,
   severity: findingSeveritySchema.default('medium'),
   /** An acceptance criterion id, task id, `coverage:<end>` or `plan:` reference. */
-  source: z.string().min(1).max(200),
-  detail: z.string().min(1).max(1000),
+  source: z.string().min(1).max(OUTPUT_LIMITS.gapSource),
+  detail: z.string().min(1).max(OUTPUT_LIMITS.gapDetail),
 })
 
 export const gapSchema = gapDraftSchema.extend({
@@ -344,10 +345,10 @@ export const gapSchema = gapDraftSchema.extend({
 })
 
 export const validationCheckSchema = z.object({
-  name: z.string().min(1).max(200),
+  name: z.string().min(1).max(OUTPUT_LIMITS.checkName),
   status: z.enum(['passed', 'failed', 'warning', 'skipped']),
-  command: z.string().min(1).max(2000).optional(),
-  output: z.string().min(1).max(12000).optional(),
+  command: z.string().min(1).max(OUTPUT_LIMITS.checkCommand).optional(),
+  output: z.string().min(1).max(OUTPUT_LIMITS.checkOutput).optional(),
   repository: z.string().min(1).optional(),
   verification: z.object({
     callId: z.string().min(1).max(200),
@@ -358,19 +359,19 @@ export const validationCheckSchema = z.object({
 
 export const acceptanceEvidenceSchema = z.object({
   kind: z.enum(['code', 'review', 'test']),
-  detail: z.string().min(1).max(2000),
-  reference: z.string().min(1).max(1000).optional(),
+  detail: z.string().min(1).max(OUTPUT_LIMITS.evidenceDetail),
+  reference: z.string().min(1).max(OUTPUT_LIMITS.evidenceReference).optional(),
   repository: z.string().min(1).optional(),
 })
 
 export const acceptanceCriterionSchema = z.object({
-  id: z.string().min(1).max(50),
+  id: z.string().min(1).max(OUTPUT_LIMITS.criterionId),
   /**
    * Requirements owns the text. Later stages may omit it: the host re-attaches
    * the baseline text by id, so a stage can report status and evidence only and
    * cannot drift the wording while echoing it.
    */
-  text: z.string().max(2000).default(''),
+  text: z.string().max(OUTPUT_LIMITS.criterionText).default(''),
   status: z.enum(['pending', 'met', 'unmet', 'not_applicable', 'deferred']),
   evidence: z.array(acceptanceEvidenceSchema).max(20).default([]),
 })
@@ -384,8 +385,8 @@ export const acceptanceCriterionSchema = z.object({
  */
 export const planTaskSchema = z.object({
   id: z.string().regex(/^T\d{3}$/, 'Task ids use the T001 form'),
-  title: z.string().min(1).max(300),
-  detail: z.string().max(2000).default(''),
+  title: z.string().min(1).max(OUTPUT_LIMITS.taskTitle),
+  detail: z.string().max(OUTPUT_LIMITS.taskDetail).default(''),
   acceptance: z.array(z.string().min(1).max(50)).max(20).default([]),
   ends: z.array(z.string().min(1).max(100)).max(20).default([]),
   repository: z.string().max(1000).optional(),
@@ -519,31 +520,31 @@ export const checksConfigSchema = z.object({
 })
 /** A repository inspected or known but deliberately excluded from change targets (baseline, counterpart or irrelevant), and why. */
 export const repositoryExclusionSchema = z.object({
-  path: z.string().min(1).max(1000),
-  reason: z.string().min(1).max(500),
+  path: z.string().min(1).max(OUTPUT_LIMITS.repositoryPath),
+  reason: z.string().min(1).max(OUTPUT_LIMITS.exclusionReason),
 })
 
 /** One selected repository and how this run should treat it. */
 export const repositoryRoleSchema = z.object({
-  path: z.string().min(1).max(1000),
+  path: z.string().min(1).max(OUTPUT_LIMITS.repositoryPath),
   role: z.enum(['change', 'baseline', 'excluded']),
 })
 
 /** One cross-platform comparison actually performed against a counterpart repository. */
 export const repositoryComparisonSchema = z.object({
-  path: z.string().min(1).max(1000),
-  reference: z.string().min(1).max(500),
-  detail: z.string().min(1).max(1000),
+  path: z.string().min(1).max(OUTPUT_LIMITS.repositoryPath),
+  reference: z.string().min(1).max(OUTPUT_LIMITS.comparisonReference),
+  detail: z.string().min(1).max(OUTPUT_LIMITS.comparisonDetail),
 })
 
 export const stageOutputSchema = z.object({
   outcome: z.string().min(1),
-  summary: z.string().min(1).max(4000),
-  artifact: z.string().min(1).max(200000),
+  summary: z.string().min(1).max(OUTPUT_LIMITS.summary),
+  artifact: z.string().min(1).max(OUTPUT_LIMITS.artifact),
   findings: z.array(findingInputSchema).max(50).default([]),
   checks: z.array(validationCheckSchema).max(50).default([]),
   /** Repositories that later stages must change; baseline/counterpart repositories belong in repositoryExclusions. */
-  repositoryPaths: z.array(z.string().min(1).max(1000)).max(50).default([]),
+  repositoryPaths: z.array(z.string().min(1).max(OUTPUT_LIMITS.repositoryPath)).max(50).default([]),
   /** Explicit role for every path named in repositoryPaths or repositoryExclusions. */
   repositoryRoles: z.array(repositoryRoleSchema).max(100).optional(),
   /** Cross-platform comparisons actually performed; required for cross-platform requirements. */

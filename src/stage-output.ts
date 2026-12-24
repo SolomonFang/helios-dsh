@@ -1,4 +1,5 @@
 import { stageOutputSchema, type StageOutput } from './domain.js'
+import { OUTPUT_LIMITS } from './output-limits.js'
 import type { OutputSchemaScope } from './config.js'
 
 const OUTPUT_ISSUE_LIMIT = 10
@@ -17,13 +18,13 @@ interface RawIssue {
  * generic "Invalid input" at the union root, which hides whether a finding has
  * a bad severity or a bad type; the branches carry the actionable message.
  */
-function flattenIssues(issues: ReadonlyArray<RawIssue>, prefix: ReadonlyArray<PropertyKey> = []): Array<{ path: ReadonlyArray<PropertyKey>; message: string }> {
+function flattenIssues(issues: ReadonlyArray<RawIssue>, prefix: ReadonlyArray<PropertyKey> = []): Array<{ path: ReadonlyArray<PropertyKey>; message: string; code?: string }> {
   return issues.flatMap((issue) => {
     const path = [...prefix, ...issue.path]
     if (issue.code === 'invalid_union' && issue.errors?.length) {
       return flattenIssues(issue.errors.flat(), path)
     }
-    return [{ path, message: issue.message }]
+    return [{ path, message: issue.message, ...(issue.code ? { code: issue.code } : {}) }]
   })
 }
 
@@ -48,6 +49,9 @@ export function invalidOutputMessage(issues: ReadonlyArray<RawIssue>): string {
   if (described.length > lines.length) lines.push(`- …and ${described.length - lines.length} more`)
   if (described.some(issue => SLUG_ISSUE_PATTERN.test(issue.message))) {
     lines.push('- hint: dimension ids and coverage ends are machine keys, not labels; a Chinese label belongs in the sibling name field.')
+  }
+  if (described.some(issue => issue.code === 'too_big' && /^acceptanceCriteria\.\d+\.evidence\.\d+\.reference$/.test(issue.path.join('.')))) {
+    lines.push(`- hint: evidence.reference is a locator of at most ${OUTPUT_LIMITS.evidenceReference} characters; keep a file, command or short artifact id, and put stdout/stderr/logs in checks.output or artifact.`)
   }
   return ['Agent returned invalid output:', ...lines].join('\n')
 }

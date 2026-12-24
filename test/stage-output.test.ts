@@ -74,6 +74,25 @@ describe('stage output parsing', () => {
     expect(() => parseOutput({ ...valid(), gaps: [] }, ['completed'], { review: false }))
       .toThrow(/gaps: only a review stage/)
   })
+
+  it('accepts a 2000-character evidence reference and explains overflow recovery', () => {
+    const output = (reference: string) => ({ ...valid(), acceptanceCriteria: [{ id: 'AC-001', status: 'met', evidence: [{ kind: 'test', detail: 'checked', reference }] }] })
+    expect(parseOutput(output('r'.repeat(2000)), ['completed']).acceptanceCriteria[0]?.evidence[0]?.reference).toHaveLength(2000)
+    const message = failure(output('r'.repeat(2001)))
+    expect(message).toContain('acceptanceCriteria.0.evidence.0.reference')
+    expect(message).toContain('2000')
+    expect(message).toContain('locator')
+    expect(message).toContain('checks.output or artifact')
+  })
+
+  it('keeps evidence detail and check output bounded without silent truncation', () => {
+    const detail = (length: number) => ({ ...valid(), acceptanceCriteria: [{ id: 'AC-001', status: 'met', evidence: [{ kind: 'test', detail: 'd'.repeat(length) }] }] })
+    expect(parseOutput(detail(2000), ['completed']).acceptanceCriteria[0]?.evidence[0]?.detail).toHaveLength(2000)
+    expect(failure(detail(2001))).toContain('acceptanceCriteria.0.evidence.0.detail')
+    const output = (length: number) => ({ ...valid(), checks: [{ name: 'check', status: 'passed', output: 'o'.repeat(length) }] })
+    expect(parseOutput(output(12000), ['completed']).checks[0]?.output).toHaveLength(12000)
+    expect(failure(output(12001))).toContain('checks.0.output')
+  })
 })
 
 describe('stage output schema hints', () => {
@@ -116,6 +135,19 @@ describe('stage output schema hints', () => {
 
   it('stays inside the harness JSON schema subset', () => {
     expect(() => assertSupportedJsonSchema(outputJsonSchema(['completed', 'needs_clarification']))).not.toThrow()
+    expect(JSON.stringify(schema)).not.toContain('maxLength')
+  })
+
+  it('tells the model text budgets and locator/log separation through descriptions', () => {
+    const evidence = at('properties', 'acceptanceCriteria', 'items', 'properties', 'evidence', 'items', 'properties')
+    expect(String((evidence.detail as Record<string, unknown>).description)).toContain('2000')
+    const reference = String((evidence.reference as Record<string, unknown>).description)
+    expect(reference).toContain('2000')
+    expect(reference).toMatch(/file path|test command|test artifact/)
+    expect(reference).toMatch(/stdout, stderr|full log/)
+    expect(String(at('properties', 'summary').description)).toContain('4000')
+    expect(String(at('properties', 'artifact').description)).toContain('200000')
+    expect(String(at('properties', 'checks', 'items', 'properties', 'output').description)).toContain('12000')
   })
 
   it('keeps the slug rule out of the unsupported pattern keyword', () => {

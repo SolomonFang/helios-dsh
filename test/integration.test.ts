@@ -569,6 +569,7 @@ describe('conflict fix', () => {
       const fixRunner: FixRunner = async ({ cwd }) => {
         calls.push(cwd)
         writeFileSync(join(cwd, 'app.txt'), 'resolved\n')
+        writeFileSync(join(cwd, 'generated.tmp'), 'do not deliver\n')
         return { result: { stopReason: 'completed' }, dispose: async () => {} }
       }
       const dependencies = deps({ fixRunner, fixProfile: () => fixProfile })
@@ -587,6 +588,8 @@ describe('conflict fix', () => {
       expect(run.integration?.fixAttempts.at(-1)?.status).toBe('succeeded')
       expect(await rebaseInProgress(target.path)).toBe(false)
       expect(git(target.path, ['show', 'HEAD:app.txt']).trim()).toBe('resolved')
+      expect(() => git(target.path, ['show', 'HEAD:generated.tmp'])).toThrow()
+      expect(git(target.path, ['status', '--porcelain'])).toContain('?? generated.tmp')
       const updated = run.repositoryTargets[0] as RepositoryTarget
       expect(updated.deliveryHead).toBe(git(target.path, ['rev-parse', 'HEAD']).trim())
       expect(updated.deliveryBase).toBe(git(repo, ['rev-parse', 'HEAD']).trim())

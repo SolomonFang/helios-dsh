@@ -161,6 +161,7 @@ export class DeliveryOperations {
     return {
       persist: checkpoint => this.store.save(agent, run, checkpoint),
       logger: this.ctx.logger,
+      language: this.language(),
       fixRunner: this.fixRunner(agent),
       fixProfile: () => this.conflictFixProfile(agent, run),
     }
