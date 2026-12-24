@@ -4,6 +4,7 @@ import type { RunSnapshot, StageOutput } from './domain.js'
 import { runCrossEndSignal } from './cross-end.js'
 import { pick, type HeliosLanguage } from './language.js'
 import { isRequirementsStage, isReviewStage, isTestingStage } from './stage-kind.js'
+import { findingFile, findingSource } from './finding-evidence.js'
 
 /**
  * Latest requirements-like attempt by execution time.
@@ -366,6 +367,8 @@ export function validateEvidence(run: RunSnapshot, stageId: string, preset: stri
 export interface StaleEvidence {
   severity: 'medium'
   message: string
+  file: string
+  code: string
 }
 
 const CODE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|vue|svelte|java|kt|kts|scala|py|go|rs|rb|php|cs|swift|sql|ya?ml|json|toml|gradle|xml|css|scss|less|md|sh)$/i
@@ -396,11 +399,14 @@ export function staleCodeEvidence(output: StageOutput, root: string, language: H
       if (!candidate || seen.has(candidate)) continue
       seen.add(candidate)
       if (existsSync(resolve(root, candidate))) continue
+      const messageCandidate = candidate.length <= 400 ? candidate : candidate.slice(0, 400) + '…'
       findings.push({
         severity: 'medium',
+        file: findingFile(candidate, `acceptanceCriteria.${criterion.id}`),
+        code: findingSource({ criterion: criterion.id, evidence }),
         message: L(
-          `验收标准 ${criterion.id} 声称已满足，但证据引用的文件在最终树中不存在：${candidate}。分批或重构可能让引用过期，请更新引用或确认改动仍在。`,
-          `Acceptance criterion ${criterion.id} is marked met, but its evidence cites a file missing from the final tree: ${candidate}. Batching or refactoring can leave the citation stale; update it or confirm the change still exists.`,
+          `验收标准 ${criterion.id} 声称已满足，但证据引用的文件在最终树中不存在：${messageCandidate}。分批或重构可能让引用过期，请更新引用或确认改动仍在。`,
+          `Acceptance criterion ${criterion.id} is marked met, but its evidence cites a file missing from the final tree: ${messageCandidate}. Batching or refactoring can leave the citation stale; update it or confirm the change still exists.`,
         ),
       })
       if (findings.length >= MAX_STALE) return findings

@@ -10,9 +10,9 @@ const dimension = (id: string) => ({ id, name: '订单状态', values: ['created
 
 const contractOf = (...ids: string[]) => ({ ...valid(), contract: { dimensions: ids.map(dimension), rows: [] } })
 
-const failure = (input: unknown): string => {
+const failure = (input: unknown, scope: Parameters<typeof parseOutput>[2] = {}): string => {
   try {
-    parseOutput(input, ['completed'])
+    parseOutput(input, ['completed'], scope)
     return ''
   } catch (caught) {
     return (caught as Error).message
@@ -23,6 +23,18 @@ describe('stage output parsing', () => {
   it('accepts a minimal output and a valid contract', () => {
     expect(parseOutput(valid(), ['completed']).outcome).toBe('completed')
     expect(parseOutput(contractOf('order-status'), ['completed']).contract?.dimensions[0]?.id).toBe('order-status')
+  })
+
+  it('keeps exact finding excerpts and requires them for actionable findings', () => {
+    const finding = { severity: 'high', message: 'division by zero', file: 'src/a.ts', line: 42, code: 'const ratio = total / count' }
+    expect(parseOutput({ ...valid(), findings: [finding] }, ['completed']).findings[0]).toMatchObject(finding)
+    expect(failure({ ...valid(), findings: [{ severity: 'high', message: 'division by zero' }] }))
+      .toContain('findings.0.code: non-info findings must include an exact source')
+    expect(failure({ ...valid(), findings: [{ severity: 'high', message: 'division by zero', code: 'total / count' }] }))
+      .toContain('findings.0.file: non-info findings need a source file')
+    expect(failure({ ...valid(), findings: [{ severity: 'high', message: 'division by zero', file: 'src/a.ts', code: 'total / count' }] }, { review: true }))
+      .toContain('findings.0.line: review findings need the exact source line')
+    expect(() => parseOutput({ ...valid(), findings: ['informational note'] }, ['completed'])).not.toThrow()
   })
 
   it('rejects an outcome the stage does not declare', () => {
@@ -148,6 +160,8 @@ describe('stage output schema hints', () => {
     expect(String(at('properties', 'summary').description)).toContain('4000')
     expect(String(at('properties', 'artifact').description)).toContain('200000')
     expect(String(at('properties', 'checks', 'items', 'properties', 'output').description)).toContain('12000')
+    expect(String(at('properties', 'findings', 'items', 'properties', 'code').description)).toContain('4000')
+    expect(at('properties', 'findings', 'items', 'required')).toEqual(['severity', 'message'])
   })
 
   it('keeps the slug rule out of the unsupported pattern keyword', () => {

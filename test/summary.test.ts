@@ -104,6 +104,20 @@ describe('buildLocalizedSummary', () => {
     expect(buildLocalizedSummary(completedRun(), t)).not.toMatch(/\p{Script=Han}/u)
   })
 
+  it('escapes run-owned Markdown and newlines instead of changing the summary structure', () => {
+    const run = completedRun()
+    run.task = '# fake heading\n![image](https://example.com/image.png)'
+    run.stages.testing!.history[0]!.output!.summary = '**bold**\n# fake stage heading'
+    run.approvalHistory[0]!.feedback = '_approval_\n# fake feedback heading'
+    const summary = buildLocalizedSummary(run, t)
+    expect(summary).toContain('\\# fake heading')
+    expect(summary).toContain('\\!\\[image\\]\\(https://example.com/image.png\\)')
+    expect(summary).toContain('\\*\\*bold\\*\\* \\# fake stage heading')
+    expect(summary).toContain('\\_approval\\_ \\# fake feedback heading')
+    expect(summary).not.toContain('\n# fake heading')
+    expect(summary).not.toContain('![image]')
+  })
+
   it('lists missing acceptance evidence and pending isolated delivery', () => {
     const run = makeRun({ status: 'completed', currentStage: 'review', deliveryState: 'pending', repositoryTargets: [{ sourcePath: '/repo', path: '/tree', isolated: true }] })
     const summary = buildLocalizedSummary(run, t)

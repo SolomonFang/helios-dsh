@@ -43,7 +43,8 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-themed textarea:focus-visible,
 .helios-themed input:focus-visible,
 .helios-themed summary:focus-visible,
-.helios-themed pre:focus-visible {
+.helios-themed pre:focus-visible,
+.helios-markdown:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--helios-business-text, var(--dsw-alias-state-business-primary)));
   outline-offset: 3px;
 }
@@ -80,6 +81,15 @@ body:not([data-ds-dark-theme]) .helios-themed {
   font-size: 15px;
   font-weight: 750;
   transition: transform .28s cubic-bezier(.2,.8,.2,1), box-shadow .28s ease;
+}
+.helios-run-header {
+  margin: -2px -2px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 76%, transparent);
+  padding: 0 2px 15px;
+}
+.helios-run-title {
+  color: var(--dsw-alias-label-primary);
+  letter-spacing: -.015em;
 }
 .helios-eyebrow {
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
@@ -124,8 +134,15 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-task {
   border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 78%, transparent);
   border-radius: var(--dsw-radius-md);
-  padding: 11px 13px;
+  padding: 12px 14px;
   background: linear-gradient(120deg, color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 5%, transparent), transparent 72%);
+}
+.helios-task-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--helios-business-text, var(--dsw-alias-state-business-primary));
 }
 .helios-link-button {
   display: inline-flex;
@@ -345,8 +362,26 @@ body:not([data-ds-dark-theme]) .helios-themed {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
+  margin: 8px 0;
+  border-radius: var(--dsw-radius-sm);
+  padding: 7px 9px;
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
   font-size: 11px;
+}
+.helios-delivery-overview {
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
+  border-radius: var(--dsw-radius-md);
+  padding: 11px 13px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 72%, transparent);
+}
+.helios-delivery-overview-stage {
+  color: var(--dsw-alias-label-primary);
+}
+.helios-delivery-overview-summary {
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 64%, transparent);
+  padding-top: 7px;
+  color: var(--dsw-alias-label-secondary);
 }
 .helios-delivery-summary > details > summary {
   cursor: pointer;
@@ -390,7 +425,10 @@ body:not([data-ds-dark-theme]) .helios-themed {
   grid-auto-flow: column;
   grid-auto-columns: minmax(94px, 1fr);
   overflow-x: auto;
-  padding: 5px 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 68%, transparent);
+  border-radius: var(--dsw-radius-lg);
+  padding: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 64%, transparent);
   scroll-snap-type: x proximity;
 }
 .helios-stage {
@@ -493,6 +531,12 @@ body:not([data-ds-dark-theme]) .helios-themed {
   padding: 13px 14px;
   animation: helios-content-in .25s ease both;
 }
+.helios-stage-summary {
+  border-left: 2px solid color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 52%, transparent);
+  border-radius: 0 var(--dsw-radius-sm) var(--dsw-radius-sm) 0;
+  padding: 7px 10px;
+  background: color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 4%, transparent);
+}
 .helios-finding-list {
   display: grid;
   gap: 7px;
@@ -505,11 +549,25 @@ body:not([data-ds-dark-theme]) .helios-themed {
   grid-template-columns: 42px minmax(0, 1fr);
   gap: 8px;
   align-items: start;
-  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-left-width: 3px;
+  padding: 9px 11px;
   border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 82%, transparent);
   line-height: 1.55;
   animation: helios-list-in .32s cubic-bezier(.2,.8,.2,1) both;
+}
+.helios-finding[data-severity='critical'],
+.helios-finding[data-severity='high'] {
+  border-left-color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
+  background: color-mix(in srgb, var(--helios-error-text, var(--dsw-alias-state-error-primary)) 4%, var(--dsw-alias-bg-layer-1));
+}
+.helios-finding[data-severity='medium'] {
+  border-left-color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
+}
+.helios-finding[data-severity='low'],
+.helios-finding[data-severity='info'] {
+  border-left-color: var(--dsw-alias-border-l3);
 }
 .helios-severity {
   border-radius: 6px;
@@ -542,6 +600,86 @@ body:not([data-ds-dark-theme]) .helios-themed {
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
   overflow-wrap: anywhere;
   font-size: 11px;
+}
+.helios-finding-content .helios-finding-code {
+  max-height: 260px;
+  overflow: auto;
+  margin: 5px 0 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  padding: 9px 11px;
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+  font: var(--dsw-font-markdown-code-block-small);
+  line-height: 1.6;
+}
+.helios-finding-content .helios-finding-code code {
+  color: inherit;
+  overflow-wrap: normal;
+  font: inherit;
+}
+.helios-markdown {
+  max-height: min(480px, 60vh);
+  max-height: min(480px, 60dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-top: 8px;
+  border-radius: var(--dsw-radius-md);
+  padding: 12px 14px;
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.helios-themed .helios-markdown :where(h1, h2, h3, h4, h5, h6) {
+  margin: 14px 0 7px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.helios-themed .helios-markdown :where(h1) { font-size: 19px; }
+.helios-themed .helios-markdown :where(h2) { font-size: 16px; }
+.helios-themed .helios-markdown :where(h3) { font-size: 14px; }
+.helios-themed .helios-markdown :where(h4, h5, h6) { font-size: 13px; }
+.helios-themed .helios-markdown :where(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+.helios-themed .helios-markdown :where(p, li, blockquote) {
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1.7;
+}
+.helios-summary-source {
+  margin-top: 8px;
+}
+.helios-summary-source pre {
+  max-height: 300px;
+  overflow: auto;
+  border-radius: var(--dsw-radius-sm);
+  padding: 10px;
+  background: var(--dsw-alias-markdown-code-block);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.helios-markdown-fallback {
+  margin: 0;
+  color: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.helios-markdown[data-markdown-factory='true'] > .helios-markdown-fallback {
+  display: none;
+}
+/* DSH's Factory error boundary renders an empty marker. Keep an independent
+   plaintext sibling so a registered-but-crashed Factory cannot hide the run's
+   only complete artifact. */
+.helios-markdown:has([data-factory-error]) > .helios-markdown-fallback {
+  display: block;
+}
+.helios-markdown:has([data-factory-error]) > .helios-markdown-rendered {
+  display: none;
 }
 .helios-finding-file {
   border: 0;

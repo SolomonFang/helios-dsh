@@ -41,7 +41,7 @@ function successfulResponses(): Responses {
     review: [
       {
         outcome: 'changes_requested', summary: 'rework', artifact: '# rework', acceptanceCriteria: [criterion('unmet')],
-        findings: [{ severity: 'high', message: 'edge case is not handled' }],
+        findings: [{ severity: 'high', message: 'edge case is not handled', file: 'src/feature.ts', line: 7, code: 'return calculate(input.value)' }],
       },
       {
         outcome: 'approved', summary: 'approved', artifact: '# approved', acceptanceCriteria: [criterion('met', ['code', 'review'])],
@@ -759,7 +759,7 @@ describe('HeliosService workflow contracts', () => {
         summary: 'rework',
         artifact: '# rework',
         acceptanceCriteria: [criterion('unmet')],
-        findings: [{ severity: 'high', message: 'edge case is not handled' }],
+        findings: [{ severity: 'high', message: 'edge case is not handled', file: 'src/feature.ts', line: 7, code: 'return calculate(input.value)' }],
         gaps: [{ kind: 'partial', source: 'AC-001', detail: '边界条件没有处理' }],
       },
       {

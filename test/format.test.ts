@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attentionKindOf, buildDeliverySummary, commandWithRunId, publicRun, renderRun, runCenterItem } from '../src/format.js'
+import { attentionKindOf, buildDeliverySummary, commandWithRunId, formatFinding, publicRun, renderRun, runCenterItem } from '../src/format.js'
 import { detailAction } from '../src/client/delivery-overview.js'
 import type { IntegrationState } from '../src/domain.js'
 import { makeExecution, makeRun } from './helpers.js'
@@ -42,6 +42,18 @@ describe('commandWithRunId', () => {
     expect(commandWithRunId('/helios revalidate', 'run-1')).toBe('/helios revalidate --run run-1')
     expect(commandWithRunId('/helios branches', 'run-1')).toBe('/helios branches --run run-1')
     expect(commandWithRunId('/helios changes', 'run-1')).toBe('/helios changes --run run-1')
+  })
+})
+
+describe('formatFinding', () => {
+  it('includes the source location and a fenced excerpt for quick navigation', () => {
+    expect(formatFinding({ severity: 'critical', message: 'zero divisor', file: 'src/a.ts', line: 42, code: 'return total / count' }))
+      .toBe('[CRITICAL] zero divisor（src/a.ts:42）\n```\nreturn total / count\n```')
+  })
+
+  it('uses a longer fence when the quoted document contains Markdown fences', () => {
+    const formatted = formatFinding({ severity: 'high', message: 'bad example', file: 'docs/spec.md', code: 'before\n```ts\nvalue\n```\nafter' })
+    expect(formatted).toContain('\n````\nbefore\n```ts\nvalue\n```\nafter\n````')
   })
 })
 

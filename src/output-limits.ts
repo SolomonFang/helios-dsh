@@ -10,6 +10,7 @@ export const OUTPUT_LIMITS = {
   artifact: 200000,
   findingMessage: 2000,
   findingFile: 500,
+  findingCode: 4000,
   checkName: 200,
   checkCommand: 2000,
   checkOutput: 12000,

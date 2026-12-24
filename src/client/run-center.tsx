@@ -1,5 +1,6 @@
 import { AfterSidebarOpen } from './sidebar-diff.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
 import type { ActivityPage } from '../activity.js'
 import { commandWithRunId, type RunCenterItem } from '../format.js'
@@ -158,7 +159,7 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
-interface CenterProps { sessionId: string; driver: RunCenterDriver; store: RunCenterStore; t: HeliosTranslate }
+interface CenterProps { sessionId: string; driver: RunCenterDriver; store: RunCenterStore; renderFactorySlot?: RenderFactorySlot | undefined; t: HeliosTranslate }
 
 export function RunCenterView(props: CenterProps) {
   return <SessionCenter key={props.sessionId} {...props} />
@@ -166,7 +167,7 @@ export function RunCenterView(props: CenterProps) {
 
 type View = 'all' | 'attention' | 'evaluation'
 
-function SessionCenter({ sessionId, driver, store, t }: CenterProps) {
+function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: CenterProps) {
   const [view, setView] = useState<View>('all')
   const evaluating = view === 'evaluation'
   const attention = view === 'attention'
@@ -730,6 +731,7 @@ function SessionCenter({ sessionId, driver, store, t }: CenterProps) {
               loadFileDiff={driver.loadFileDiff}
               initialFeedback={feedbackDrafts[draftKey] ?? ''}
               onFeedbackChange={value => setFeedbackDrafts(current => ({ ...current, [draftKey]: value }))}
+              renderFactorySlot={renderFactorySlot}
               t={t}
             /></AfterSidebarOpen.Provider>
           </div>

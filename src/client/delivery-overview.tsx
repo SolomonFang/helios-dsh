@@ -59,15 +59,15 @@ export function DeliveryOverview({ run, t, compact }: Props & { compact: boolean
   const summary = run.baselineBlock?.sourcePath ?? run.error ?? run.integration?.message ?? latest?.output?.summary
   const result = verificationResult(run)
   const { risk } = deliveryDecision(run)
-  return <section aria-label={t('card.overview')} style={{ display: 'grid', gap: 5, fontSize: 13, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
-    <div><strong>{stageLabel(t, run.currentStage)}{latest ? ` · ${t('card.output.attempt', { attempt: latest.attempt })}` : ''}</strong>
+  return <section className="helios-delivery-overview" aria-label={t('card.overview')} style={{ display: 'grid', gap: 7, fontSize: 13, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+    <div className="helios-delivery-overview-stage"><strong>{stageLabel(t, run.currentStage)}{latest ? ` · ${t('card.output.attempt', { attempt: latest.attempt })}` : ''}</strong>
       {' · '}<ChangeScope run={run} t={t} />
     </div>
     {risk ? <div style={{ color: risk.level === 'L4' ? theme.warning : theme.secondary }}>
       <strong>{t('card.risk')} {risk.level}</strong> · {riskReasons(t, risk.reasons)}
       {!compact && <div style={{ color: theme.secondary }}>{riskPolicy(t, risk)}</div>}
     </div> : null}
-    {compact && summary ? <div style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{summary}</div> : null}
+    {compact && summary ? <div className="helios-delivery-overview-summary" style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{summary}</div> : null}
     {testing || run.status === 'waiting_approval' ? run.repositoryTargets.map(target => <div key={target.sourcePath} className="helios-path">
       {target.sourcePath} → <strong>{target.sourceBranch?.replace(/^refs\/heads\//, '') || '—'}</strong> <code>{(target.deliveryHead ?? target.baseHead)?.slice(0, 12)}</code>
     </div>) : null}

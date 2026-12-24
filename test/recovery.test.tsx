@@ -11,6 +11,7 @@ import { renderRun } from '../src/format.js'
 import { stageRecovery } from '../src/stage-recovery.js'
 import { makeExecution, makeRun } from './helpers.js'
 import type { RunSnapshot, StageOutput } from '../src/domain.js'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 let root: Root
 let container: HTMLElement
@@ -40,8 +41,8 @@ function stopped(overrides: Partial<RunSnapshot> = {}, attempt: Partial<Paramete
 function buttons(label: string) {
   return [...container.querySelectorAll('button')].filter(button => button.textContent === label)
 }
-async function render(run: RunSnapshot, execute = vi.fn()) {
-  await act(async () => root.render(<HeliosRunCardContent {...{ run, t, execute }} />))
+async function render(run: RunSnapshot, execute = vi.fn(), renderFactorySlot?: RenderFactorySlot) {
+  await act(async () => root.render(<HeliosRunCardContent {...{ run, t, execute, renderFactorySlot }} />))
   return execute
 }
 
@@ -66,6 +67,16 @@ describe('structured workflow recovery', () => {
     expect(submit.disabled).toBe(false)
     await act(async () => submit.click())
     expect(execute).toHaveBeenCalledExactlyOnceWith(run.sessionId, `/helios resume --run ${run.id} /work/web; keep the API`)
+  })
+
+  it('renders Markdown recovery questions through the host Factory', async () => {
+    const question = '## Repository\n\n# Delivery title\n\n### GAP-001\n\n- [ ] Confirm the contract'
+    const run = stopped({ feedback: question }, { output: output({ outcome: 'needs_clarification', artifact: question }) })
+    const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-recovery"><h2>Repository</h2><code>{props.text}</code></div>)
+    await render(run, vi.fn(), factory as unknown as RenderFactorySlot)
+    expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', { text: question, running: false }, { fallback: expect.anything() })
+    expect(container.querySelector('.helios-notice .host-recovery h2')?.textContent).toBe('Repository')
+    expect(container.querySelector('.helios-notice .helios-markdown')?.getAttribute('aria-label')).toBe(t('recovery.questionsLabel'))
   })
 
   it('recognizes a clarification even when card replay clips its large artifact', () => {

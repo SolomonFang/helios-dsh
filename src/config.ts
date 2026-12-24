@@ -387,10 +387,13 @@ export function outputJsonSchema(outcomes: string[], scope: OutputSchemaScope = 
           properties: {
             severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low', 'info'] },
             message: { type: 'string', description: bounded('Actionable finding with trigger, consequence and suggested fix.', OUTPUT_LIMITS.findingMessage) },
-            file: { type: 'string', description: bounded('Relevant source file path.', OUTPUT_LIMITS.findingFile) },
-            line: { type: 'integer' },
+            file: { type: 'string', description: bounded('Source file path or concrete configuration, contract, document or error locator.', OUTPUT_LIMITS.findingFile) },
+            line: { type: 'integer', description: 'Exact source line when known; required for every code review finding.' },
+            code: { type: 'string', description: bounded('Exact relevant source lines. For non-code findings, quote the related configuration, requirement, document or error output instead; never invent an excerpt.', OUTPUT_LIMITS.findingCode) },
             repository: { type: 'string' },
           },
+          // Conditional finding rules live in parseOutput: informational notes
+          // need no excerpt, while actionable findings require code and a locator.
           required: ['severity', 'message'],
         },
         default: [],

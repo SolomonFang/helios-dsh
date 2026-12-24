@@ -2,6 +2,7 @@ import type { AggregatedStageOutput } from './aggregate.js'
 import { runCrossEndSignal } from './cross-end.js'
 import type { AgentDefinition, RunSnapshot, WorkflowStage } from './domain.js'
 import { isRequirementsStage } from './stage-kind.js'
+import { findingSource } from './finding-evidence.js'
 
 /**
  * Pick the rework target for an implicit gate raised by deferred criteria.
@@ -85,6 +86,8 @@ export function flagUnverifiedCrossEnd(run: RunSnapshot, stageId: string, profil
     if (signal.required && aggregated.output.repositoryPaths.length <= 1 && !excluded.length && aggregated.output.findings.length < 50) {
       aggregated.output.findings.push({
         severity: 'medium',
+        file: 'repositoryComparisons',
+        code: findingSource({ labels: signal.labels, anchors: signal.anchors, repositoryPaths: aggregated.output.repositoryPaths, repositoryExclusions: excluded }),
         message: `端间差异（${signal.labels.join('、') || '跨端'}）未做对端对照：只检查了主仓库，也没有给出排除理由${signal.anchors.length ? `；可用锚点：${signal.anchors.join('、')}` : ''}。`,
       })
     }

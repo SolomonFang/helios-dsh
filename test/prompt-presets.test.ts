@@ -45,6 +45,22 @@ describe('built-in stage prompt presets', () => {
       expect(zh.conflictFix).toContain(term)
     }
   })
+
+  it('keeps requirements and design concise with focused pseudocode', () => {
+    for (const language of ['zh', 'en'] as const) {
+      const { requirements, design } = DEFAULT_AGENT_INSTRUCTIONS[language]
+      for (const text of [requirements, design]) {
+        expect(text).toContain('```pseudo')
+        expect(text).toContain('10–20')
+        expect(text).not.toContain(language === 'zh' ? '## 9.' : '## 9.')
+      }
+      expect(requirements).toContain('2500–4000')
+      expect(requirements).toContain(language === 'zh' ? '决策表摘要（存在时；完整组合放 contract' : 'keep complete combinations in contract')
+      expect(design).toContain('3500–5500')
+      expect(design).toContain(language === 'zh' ? '第 5 节要逐条以验收标准的 AC ID' : 'Section 5 must list every acceptance criterion')
+      expect(design).not.toContain(language === 'zh' ? '第 8 节' : 'Section 8')
+    }
+  })
 })
 
 describe('stage prompt assembly', () => {
@@ -127,6 +143,18 @@ describe('stage prompt assembly', () => {
     expect(en).toContain('checks[].output ≤ 12000')
     expect(en).toContain('stdout/stderr')
     expect(en).toContain('at least one applicable criterion must be met')
+  })
+
+  it('requires exact code excerpts for findings in every artifact stage', () => {
+    const run = makeRun()
+    for (const language of ['zh', 'en'] as const) {
+      for (const stage of artifactStages) {
+        const prompt = buildStagePrompt(run, stage, run.agents[stage]!, target, language)
+        expect(prompt).toContain('findings[].code ≤ 4000')
+        expect(prompt).toContain(language === 'zh' ? '每条非 info 的 finding 都必须返回 code' : 'every non-info finding must return code')
+        expect(prompt).toContain(language === 'zh' ? '不得编造' : 'never invent an excerpt')
+      }
+    }
   })
 
   it('does not present assumed clarifications as human-confirmed decisions', () => {

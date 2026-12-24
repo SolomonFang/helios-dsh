@@ -21,7 +21,10 @@ export function formatFinding(finding: StageFinding | string, language: HeliosLa
   const location = normalized.file
     ? pick(language, `（${normalized.file}${normalized.line ? `:${normalized.line}` : ''}）`, ` (${normalized.file}${normalized.line ? `:${normalized.line}` : ''})`)
     : ''
-  return `${normalized.repository ? `${normalized.repository} ` : ''}[${normalized.severity.toUpperCase()}] ${normalized.message}${location}`
+  const longestFence = Math.max(0, ...[...normalized.code?.matchAll(/`{3,}/g) ?? []].map(match => match[0].length))
+  const fence = '`'.repeat(Math.max(3, longestFence + 1))
+  const code = normalized.code?.trim() ? `\n${fence}\n${normalized.code}\n${fence}` : ''
+  return `${normalized.repository ? `${normalized.repository} ` : ''}[${normalized.severity.toUpperCase()}] ${normalized.message}${location}${code}`
 }
 
 export function formatValidationCheck(check: ValidationCheck): string {

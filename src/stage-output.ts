@@ -77,6 +77,15 @@ export function parseOutput(value: unknown, outcomes: string[], scope: OutputSch
   }
   const parsed = stageOutputSchema.safeParse(value)
   if (!parsed.success) throw new Error(invalidOutputMessage(parsed.error.issues))
+  const missingEvidence = parsed.data.findings.flatMap((finding, index) => {
+    if (finding.severity === 'info') return []
+    const issues: string[] = []
+    if (!finding.code?.trim()) issues.push(`- findings.${index}.code: non-info findings must include an exact source, configuration, document or error excerpt.`)
+    if (!finding.file?.trim()) issues.push(`- findings.${index}.file: non-info findings need a source file or a concrete document/configuration locator.`)
+    if (scope.review === true && !finding.line) issues.push(`- findings.${index}.line: review findings need the exact source line so users can locate the problem.`)
+    return issues
+  })
+  if (missingEvidence.length) throw new Error(['Agent returned invalid output:', ...missingEvidence].join('\n'))
   if (!outcomes.includes(parsed.data.outcome)) {
     throw new Error(`Agent returned an invalid outcome: ${parsed.data.outcome}`)
   }

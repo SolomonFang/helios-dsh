@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RecentRepository } from '../project-schema.js'
 
 /** Translate function injected by the DSH locale-aware slot renderer. */
@@ -28,6 +29,7 @@ export declare function HeliosRunCardContent(props: {
   initialFeedback?: string | undefined
   onFeedbackChange?: ((value: string) => void) | undefined
   refreshPending?: boolean | undefined
+  renderFactorySlot?: RenderFactorySlot | undefined
   t: Translate
 }): ReactElement | null
 
@@ -52,6 +54,7 @@ export declare function RunCenterView(props: {
   sessionId: string
   driver: unknown
   store: RunCenterStore
+  renderFactorySlot?: RenderFactorySlot | undefined
   t: Translate
 }): ReactElement | null
 

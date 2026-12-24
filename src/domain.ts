@@ -316,6 +316,8 @@ export const findingSchema = z.object({
   message: z.string().min(1).max(OUTPUT_LIMITS.findingMessage),
   file: z.string().min(1).max(OUTPUT_LIMITS.findingFile).optional(),
   line: z.number().int().positive().optional(),
+  /** Exact source, configuration, document or error excerpt that explains the finding. */
+  code: z.string().min(1).max(OUTPUT_LIMITS.findingCode).optional(),
   repository: z.string().min(1).optional(),
 })
 const findingInputSchema = z.union([z.string().max(OUTPUT_LIMITS.findingMessage), findingSchema]).transform(finding =>

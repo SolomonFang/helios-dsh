@@ -1,6 +1,7 @@
 import { createElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { runSnapshotSchema, type Clarification, type RunSnapshot, type RunStageState, type StageFinding } from '../domain.js'
 import { clarificationPayload, clarificationValue } from '../clarify.js'
 import { contractSummary } from '../contract.js'
@@ -31,6 +32,7 @@ import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, finding
 import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
 import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 import { isAcceptedCommandError } from './command-result.js'
+import { MarkdownArtifact } from './markdown.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -94,6 +96,7 @@ const severityKeys: Record<StageFinding['severity'], CardKey> = {
   low: 'card.severity.low',
   info: 'card.severity.info',
 }
+const severityRank: Record<StageFinding['severity'], number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 }
 
 const checkStatusKeys = {
   passed: 'card.check.passed',
@@ -141,13 +144,13 @@ const targetKeys: Record<string, CardKey> = {
 const cardStyle: CSSProperties = {
   border: `1px solid ${theme.border}`,
   borderRadius: theme.radiusXLarge,
-  padding: 20,
-  margin: '12px 0',
+  padding: 22,
+  margin: '14px 0',
   display: 'grid',
-  gap: 16,
-  background: `linear-gradient(145deg, ${tone(theme.business, 3)}, transparent 42%), ${theme.card}`,
+  gap: 18,
+  background: `linear-gradient(160deg, ${tone(theme.business, 4)}, transparent 36%), ${theme.card}`,
   color: theme.primary,
-  boxShadow: `0 1px 2px ${tone(theme.primary, 4)}, 0 10px 32px ${tone(theme.primary, 5)}`,
+  boxShadow: `0 1px 2px ${tone(theme.primary, 3)}, 0 12px 32px ${tone(theme.primary, 6)}`,
 }
 
 function severityLabel(t: HeliosTranslate, severity: StageFinding['severity']): string {
@@ -270,7 +273,7 @@ const TaskSection = memo(function TaskSection({ task, expanded, onToggle, t }: T
   const needsCollapse = task.length > 120 || task.split('\n').length > 2
   return (
     <div className="helios-task">
-      <div className="helios-eyebrow">{t('card.task.title')}</div>
+      <div className="helios-task-heading"><Icon name="file" size={13} /><div className="helios-eyebrow">{t('card.task.title')}</div></div>
       <div key={expanded ? 'expanded' : 'collapsed'} className="helios-expand-content" style={{ marginTop: 2, fontSize: 13, lineHeight: 1.7, color: theme.secondary, overflowWrap: 'anywhere', ...(!expanded && needsCollapse ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden' } : {}) }}>{task}</div>
       {needsCollapse ? (
         <button className="helios-link-button" type="button" aria-expanded={expanded} onClick={onToggle}>
@@ -393,7 +396,7 @@ const ApprovalHistory = memo(function ApprovalHistory({ run, t }: { run: RunSnap
   )
 })
 
-const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, t }: { run: RunSnapshot; onLocateGap: (gap: AcceptanceGap) => void; t: HeliosTranslate }) {
+const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, renderFactorySlot, t }: { run: RunSnapshot; onLocateGap: (gap: AcceptanceGap) => void; renderFactorySlot?: RenderFactorySlot | undefined; t: HeliosTranslate }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const summary = useMemo(() => run.status === 'completed' ? buildLocalizedSummary(run, t) : '', [run, t])
   const gaps = acceptanceGaps(run)
@@ -449,8 +452,14 @@ const DeliverySummary = memo(function DeliverySummary({ run, onLocateGap, t }: {
           <span>{t('card.summary.decisions', { count: run.approvalHistory?.length ?? 0 })}</span>
           <span>{t('card.summary.completedAt', { date: formatDateTime(t, run.workflowCompletedAt) })}</span>
         </div>
-        <pre tabIndex={0} aria-label={t('card.summary.content')}>{summary}</pre>
+        <MarkdownArtifact text={summary} ariaLabel={t('card.summary.content')} renderFactorySlot={renderFactorySlot} />
       </details>
+      {copyState === 'error' ? (
+        <details open className="helios-summary-source">
+          <summary>{t('card.summary.source')}</summary>
+          <pre tabIndex={0} aria-label={t('card.summary.sourceAria')}>{summary}</pre>
+        </details>
+      ) : null}
       {copyState === 'error' ? <div role="alert" className="helios-copy-error">{t('card.summary.copyFailed')}</div> : null}
     </section>
   )
@@ -597,10 +606,11 @@ interface OutputSectionProps {
   onSummaryToggle: () => void
   onSelectAttempt: (attempt: number) => void
   onBackToCurrent: () => void
+  renderFactorySlot?: RenderFactorySlot | undefined
   t: HeliosTranslate
 }
 
-const OutputSection = memo(function OutputSection({ run, selectedStageId, selectedAttempt, getHistoricalDiff, summaryExpanded, onSummaryToggle, onSelectAttempt, onBackToCurrent, t }: OutputSectionProps) {
+const OutputSection = memo(function OutputSection({ run, selectedStageId, selectedAttempt, getHistoricalDiff, summaryExpanded, onSummaryToggle, onSelectAttempt, onBackToCurrent, renderFactorySlot, t }: OutputSectionProps) {
   const selectedStage = run.stages[selectedStageId]
   const selectedDefinition = run.workflow.stages[selectedStageId]
   const selectedExecution = selectedAttempt === null
@@ -610,20 +620,32 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
   const repositoryExecutions = selectedExecution?.repositoryExecutions ?? []
   const executionSeconds = selectedExecution ? (Date.parse(selectedExecution.endedAt ?? '') - Date.parse(selectedExecution.startedAt)) / 1000 : undefined
   const findings = output?.findings ?? []
+  const orderedFindings = findings.map((finding, index) => ({ finding, index }))
+    .sort((left, right) => {
+      const leftSeverity = typeof left.finding === 'string' ? 'info' : left.finding.severity
+      const rightSeverity = typeof right.finding === 'string' ? 'info' : right.finding.severity
+      return severityRank[leftSeverity] - severityRank[rightSeverity] || left.index - right.index
+    })
+  const visibleFindings = orderedFindings.slice(0, 2)
+  const hiddenFindings = orderedFindings.slice(2)
+  const hiddenBlocking = hiddenFindings.filter(({ finding }) => typeof finding !== 'string' && (finding.severity === 'critical' || finding.severity === 'high')).length
   const checks = output?.checks ?? []
   const acceptanceCriteria = output?.acceptanceCriteria ?? []
   const summaryNeedsCollapse = Boolean(output && (output.summary.length > 200 || output.summary.split('\n').length > 3))
   const renderFinding = (finding: StageFinding | string, index: number) => {
     const normalized: StageFinding = typeof finding === 'string' ? { severity: 'info', message: finding } : finding
     return (
-      <li className="helios-finding" key={index}>
+      <li className="helios-finding" key={index} data-severity={normalized.severity}>
         <span className="helios-severity" data-severity={normalized.severity}>{severityLabel(t, normalized.severity)}</span>
         <span className="helios-finding-content">
           <span>{normalized.message}</span>
           {normalized.repository ? <code>{normalized.repository}</code> : null}
           <FindingFileLink run={run} finding={normalized} getHistoricalDiff={getHistoricalDiff} t={t} />
+          {normalized.code ? (
+            <pre className="helios-finding-code" tabIndex={0} aria-label={t('card.output.findingCode')}><code>{normalized.code}</code></pre>
+          ) : null}
         </span>
-      </li>
+          </li>
     )
   }
 
@@ -675,7 +697,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
           ? <strong style={{ color: theme.warning }}>{t('card.historyOnly')}</strong> : null}
         {output ? (
           <>
-            <div style={{ color: theme.secondary, lineHeight: 1.7, overflowWrap: 'anywhere', ...(!summaryExpanded && summaryNeedsCollapse ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden' } : {}) }}>{output.summary}</div>
+            <div className="helios-stage-summary" style={{ color: theme.secondary, lineHeight: 1.7, overflowWrap: 'anywhere', ...(!summaryExpanded && summaryNeedsCollapse ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden' } : {}) }}>{output.summary}</div>
             {summaryNeedsCollapse ? (
               <button className="helios-link-button" type="button" aria-expanded={summaryExpanded} onClick={onSummaryToggle}>
                 {summaryExpanded ? t('card.output.collapse') : t('card.output.expand')}<Icon className="helios-chevron" name="chevron" size={12} style={{ transform: summaryExpanded ? 'rotate(-90deg)' : 'rotate(90deg)' }} />
@@ -684,13 +706,13 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
             {findings.length ? (
               <>
                 <ul className="helios-finding-list">
-                  {findings.slice(0, 2).map((finding, index) => renderFinding(finding, index))}
+                  {visibleFindings.map(({ finding, index }) => renderFinding(finding, index))}
                 </ul>
                 {findings.length > 2 ? (
                   <details className="helios-details" style={{ marginTop: 8 }}>
-                    <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.output.moreFindings', { count: findings.length - 2 })}</summary>
+                    <summary><Icon className="helios-chevron" name="chevron" size={12} />{t(hiddenBlocking ? 'card.output.moreFindingsWithSeverity' : 'card.output.moreFindings', { count: findings.length - 2, critical: hiddenBlocking })}</summary>
                     <ul className="helios-finding-list helios-details-body">
-                      {findings.slice(2).map((finding, index) => renderFinding(finding, index + 2))}
+                      {hiddenFindings.map(({ finding, index }) => renderFinding(finding, index))}
                     </ul>
                   </details>
                 ) : null}
@@ -733,7 +755,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
                   {run.publish.markdown ? (
                     <details className="helios-details">
                       <summary>{t('card.output.publish.preview')}</summary>
-                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{run.publish.markdown}</pre>
+                      <MarkdownArtifact text={run.publish.markdown} ariaLabel={t('card.output.publish.preview')} renderFactorySlot={renderFactorySlot} />
                     </details>
                   ) : null}
                 </div>
@@ -792,7 +814,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
             <details className="helios-details" style={{ marginTop: 10, paddingTop: 9, borderTop: `1px solid ${theme.border}` }}>
               <summary><Icon className="helios-chevron" name="chevron" size={12} />{t('card.output.fullArtifact')}</summary>
               <div className="helios-details-body">
-                <pre tabIndex={0} aria-label={t('card.output.fullArtifactAria', { stage: stageLabel(t, selectedStageId) })} style={{ margin: '8px 0 0', padding: 12, borderRadius: theme.radiusSmall, background: theme.inset, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 360, overflow: 'auto', fontSize: 12, lineHeight: 1.65 }}>{output.artifact}</pre>
+                <MarkdownArtifact text={output.artifact} ariaLabel={t('card.output.fullArtifactAria', { stage: stageLabel(t, selectedStageId) })} renderFactorySlot={renderFactorySlot} />
               </div>
             </details>
           </>
@@ -1055,6 +1077,7 @@ export interface HeliosRunCardContentProps {
   initialFeedback?: string | undefined
   onFeedbackChange?: ((value: string) => void) | undefined
   refreshPending?: boolean | undefined
+  renderFactorySlot?: RenderFactorySlot | undefined
   t: HeliosTranslate
 }
 
@@ -1063,11 +1086,11 @@ export interface HeliosRunCardContentProps {
  * `node.data`; the dialog in the run center reuses {@link HeliosRunCardContent}
  * with an explicitly fetched snapshot instead of fabricating node props.
  */
-export function HeliosRunCard({ node, execute, loadFileDiff, t }: RunCardProps & { t: HeliosTranslate }) {
-  return createElement(HeliosRunCardContent, { run: node.data, execute, loadFileDiff, t, compact: true })
+export function HeliosRunCard({ node, execute, loadFileDiff, renderFactorySlot, t }: RunCardProps & { t: HeliosTranslate }) {
+  return createElement(HeliosRunCardContent, { run: node.data, execute, loadFileDiff, renderFactorySlot, t, compact: true })
 }
 
-export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, onFeedbackChange, refreshPending = false, compact = false, t }: HeliosRunCardContentProps) {
+export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, onFeedbackChange, refreshPending = false, compact = false, renderFactorySlot, t }: HeliosRunCardContentProps) {
   const [expanded, setExpanded] = useState(false)
   const [logOpen, setLogOpen] = useState(false)
   const showDetails = !compact || expanded
@@ -1378,7 +1401,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
           <button className="helios-link-button" type="button" onClick={openLog}>{t('card.log')}</button>
         </nav>}
 
-        {recovery && <StageRecoveryPanel panelRef={recoveryRef} run={run} t={t} onInspectStage={() => inspectStage(run.currentStage)} />}
+        {recovery && <StageRecoveryPanel panelRef={recoveryRef} run={run} t={t} renderFactorySlot={renderFactorySlot} onInspectStage={() => inspectStage(run.currentStage)} />}
 
         {run.status === 'paused' && run.baselineBlock ? (
           <BaselineNotice key={run.baselineBlock.id} block={run.baselineBlock} busy={actionBusy} onSend={send} t={t} />
@@ -1404,13 +1427,13 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
           {actions}
         </>}
 
-        {!deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} t={t} />}
+        {!deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
         <div ref={deliveryRef} tabIndex={-1}>
           <RepositoryTargets run={run} t={t} />
           <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={actionBusy} onSend={command => void send(command)} t={t} />
           {!!run.repositoryTargets.length && back}
         </div>
-        {deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} t={t} />}
+        {deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
 
         <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={handleSelectStage} t={t} />
         <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
@@ -1425,6 +1448,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
             onSummaryToggle={() => setSummaryExpanded(value => !value)}
             onSelectAttempt={handleSelectAttempt}
             onBackToCurrent={handleBackToCurrent}
+            renderFactorySlot={renderFactorySlot}
             t={t}
           />
           {back}

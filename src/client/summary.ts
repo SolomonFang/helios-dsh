@@ -59,9 +59,14 @@ function label(t: HeliosTranslate, keys: Record<string, HeliosKey>, value: strin
   return key ? t(key) : value
 }
 
+/** Keep run/model-owned text inline without letting it author the summary skeleton. */
+function markdownText(value: string): string {
+  return value.replace(/\r?\n/g, ' ').replace(/([\\`*_[\]{}()#!_>~|])/g, '\\$1')
+}
+
 function evidenceText(t: HeliosTranslate, criterion: AcceptanceCriterion): string {
   const parts = criterion.evidence.map(item =>
-    `${label(t, EVIDENCE_KEYS, item.kind)}${item.reference ? `:${item.reference}` : ''} ${item.detail}`)
+    `${label(t, EVIDENCE_KEYS, item.kind)}${item.reference ? `:${markdownText(item.reference)}` : ''} ${markdownText(item.detail)}`)
   return parts.join('; ')
 }
 
@@ -82,7 +87,7 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
   const lines: string[] = [
     `# ${t('summary.title')}`,
     '',
-    `- ${t('summary.task')}: ${run.task}`,
+    `- ${t('summary.task')}: ${markdownText(run.task)}`,
     ...(run.risk ? [`- ${t('card.risk')}: ${run.risk.level} · ${run.risk.reasons.map(key => riskReasonText(key, getActiveLocale().startsWith('zh') ? 'zh' : 'en')).join(t('card.listSeparator'))}`] : []),
     `- ${t('card.review')}: ${t(`verification.${reviewResult(run)}`)}`,
     `- ${t('summary.workflow')}: ${run.workflowId}`,
@@ -95,8 +100,8 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
     `- ${t('summary.revision')}: ${revision ?? t('summary.noRecord')}`,
     `- ${t('summary.approvals')}: ${run.approvalHistory.length}`,
     `- ${t('summary.deliveryState')}: ${run.deliveryState ? statusLabel(t, deliveryDisplayStatus(run)) : t('summary.nonIsolated')}`,
-    `- ${t('summary.targets')}: ${targets}`,
-    ...(run.clarifications.length ? [`- ${t('summary.clarifications')}: ${run.clarifications.map(item => `${item.question} → ${clarificationValue(item)}`).join(t('card.listSeparator'))}`] : []),
+    `- ${t('summary.targets')}: ${markdownText(targets)}`,
+    ...(run.clarifications.length ? [`- ${t('summary.clarifications')}: ${markdownText(run.clarifications.map(item => `${item.question} → ${clarificationValue(item)}`).join(t('card.listSeparator')))}`] : []),
     '',
     `## ${t('summary.stages')}`,
   ]
@@ -105,7 +110,7 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
     const execution = state?.history.findLast(item => item.output)
     lines.push('', `### ${stageLabel(t, stageId)}`)
     if (state?.skip) {
-      lines.push(`- ${t('summary.skipped')}${state.skip.reason ? `: ${state.skip.reason}` : ''}`)
+      lines.push(`- ${t('summary.skipped')}${state.skip.reason ? `: ${markdownText(state.skip.reason)}` : ''}`)
       continue
     }
     if (!definition.enabled) {
@@ -120,24 +125,24 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
     const output = execution.output
     lines.push(
       `- ${t('summary.outcome')}: ${label(t, OUTCOME_KEYS, output.outcome)}`,
-      `- ${t('summary.stageSummary')}: ${output.summary}`,
+      `- ${t('summary.stageSummary')}: ${markdownText(output.summary)}`,
     )
     if (execution.revision) lines.push(`- ${t('summary.codeVersion')}: ${execution.revision}`)
     for (const repository of execution.repositoryExecutions) {
-      if (repository.revision) lines.push(`- ${t('summary.repositoryVersion')}: ${repository.sourcePath} ${repository.revision}`)
+      if (repository.revision) lines.push(`- ${t('summary.repositoryVersion')}: ${markdownText(repository.sourcePath)} ${repository.revision}`)
     }
     if (output.findings.length) {
       lines.push(`- ${t('summary.findings')}:`, ...output.findings.map(finding =>
-        `  - ${label(t, SEVERITY_KEYS, finding.severity)} ${finding.message}${finding.file ? ` (${finding.file}${finding.line ? `:${finding.line}` : ''})` : ''}`))
+        `  - ${label(t, SEVERITY_KEYS, finding.severity)} ${markdownText(finding.message)}${finding.file ? ` (${markdownText(finding.file)}${finding.line ? `:${finding.line}` : ''})` : ''}`))
     }
     if (output.checks.length) {
       lines.push(`- ${t('summary.checks')}:`, ...output.checks.map(check =>
-        `  - ${check.name} [${label(t, CHECK_KEYS, check.status)}]${check.command ? ` · ${check.command}` : ''}`))
+        `  - ${markdownText(check.name)} [${label(t, CHECK_KEYS, check.status)}]${check.command ? ` · ${markdownText(check.command)}` : ''}`))
     }
     if (output.acceptanceCriteria.length) {
       lines.push(`- ${t('summary.criteria')}:`, ...output.acceptanceCriteria.map(criterion => {
         const evidence = evidenceText(t, criterion)
-        return `  - ${criterion.id} [${label(t, CRITERION_KEYS, criterion.status)}] ${criterion.text}${evidence ? `\n    ${t('summary.evidence')}: ${evidence}` : ''}`
+        return `  - ${markdownText(criterion.id)} [${label(t, CRITERION_KEYS, criterion.status)}] ${markdownText(criterion.text)}${evidence ? `\n    ${t('summary.evidence')}: ${evidence}` : ''}`
       }))
     }
   }
@@ -152,13 +157,13 @@ export function buildLocalizedSummary(run: RunSnapshot, t: HeliosTranslate): str
         `### ${stageLabel(t, decision.stage)} · ${action}`,
         `- ${t('summary.time')}: ${formatDateTime(t, decision.decidedAt)}`,
         `- ${t('summary.attempt')}: ${decision.attempt}`,
-        `- ${t('summary.destination')}: ${decision.outcome} → ${decision.target}`,
-        ...(decision.feedback ? [`- ${t('summary.feedback')}: ${decision.feedback}`] : []),
+        `- ${t('summary.destination')}: ${markdownText(decision.outcome)} → ${markdownText(decision.target)}`,
+        ...(decision.feedback ? [`- ${t('summary.feedback')}: ${markdownText(decision.feedback)}`] : []),
       )
     }
   }
   if (run.preflight?.warnings.length) {
-    lines.push('', `## ${t('summary.startupWarnings')}`, ...run.preflight.warnings.map(warning => `- ${warning}`))
+    lines.push('', `## ${t('summary.startupWarnings')}`, ...run.preflight.warnings.map(warning => `- ${markdownText(warning)}`))
   }
   return lines.join('\n')
 }

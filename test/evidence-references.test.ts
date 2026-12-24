@@ -80,4 +80,15 @@ describe('stale code evidence', () => {
     const findings = staleCodeEvidence(output(criteria), root)
     expect(findings).toHaveLength(1)
   })
+
+  it('bounds long stale references and excerpts to the persisted finding schema', () => {
+    const reference = `src/${'a'.repeat(1900)}.ts`
+    const criteria = [met([{ kind: 'code', detail: 'd'.repeat(2000), reference, repository: 'r'.repeat(1000) }])]
+    const parsed = output(criteria)
+    const findings = staleCodeEvidence(parsed, root)
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.file).toBe('acceptanceCriteria.AC-001')
+    expect(findings[0]?.code.length).toBeLessThanOrEqual(4000)
+    expect(() => stageOutputSchema.parse({ ...parsed, findings })).not.toThrow()
+  })
 })

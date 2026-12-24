@@ -6,7 +6,8 @@ import { nextEnabled, runStageKind } from '../stage-kind.js'
 import { revisionProblem, stageEvidence, verificationRoute, verificationResult } from '../verification.js'
 import { stageLabel, type HeliosTranslate } from './copy.js'
 import { ChangeScope, riskPolicy, riskReasons } from './delivery-overview.js'
-import { theme, tone } from './theme.js'
+import { theme } from './theme.js'
+import { Icon } from './icons.js'
 
 /** A preview, never a substitute for approveApproval's live checks. */
 export function approvalRoute(run: RunSnapshot) {
@@ -57,28 +58,34 @@ function Endpoint({ item }: { item: InterfaceEndpoint }) {
 }
 
 function OpenItems({ run, t }: Props) {
+  const open = run.qualityChecklist.filter(item => item.status === 'open')
+  if (!run.gaps.length && !open.length && !run.tasks.length) return null
+  return <div className="helios-decision-sections">
+    {!!run.gaps.length && <details className="helios-details helios-decision-section">
+      <summary>{t('card.approval.openGaps', { count: run.gaps.length })}</summary>
+      <div className="helios-decision-section-body">{run.gaps.map(gap => <div key={gap.id}><code>{gap.source}</code><span>{gap.detail}</span></div>)}</div>
+    </details>}
+    {!!open.length && <details className="helios-details helios-decision-section">
+      <summary>{t('card.checklist.title', { count: open.length })}</summary>
+      <div className="helios-decision-section-body">{open.map(item => <div key={item.id}><code>{item.id}</code><span>{item.question} {item.owner === 'host' && t('card.checklist.host')}</span></div>)}</div>
+      <div className="helios-decision-hint">{t('card.checklist.hint')}</div>
+    </details>}
+    {!!run.tasks.length && <details className="helios-details helios-decision-section">
+      <summary>{t('card.tasks.title', { count: run.tasks.length })}</summary>
+      <ol className="helios-decision-task-list">{run.tasks.map(item => <li key={item.id}><code>{item.id}</code><div><strong>{item.title}</strong><span>{item.acceptance.join(t('card.listSeparator'))}</span></div></li>)}</ol>
+      <div className="helios-decision-hint">{t('card.tasks.hint')}</div>
+    </details>}
+  </div>
+}
+
+function UrgentItems({ run, t }: Props) {
   const output = run.stages[run.currentStage]?.history.at(-1)?.output
   const deferred = output?.acceptanceCriteria.filter(item => item.status === 'deferred') ?? []
   const findings = output?.findings.filter(item => typeof item !== 'string' && ['critical', 'high'].includes(item.severity)) ?? []
-  const open = run.qualityChecklist.filter(item => item.status === 'open')
-  return <>
-    {!!deferred.length && <div style={{ color: theme.warning }}>{t('card.approval.deferred', { criteria: deferred.map(item => item.id).join(t('card.listSeparator')) })}</div>}
-    {!!findings.length && <strong style={{ color: theme.error }}>{t('card.approval.highFindings', { count: findings.length })}</strong>}
-    {!!run.gaps.length && <details className="helios-details">
-      <summary>{t('card.approval.openGaps', { count: run.gaps.length })}</summary>
-      {run.gaps.map(gap => <div key={gap.id}>{gap.source} · {gap.detail}</div>)}
-    </details>}
-    {!!open.length && <details className="helios-details">
-      <summary>{t('card.checklist.title', { count: open.length })}</summary>
-      {open.map(item => <div key={item.id}><code>{item.id}</code> {item.question} {item.owner === 'host' && t('card.checklist.host')}</div>)}
-      {t('card.checklist.hint')}
-    </details>}
-    {!!run.tasks.length && <details className="helios-details">
-      <summary>{t('card.tasks.title', { count: run.tasks.length })}</summary>
-      {run.tasks.map(item => <div key={item.id}><code>{item.id}</code> {item.title} {item.acceptance.join(t('card.listSeparator'))}</div>)}
-      {t('card.tasks.hint')}
-    </details>}
-  </>
+  return <div className="helios-decision-urgent">
+    {!!deferred.length && <div className="helios-decision-alert" data-tone="warning"><Icon name="alert" size={14} /><span>{t('card.approval.deferred', { criteria: deferred.map(item => item.id).join(t('card.listSeparator')) })}</span></div>}
+    {!!findings.length && <div className="helios-decision-alert" data-tone="error"><Icon name="alert" size={14} /><strong>{t('card.approval.highFindings', { count: findings.length })}</strong></div>}
+  </div>
 }
 
 export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, changes, log, children }: Props & {
@@ -101,21 +108,38 @@ export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, 
   const pending = run.deliveryState === 'pending' && repositoryTargets.some(item => item.isolated && item.deliveryHead && (item.deliveryBase ?? item.baseHead) && item.deliveryHead !== (item.deliveryBase ?? item.baseHead))
   const plan = Object.keys(run.stages).find(id => runStageKind(run, id) === 'design') ?? Object.keys(run.stages).find(id => runStageKind(run, id) === 'requirements')
   const testing = runStageKind(run, run.currentStage) === 'testing' ? run.currentStage : checks.findLast(item => item.kind === 'testing')?.id
+  const openReviewCount = run.gaps.length + run.qualityChecklist.filter(item => item.status === 'open').length
+  const detailCount = (count ?? 0) + run.tasks.length + openReviewCount
   return <section className="helios-decision" aria-label={heading}>
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
-      <strong style={{ fontSize: 16 }}>{heading}</strong>
-      <span>{t('card.approval.version', { stage: stageLabel(t, run.currentStage), attempt: run.stages[run.currentStage]?.history.at(-1)?.attempt ?? '—' })}</span>
+    <div className="helios-decision-hero">
+      <span className="helios-decision-hero-icon"><Icon name={final ? 'check' : 'file'} size={17} /></span>
+      <div className="helios-decision-hero-copy">
+        <strong>{heading}</strong>
+        <span>{t('card.approval.version', { stage: stageLabel(t, run.currentStage), attempt: run.stages[run.currentStage]?.history.at(-1)?.attempt ?? '—' })}</span>
+      </div>
+      {risk && <span className="helios-decision-risk-badge" data-level={risk.level}>{t('card.risk')} {risk.level}</span>}
     </div>
-    {output?.summary && <div style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{output.summary}</div>}
-    {!checks.some(item => item.id === run.currentStage && (final || stage?.finalCheck)) && <div>{t('card.approval.basis', { outcome })}</div>}
-    {(!design || run.changes) && <strong><ChangeScope run={run} t={t} /></strong>}
-    {risk && <div style={{ color: risk.level === 'L4' ? theme.warning : theme.secondary }}>
-      <strong>{t('card.risk')} {risk.level}</strong> · {riskReasons(t, risk.reasons)} {riskPolicy(t, risk)}
-    </div>}
-    <OpenItems run={run} t={t} />
-    {!!count && <details className="helios-details">
-      <summary>{t('comparison.interfaces')} · {count}</summary>
-      {output?.interfaces?.map((item, index) => <Endpoint key={`${run.approvalToken}:${index}`} item={item} />)}
+    <div className="helios-decision-main">
+      {output?.summary && <div className="helios-decision-summary" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{output.summary}</div>}
+      <div className="helios-decision-facts">
+        {!checks.some(item => item.id === run.currentStage && (final || stage?.finalCheck)) && <span>{t('card.approval.basis', { outcome })}</span>}
+        {(!design || run.changes) && <strong><ChangeScope run={run} t={t} /></strong>}
+      </div>
+    </div>
+    {risk && <details className="helios-details helios-decision-risk" data-level={risk.level}>
+      <summary><Icon name="alert" size={15} /><strong>{t('card.risk')} {risk.level} · {riskReasons(t, risk.reasons)}</strong></summary>
+      <p>{riskPolicy(t, risk)}</p>
+    </details>}
+    <UrgentItems run={run} t={t} />
+    {!!detailCount && <details className="helios-details helios-decision-expand">
+      <summary>{t('decision.details', { count: detailCount })}{openReviewCount ? ` · ${t('decision.openReview', { count: openReviewCount })}` : ''}</summary>
+      <div className="helios-decision-expand-body">
+        <OpenItems run={run} t={t} />
+        {!!count && <details className="helios-details helios-decision-section">
+          <summary>{t('comparison.interfaces')} · {count}</summary>
+          {output?.interfaces?.map((item, index) => <Endpoint key={`${run.approvalToken}:${index}`} item={item} />)}
+        </details>}
+      </div>
     </details>}
     {(final || stage?.finalCheck) && <>
       <div className="helios-decision-links"><strong>{t('decision.evidence')}</strong>
@@ -129,7 +153,7 @@ export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, 
       </div>
       <Revisions run={run} ids={ids} t={t} />
     </>}
-    <nav className="helios-decision-links" aria-label={t('card.inspect')}>
+    <nav className="helios-decision-links helios-decision-quicklinks" aria-label={t('card.inspect')}>
       {plan && <button className="helios-link-button" type="button" onClick={() => inspect(plan)}>{t('card.plan')}</button>}
       {run.currentStage !== plan && run.currentStage !== testing && <button className="helios-link-button" type="button" onClick={() => inspect(run.currentStage)}>{t('decision.result')}</button>}
       {changesVisibility(run).visible && <button className="helios-link-button" type="button" onClick={changes}>{t('card.code')}</button>}
@@ -137,12 +161,15 @@ export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, 
       <button className="helios-link-button" type="button" onClick={log}>{t('card.log')}</button>
     </nav>
     {children}
-    {target && <div style={{ padding: '8px 12px', borderInlineStart: `3px solid ${theme.business}`, background: tone(theme.business, 5) }}>
-      <strong>{t('decision.after')}</strong> {count ? publish ? t('decision.publish', { count, target: publish.ref }) : t('decision.freeze', { count }) : null}
-      {' '}{final ? t(pending ? 'decision.pending' : 'decision.complete') : t('decision.next', { stage: targetText(target) })}
-      {final && repositoryTargets.some(item => !item.isolated) && ` ${t('decision.original')}`}
-      {(final || stage?.finalCheck) && ` ${t('decision.recheck')}`}
-      <div style={{ color: theme.secondary }}>{reject ? t('card.flow.reject', { stage: targetText(reject) }) : t('decision.unavailable')}</div>
+    {target && <div className="helios-decision-after">
+      <div className="helios-decision-after-heading"><Icon name="arrow" size={14} /><strong>{t('decision.after')}</strong></div>
+      <div className="helios-decision-after-content">
+        {count ? publish ? t('decision.publish', { count, target: publish.ref }) : t('decision.freeze', { count }) : null}
+        {' '}{final ? t(pending ? 'decision.pending' : 'decision.complete') : t('decision.next', { stage: targetText(target) })}
+        {final && repositoryTargets.some(item => !item.isolated) && ` ${t('decision.original')}`}
+        {(final || stage?.finalCheck) && ` ${t('decision.recheck')}`}
+      </div>
+      <div className="helios-decision-after-reject">{reject ? t('card.flow.reject', { stage: targetText(reject) }) : t('decision.unavailable')}</div>
     </div>}
     {run.publish?.status === 'publishing' && <div role="status">{t('decision.publishing')}</div>}
     {run.publish?.status === 'failed' && <div role="alert" style={{ color: theme.error }}>{run.publish.reason}</div>}

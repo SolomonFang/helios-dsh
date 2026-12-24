@@ -1,6 +1,7 @@
 import type { ChangeList, ChecksConfig, CoverageCell, Coverage } from './domain.js'
 import { matchesAny } from './glob.js'
 import { pick, type HeliosLanguage } from './language.js'
+import { findingFile, findingSource } from './finding-evidence.js'
 
 /** Default file patterns per end; user configuration is merged over these. */
 export const DEFAULT_END_PATTERNS: Record<string, string[]> = {
@@ -21,6 +22,8 @@ export const DEFAULT_END_PATTERNS: Record<string, string[]> = {
 export interface CheckFinding {
   severity: 'high' | 'medium' | 'low'
   message: string
+  file?: string
+  code?: string
 }
 
 export function reviewChangeSetProblem(changes: ChangeList | undefined, language: HeliosLanguage = 'zh'): string | undefined {
@@ -86,13 +89,18 @@ export function crossCheckCoverage(
   for (const cell of coverage.cells) {
     const patterns = patternsFor(cell.end, overrides)
     if (!patterns.length) continue
-    const touched = uniqueFiles
+    const touchedFiles = uniqueFiles
       .filter(file => !cell.repository || file.repository === cell.repository)
-      .map(file => file.path)
-      .filter(file => matchesAny(file, patterns))
+      .filter(file => matchesAny(file.path, patterns))
+    const touched = touchedFiles.map(file => file.path)
+    const file = findingFile(touched[0], `coverage.cells.${cell.end}`)
+    const code = findingSource({ cell, files: touchedFiles })
+    const messageFiles = touched.map(path => path.length <= 400 ? path : path.slice(0, 400) + '…')
     if (cell.decision === 'change' && !touched.length) {
       findings.push({
         severity: 'medium',
+        file,
+        code,
         message: L(
           `改动面声明「${cell.end}」需要改动，但 diff 中没有匹配的文件（依据：${cell.reason}）。`,
           `The impact map marks "${cell.end}" as changed, but no diff file matches its patterns (rationale: ${cell.reason}).`,
@@ -102,9 +110,11 @@ export function crossCheckCoverage(
     if (cell.decision !== 'change' && touched.length) {
       findings.push({
         severity: 'medium',
+        file,
+        code,
         message: L(
-          `改动面声明「${cell.end}」不改动，但 diff 触及了 ${touched.slice(0, 3).join('、')}${touched.length > 3 ? ' 等 ' + touched.length + ' 个文件' : ''}。`,
-          `The impact map marks "${cell.end}" as unchanged, but the diff touches ${touched.slice(0, 3).join(', ')}${touched.length > 3 ? ' and ' + touched.length + ' files' : ''}.`,
+          `改动面声明「${cell.end}」不改动，但 diff 触及了 ${messageFiles.slice(0, 3).join('、')}${touched.length > 3 ? ' 等 ' + touched.length + ' 个文件' : ''}。`,
+          `The impact map marks "${cell.end}" as unchanged, but the diff touches ${messageFiles.slice(0, 3).join(', ')}${touched.length > 3 ? ' and ' + touched.length + ' files' : ''}.`,
         ),
       })
     }

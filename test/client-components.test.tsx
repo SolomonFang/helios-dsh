@@ -3,9 +3,11 @@
 import { act, createElement, type ReactElement, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interfaceEndpointSchema, type ChangeFile } from '../src/domain.js'
 import { HeliosRunCardContent } from '../src/client/run-card.js'
+import { MarkdownArtifact } from '../src/client/markdown.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
 import { HeliosSessionInputs, type SessionInputsProps } from '../src/client/session-inputs.js'
 import { DiffBody } from '../src/client/diff-drawer.js'
@@ -78,6 +80,58 @@ function waitingRun() {
 }
 
 describe('run card DOM interactions', () => {
+  it('renders Markdown through the host Factory and displays finding code excerpts', async () => {
+    const run = waitingRun()
+    const output = run.stages.design!.history[0]!.output!
+    output.artifact = '# Approved design\n\n```ts\nconst ready = true\n```'
+    output.findings = [{ severity: 'high', message: 'Zero divisor returns NaN', file: 'src/a.ts', line: 42, code: 'return total / count' }]
+    const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-markdown"><h1>Approved design</h1><code>{props.text}</code></div>)
+    await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} renderFactorySlot={factory as unknown as RenderFactorySlot} />)
+    expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', { text: output.artifact, running: false }, { fallback: expect.anything() })
+    expect(container.querySelector('.helios-markdown .host-markdown h1')?.textContent).toBe('Approved design')
+    expect(container.querySelector('.helios-markdown')?.getAttribute('role')).toBe('region')
+    expect(container.querySelector('.helios-finding-code')?.textContent).toBe('return total / count')
+    expect(container.querySelector('.helios-finding-content')?.textContent).toContain('src/a.ts:42')
+  })
+
+  it('renders the completed delivery summary as Markdown without changing its source', async () => {
+    const run = deliveryRun()
+    const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-summary"><h1>Rendered summary</h1><code>{props.text}</code></div>)
+    await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} renderFactorySlot={factory as unknown as RenderFactorySlot} />)
+    expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', expect.objectContaining({ text: expect.stringContaining('# Run result summary'), running: false }), { fallback: expect.anything() })
+    expect(container.querySelector('.helios-delivery-summary .host-summary h1')?.textContent).toBe('Rendered summary')
+    expect(container.querySelector('.helios-delivery-summary .helios-markdown')?.getAttribute('aria-label')).toBe(t('card.summary.content'))
+  })
+
+  it('keeps a readable plain-text fallback when the host Markdown Factory is unavailable', async () => {
+    await render(<MarkdownArtifact text="# Fallback" ariaLabel="Fallback artifact" />)
+    expect(container.querySelector('.helios-markdown-fallback')?.textContent).toBe('# Fallback')
+    expect(container.querySelector('[aria-label="Fallback artifact"]')).not.toBeNull()
+  })
+
+  it('keeps an independent plaintext fallback beside a crashed host Factory', async () => {
+    const factory = vi.fn(() => <div data-factory-error="conversation.chat.reasoning.content" />)
+    await render(<MarkdownArtifact text="# Still readable" ariaLabel="Recovered artifact" renderFactorySlot={factory as unknown as RenderFactorySlot} />)
+    expect(container.querySelector('[data-factory-error]')).not.toBeNull()
+    expect(container.querySelector('.helios-markdown > .helios-markdown-fallback')?.textContent).toBe('# Still readable')
+  })
+
+  it('promotes severe findings and reports how many severe items are collapsed', async () => {
+    const run = waitingRun()
+    run.stages.design!.history[0]!.output!.findings = [
+      { severity: 'medium', message: 'medium first', file: 'src/m.ts', code: 'medium()' },
+      { severity: 'high', message: 'high second', file: 'src/h.ts', line: 2, code: 'high()' },
+      { severity: 'critical', message: 'critical third', file: 'src/c.ts', line: 3, code: 'critical()' },
+      { severity: 'high', message: 'high fourth', file: 'src/h2.ts', line: 4, code: 'high2()' },
+    ]
+    await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} />)
+    const visibleList = [...container.querySelectorAll('.helios-finding-list')].find(list => !list.classList.contains('helios-details-body'))!
+    const visible = [...visibleList.children]
+    expect(visible[0]?.textContent).toContain('critical third')
+    expect(visible[1]?.textContent).toContain('high second')
+    expect(container.textContent).toContain(t('card.output.moreFindingsWithSeverity', { count: 2, critical: 1 }))
+  })
+
   it('previews design side effects and the enabled route, not a nonexistent rejection path', async () => {
     const run = waitingRun()
     delete run.workflow.stages.design!.rejectTo
@@ -93,8 +147,41 @@ describe('run card DOM interactions', () => {
     expect(decision.textContent).toContain('GET /orders')
     expect(decision.textContent).toContain(t('decision.next', { stage: t('stage.review') }))
     expect(decision.textContent).toContain(t('decision.unavailable'))
+    expect(decision.querySelector('.helios-decision-sections')).toBeNull()
     expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('groups approval summary, risk, tasks and next steps into scannable regions', async () => {
+    const run = waitingRun()
+    run.risk = { level: 'L4', reasons: ['access'] }
+    run.tasks = [{ id: 'T001', title: 'Implement the V2 request', detail: '', acceptance: ['AC-001'], ends: ['service'], dependsOn: [] }]
+    await render(<HeliosRunCardContent {...{ run, t, execute: vi.fn() }} />)
+    const decision = container.querySelector('.helios-decision')!
+    expect(decision.querySelector('.helios-decision-hero-copy')?.textContent).toContain(t('decision.design'))
+    expect(decision.querySelector('.helios-decision-risk')?.getAttribute('data-level')).toBe('L4')
+    expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('Implement the V2 request')
+    expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('AC-001')
+    expect(decision.querySelector('.helios-decision-after')).not.toBeNull()
+    expect(decision.querySelector('.helios-decision-quicklinks')).not.toBeNull()
+    const expand = decision.querySelector<HTMLDetailsElement>('.helios-decision-expand')!
+    expect(expand.open).toBe(false)
+    expect(expand.querySelector('summary')?.textContent).toBe(t('decision.details', { count: 1 }))
+    expect(decision.querySelector<HTMLDetailsElement>('.helios-decision-risk')?.open).toBe(false)
+    await click(expand.querySelector('summary')!)
+    expect(expand.open).toBe(true)
+  })
+
+  it('keeps severe findings and deferred acceptance visible outside the collapsed details', async () => {
+    const run = waitingRun()
+    const output = run.stages.design!.history[0]!.output!
+    output.findings = [{ severity: 'high', message: 'Unsafe request', file: 'src/api.ts', line: 7, code: 'fetch(url)' }]
+    output.acceptanceCriteria = [{ id: 'AC-001', text: 'Verify in the browser', status: 'deferred', evidence: [] }]
+    await render(<HeliosRunCardContent {...{ run, t, execute: vi.fn() }} />)
+    const decision = container.querySelector('.helios-decision')!
+    expect(decision.querySelector('.helios-decision-urgent')?.textContent).toContain(t('card.approval.highFindings', { count: 1 }))
+    expect(decision.querySelector('.helios-decision-urgent')?.textContent).toContain(t('card.approval.deferred', { criteria: 'AC-001' }))
+    expect(decision.querySelector('.helios-decision-expand')).toBeNull()
   })
 
   it('does not approve past changed clarification choices or carry them across versions', async () => {
@@ -243,6 +330,8 @@ describe('run card DOM interactions', () => {
     await click(button(t('card.summary.copy')))
     expect(details.open).toBe(true)
     expect(summary.querySelector('[role="alert"]')?.textContent).toContain(t('card.summary.copyFailed'))
+    expect(summary.querySelector('.helios-summary-source pre')?.textContent).toContain('# Run result summary')
+    expect(summary.querySelector('.helios-summary-source pre')?.getAttribute('aria-label')).toBe(t('card.summary.sourceAria'))
   })
 
   it('directs users to full details instead of offering decisions on a truncated card', async () => {

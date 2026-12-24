@@ -90,6 +90,11 @@ describe('design consistency gate', () => {
     const output = aggregated()
     enforceDesignConsistency(agent, run, 'design', profile('helios-design'), output, context(baseConfig()))
     expect(output.output.findings.some(finding => finding.message.includes('AC-002'))).toBe(true)
+    for (const finding of output.output.findings) {
+      expect(finding.file).toBe('design.artifact')
+      expect(finding.code).toContain('# 技术设计')
+      expect(finding.code).not.toBe(finding.message)
+    }
     expect(output.output.outcome).toBe('completed')
   })
 
@@ -103,7 +108,7 @@ describe('design consistency gate', () => {
       profile('helios-design'),
       output,
       context(baseConfig({ consistency: { enabled: true, onFinding: 'block', requireTasks: false } })),
-    )).toThrow(/AC-002/)
+    )).toThrow(/AC-002[\s\S]*# 技术设计/)
   })
 
   it('does nothing when the check is disabled', () => {

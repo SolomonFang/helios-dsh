@@ -6,7 +6,7 @@ import { buildClarifications } from './clarify.js'
 import { checkDesignConsistency } from './consistency.js'
 import { evaluateContract } from './contract.js'
 import { evaluateCoverage, repositoryCoverageGaps } from './coverage.js'
-import type { AgentDefinition, RepositoryExecution, ResolvedConfig, RunSnapshot } from './domain.js'
+import type { AgentDefinition, RepositoryExecution, ResolvedConfig, RunSnapshot, StageFinding } from './domain.js'
 import { acceptanceBaseline, changeRepositoryPaths, requirementsOutput } from './evidence.js'
 import { buildGapLedger } from './gaps.js'
 import { evaluatePrinciples } from './principles.js'
@@ -14,6 +14,17 @@ import { pick, type HeliosLanguage } from './language.js'
 import { publishInterfaces } from './publish.js'
 import { checkPlanTasks } from './tasks.js'
 import { isDesignStage, isRequirementsStage, isReviewStage } from './stage-kind.js'
+import { findingSource } from './finding-evidence.js'
+
+type GateFinding = Pick<StageFinding, 'severity' | 'message'> & Partial<Pick<StageFinding, 'file' | 'line' | 'code' | 'repository'>>
+
+function withGateEvidence(finding: GateFinding, file: string, source: unknown): StageFinding {
+  return { ...finding, file: finding.file ?? file, code: finding.code ?? findingSource(source) }
+}
+
+function gateError(message: string, source: unknown): Error {
+  return new Error(`${message}\n\n${findingSource(source)}`)
+}
 
 export interface StageGateContext {
   language: HeliosLanguage
@@ -31,25 +42,28 @@ export async function enforceDesignGates(
 ): Promise<void> {
   if (designLike && run.spec) {
     if (!aggregated.output.coverage) {
-      throw new Error('Design must return coverage.cells so every required end is accounted for.')
+      throw gateError('Design must return coverage.cells so every required end is accounted for.', { coverage: null })
     }
     const evaluation = evaluateCoverage(aggregated.output.coverage, context.language)
     for (const finding of evaluation.findings) {
       if (aggregated.output.findings.length >= 50) break
-      aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+      aggregated.output.findings.push(withGateEvidence(finding, 'coverage.cells', {
+        missing: evaluation.missing,
+        cells: aggregated.output.coverage.cells,
+      }))
     }
     if (evaluation.missing.length) {
-      throw new Error('Coverage matrix is missing required ends: ' + evaluation.missing.join(', '))
+      throw gateError('Coverage matrix is missing required ends: ' + evaluation.missing.join(', '), { cells: aggregated.output.coverage.cells, missing: evaluation.missing })
     }
     const repositoryGaps = repositoryCoverageGaps(repositoryExecutions, context.language)
     if (repositoryGaps.length) {
       const details: string[] = []
       for (const gap of repositoryGaps) details.push(`${gap.sourcePath}: ${gap.missing.join(', ')}`)
       const detail = details.join('; ')
-      throw new Error(pick(context.language,
+      throw gateError(pick(context.language,
         `改动面矩阵必须逐仓覆盖全部必需端，以下仓库缺失：${detail}`,
         `The coverage matrix must cover every required end per repository; missing: ${detail}`,
-      ))
+      ), repositoryGaps)
     }
     if (aggregated.output.coverage) {
       run.coverage = aggregated.output.coverage
@@ -58,7 +72,7 @@ export async function enforceDesignGates(
   const interfaceSource = designLike ? run.spec?.sources.find(source => source.kind === 'interface-doc') : undefined
   if (interfaceSource) {
     if (!aggregated.output.interfaces?.length) {
-      throw new Error('Design must return interfaces (name, method, path, request/response fields) because the requirement links an interface document.')
+      throw gateError('Design must return interfaces (name, method, path, request/response fields) because the requirement links an interface document.', { interfaces: aggregated.output.interfaces ?? [] })
     }
     const settings = context.config(agent).publish
     const publish = await publishInterfaces({
@@ -75,7 +89,7 @@ export async function enforceDesignGates(
       ))
     }
     run.publish = publish
-    if (publish.status === 'failed') throw new Error('接口文档回写失败：' + publish.reason)
+    if (publish.status === 'failed') throw gateError('接口文档回写失败：' + publish.reason, publish)
     if (publish.reason) aggregated.warnings.push(publish.reason)
   }
 }
@@ -87,14 +101,19 @@ export async function enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, st
     if (settings.enabled) {
       await context.refreshChanges()
       const problem = reviewChangeSetProblem(run.changes, context.language)
-      if (problem) throw new Error(problem)
-      const files = run.changes!.sets.flatMap(set => set.files.map(file => ({ path: file.path, repository: set.sourcePath })))
+      if (problem) throw gateError(problem, run.changes ?? null)
+      const files = run.changes!.sets.flatMap(set => set.files.map(file => ({
+        path: file.path,
+        repository: set.sourcePath,
+        ...(file.diffPreview?.text ? { diff: file.diffPreview.text } : {}),
+      })))
       const mismatches = crossCheckCoverage(run.coverage, files, settings.endPatterns, context.language)
+      const mismatchEvidence = mismatches.map(finding => withGateEvidence(finding, 'coverage.cells', { coverage: run.coverage, files }))
       const mismatchProblem = coverageMismatchProblem(mismatches, settings.onMismatch, context.language)
-      if (mismatchProblem) throw new Error(mismatchProblem)
-      for (const finding of mismatches) {
+      if (mismatchProblem) throw gateError(mismatchProblem, mismatchEvidence)
+      for (const finding of mismatchEvidence) {
         if (aggregated.output.findings.length >= 50) break
-        aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+        aggregated.output.findings.push(finding)
       }
     }
   }
@@ -106,18 +125,18 @@ export function enforceContractGate(run: RunSnapshot, stageId: string, profile: 
     aggregated.output.contract.undefinedCells = evaluation.undefinedCells
     for (const finding of evaluation.findings) {
       if (aggregated.output.findings.length >= 50) break
-      aggregated.output.findings.push({ severity: finding.severity, message: finding.message })
+      aggregated.output.findings.push(withGateEvidence(finding, 'contract', aggregated.output.contract))
     }
     const invalid = evaluation.findings.filter(finding => finding.severity === 'high')
     if (invalid.length) {
-      throw new Error(pick(language,
+      throw gateError(pick(language,
         `决策表契约无效：${invalid.map(finding => finding.message).join('；')}`,
-        `Invalid decision-table contract: ${invalid.map(finding => finding.message).join('; ')}`))
+        `Invalid decision-table contract: ${invalid.map(finding => finding.message).join('; ')}`), aggregated.output.contract)
     }
     if (evaluation.domainTruncated) {
-      throw new Error(pick(language,
+      throw gateError(pick(language,
         '决策表取值组合超过 5000 格，无法完整校验；请缩小取值域或拆分为多张契约后重试。',
-        'The decision table exceeds 5,000 combinations and cannot be checked completely. Reduce the value domains or split the contract before retrying.'))
+        'The decision table exceeds 5,000 combinations and cannot be checked completely. Reduce the value domains or split the contract before retrying.'), aggregated.output.contract)
     }
     if (isRequirementsStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)) {
       run.clarifications = buildClarifications(aggregated.output.contract, evaluation, language)
@@ -185,20 +204,19 @@ export function enforceDesignConsistency(
   run.tasks = aggregated.output.tasks ?? []
   if (!settings.consistency.enabled) return
   const baseline = acceptanceBaseline(run, stageId)
-  const findings = checkDesignConsistency({
+  const consistencyFindings = checkDesignConsistency({
     acceptanceCriteria: baseline?.acceptanceCriteria ?? [],
     contract: requirementsOutput(run)?.contract,
     artifact: aggregated.output.artifact,
   }, context.language)
-  if (aggregated.output.tasks?.length) {
-    findings.push(...checkPlanTasks({
+  const taskFindings = aggregated.output.tasks?.length ? checkPlanTasks({
       tasks: aggregated.output.tasks,
       acceptanceCriteria: baseline?.acceptanceCriteria ?? [],
       coverage: aggregated.output.coverage ?? run.coverage,
       repositories: changeRepositoryPaths(requirementsOutput(run) ?? baseline ?? aggregated.output),
-    }, context.language))
-  } else if (settings.consistency.requireTasks) {
-    findings.push({
+    }, context.language) : []
+  if (!aggregated.output.tasks?.length && settings.consistency.requireTasks) {
+    taskFindings.push({
       severity: 'high',
       message: pick(context.language,
         '设计没有给出任务分解，而 checks.consistency.requireTasks=true 要求必须提供。',
@@ -206,9 +224,11 @@ export function enforceDesignConsistency(
       ),
     })
   }
+  const findings = [...consistencyFindings, ...taskFindings]
   for (const finding of findings) {
     if (aggregated.output.findings.length >= 50) break
-    aggregated.output.findings.push(finding)
+    const taskRelated = taskFindings.includes(finding)
+    aggregated.output.findings.push(withGateEvidence(finding, taskRelated ? 'tasks' : 'design.artifact', taskRelated ? aggregated.output.tasks : aggregated.output.artifact))
   }
   const open = openChecklistItems(run.qualityChecklist)
   if (open.length) {
@@ -220,10 +240,10 @@ export function enforceDesignConsistency(
   if (settings.consistency.onFinding !== 'block') return
   const blocking = findings.filter(finding => finding.severity === 'high')
   if (!blocking.length) return
-  throw new Error(pick(context.language,
+  throw gateError(pick(context.language,
     `设计与需求基线不一致，已按 checks.consistency.onFinding=block 阻止进入开发：${blocking.slice(0, 3).map(finding => finding.message).join('；')}`,
     `The design contradicts the requirements baseline; checks.consistency.onFinding=block rejected the stage: ${blocking.slice(0, 3).map(finding => finding.message).join('; ')}`,
-  ))
+  ), { artifact: aggregated.output.artifact, tasks: aggregated.output.tasks ?? [], blocking })
 }
 
 /**
@@ -249,13 +269,13 @@ export function enforceReviewGaps(
     if (aggregated.output.outcome === 'changes_requested') {
       run.gaps = []
       if (aggregated.output.findings.length < 50) {
-        aggregated.output.findings.push({
+        aggregated.output.findings.push(withGateEvidence({
           severity: 'high',
           message: pick(context.language,
             '评审要求修改，但没有返回任何缺口条目（gaps），返工无法按项执行与复核。',
             'The review asked for changes but returned no gap entries, so the rework cannot be executed or re-checked item by item.',
           ),
-        })
+        }, 'gaps', []))
       }
     } else {
       // An approving review resolves the previous ledger; keeping it would make
@@ -274,7 +294,7 @@ export function enforceReviewGaps(
   }, context.language)
   for (const finding of ledger.findings) {
     if (aggregated.output.findings.length >= 50) break
-    aggregated.output.findings.push(finding)
+    aggregated.output.findings.push(withGateEvidence(finding, 'gaps', drafts))
   }
   if (aggregated.output.outcome === 'approved') {
     // An approving review that still lists gaps is contradictory. Keep the
@@ -282,7 +302,7 @@ export function enforceReviewGaps(
     // would report as outstanding work on a delivery nobody is reworking.
     for (const gap of ledger.gaps) {
       if (aggregated.output.findings.length >= 50) break
-      aggregated.output.findings.push({ severity: gap.severity, message: `[${gap.id}] (${gap.source}) ${gap.detail}`.slice(0, 2000) })
+      aggregated.output.findings.push(withGateEvidence({ severity: gap.severity, message: `[${gap.id}] (${gap.source}) ${gap.detail}`.slice(0, 2000) }, `gaps.${gap.id}`, gap))
     }
     aggregated.warnings.push(pick(context.language,
       `评审通过，但仍报告了 ${ledger.gaps.length} 条缺口；已写入 findings 而不占用返工台账，请确认是否应当要求返工。`,
@@ -326,13 +346,13 @@ export async function enforcePrinciples(
   }, context.language)
   for (const finding of findings) {
     if (aggregated.output.findings.length >= 50) break
-    aggregated.output.findings.push(finding)
+    aggregated.output.findings.push(withGateEvidence(finding, 'principles', { rules: run.principles, files, publish: run.publish }))
   }
   if (settings.onViolation !== 'block') return
   const blocking = findings.filter(finding => finding.severity === 'high')
   if (!blocking.length) return
-  throw new Error(pick(context.language,
+  throw gateError(pick(context.language,
     `违反项目原则，已按 principles.onViolation=block 阻止评审通过：${blocking.slice(0, 3).map(finding => finding.message).join('；')}`,
     `A project principle was violated; principles.onViolation=block rejected the review: ${blocking.slice(0, 3).map(finding => finding.message).join('; ')}`,
-  ))
+  ), { rules: run.principles, files, publish: run.publish, blocking })
 }

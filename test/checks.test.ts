@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from '../src/checks.js'
-import { changeListSchema, coverageSchema, repositoryChangeSetSchema } from '../src/domain.js'
+import { changeListSchema, coverageSchema, repositoryChangeSetSchema, stageOutputSchema } from '../src/domain.js'
 import { globToRegExp, matchesAny } from '../src/glob.js'
 
 describe('glob matching', () => {
@@ -36,6 +36,12 @@ describe('coverage cross-check', () => {
     expect(findings).toHaveLength(2)
     expect(findings.some(finding => finding.message.includes('service'))).toBe(true)
     expect(findings.some(finding => finding.message.includes('config'))).toBe(true)
+    const missing = findings.find(finding => finding.message.includes('service'))
+    expect(missing?.file).toBe('coverage.cells.service')
+    expect(missing?.code).toContain('"end": "service"')
+    const unexpected = findings.find(finding => finding.message.includes('config'))
+    expect(unexpected?.file).toBe('src/app.yml')
+    expect(unexpected?.code).toContain('"end": "config"')
   })
 
   it('stays quiet when every claim matches the diff', () => {
@@ -66,6 +72,15 @@ describe('coverage cross-check', () => {
     expect(coverageMismatchProblem(findings, 'warn')).toBeUndefined()
     expect(coverageMismatchProblem([], 'block')).toBeUndefined()
     expect(coverageMismatchProblem(findings, 'block')).toMatch(/onMismatch=block.*service/)
+  })
+
+  it('bounds long changed paths to the persisted finding schema', () => {
+    const directory = 'a/'.repeat(350)
+    const findings = crossCheckCoverage(coverage, ['src/pages/a.tsx', `${directory}a.yml`, `${directory}b.yml`, `${directory}c.yml`], {}, 'zh')
+    const unexpected = findings.find(finding => finding.message.includes('config'))
+    expect(unexpected?.file).toBe('coverage.cells.config')
+    expect(unexpected?.message.length).toBeLessThanOrEqual(2000)
+    expect(() => stageOutputSchema.parse({ outcome: 'completed', summary: 'review', artifact: '# review', findings })).not.toThrow()
   })
 })
 
