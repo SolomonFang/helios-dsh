@@ -146,6 +146,16 @@ describe('stage prompt assembly', () => {
     }
   })
 
+  it('requires explicit cleanup of tracked verification side effects in both languages', () => {
+    for (const language of ['zh', 'en'] as const) {
+      const testing = DEFAULT_AGENT_INSTRUCTIONS[language].testing
+      expect(testing).toContain('git status --short')
+      expect(testing).toContain('git reset --hard')
+      expect(testing).toContain(language === 'zh' ? '受跟踪文件' : 'tracked files')
+      expect(testing).toContain(language === 'zh' ? '不得提交生成改动' : 'Never commit generated changes')
+    }
+  })
+
   it('gives custom instructions the same character budgets and log routing', () => {
     const run = makeRun()
     const profile = { ...run.agents.testing!, instructions: '' }

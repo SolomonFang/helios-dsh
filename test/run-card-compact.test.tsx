@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CompactRunProgress } from '../src/client/run-card-compact.js'
 import { en, type HeliosKey } from '../src/client/locales/index.js'
 import type { HeliosTranslate } from '../src/client/copy.js'
-import { makeRun } from './helpers.js'
+import { makeExecution, makeRun } from './helpers.js'
 
 const t = ((key: HeliosKey, params: Record<string, unknown> = {}) =>
   en[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params[name]))) as HeliosTranslate
@@ -46,5 +46,21 @@ describe('compact run progress', () => {
     expect(design.textContent).toBe('—Design')
     expect(design.getAttribute('aria-label')).toContain(t('card.stage.skipped'))
     expect(design.getAttribute('aria-label')).not.toContain(t('status.completed'))
+  })
+
+  it('uses a failure mark instead of a step number for the failed current stage', async () => {
+    const run = makeRun({ status: 'failed', currentStage: 'review', error: 'Review failed' })
+    await act(async () => root.render(<CompactRunProgress run={run} currentStatus="Failed" t={t} />))
+    expect(container.querySelector('li[data-state="current"]')?.textContent).toBe('!Review')
+  })
+
+  it('reports earlier attempts instead of calling an unfinished stage unstarted', async () => {
+    const run = makeRun({ status: 'failed', currentStage: 'review', error: 'Review failed' })
+    run.stages.testing!.visits = 3
+    run.stages.testing!.history = [makeExecution(1, { status: 'failed' })]
+    await act(async () => root.render(<CompactRunProgress run={run} currentStatus="Failed" t={t} />))
+    const testing = [...container.querySelectorAll('li')].find(item => item.textContent?.includes('Testing'))!
+    expect(testing.getAttribute('aria-label')).toContain(t('card.stage.executions', { visits: 3, max: run.workflow.stages.testing!.maxVisits }))
+    expect(testing.getAttribute('aria-label')).not.toContain(t('card.stage.notStarted'))
   })
 })

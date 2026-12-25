@@ -47,12 +47,12 @@ import { StageExecutor, ActiveRun } from './core/stage-executor.js'
 export type { GateContext, PolicyGate } from './core/gate-pipeline.js'
 export { defaultDeliveryGates } from './policy/delivery-gates.js'
 import { taskPlanHash } from './batches.js'
-import { changedCheckpoint, type ApprovalContext } from './approval.js'
+import { changedCheckpoint, checkpointChange, type ApprovalContext } from './approval.js'
 import { ApprovalOperations, assertPublishingSettled } from './approval-operations.js'
-import { approvalTokenFor } from './approval-token.js'
+import { approvalBasisFor, approvalTokenFor } from './approval-token.js'
 import { deliveryTokenFor } from './delivery-confirmation.js'
 import { repositoryLockKey } from './repository-lock-key.js'
-import { assessRisk, missingRiskChecks, riskGateApplies } from './risk.js'
+import { assessRisk, missingRiskChecks, riskGateApplies, sameRiskReasons } from './risk.js'
 import type { ActivityQuery } from './activity.js'
 import type { PilotQuery, PilotReport } from './pilot.js'
 import type { EffortQuery, EffortReport } from './effort.js'
@@ -974,6 +974,53 @@ export class HeliosService extends TypertRemoteService {
     }
   }
 
+  /** An approval is reusable only for the exact execution and revisions already decided. */
+  private hasCurrentApproval(run: RunSnapshot, stageId: string, execution: StageExecution): boolean {
+    const output = execution.output
+    const definition = run.workflow.stages[stageId]
+    if (!output || !definition) return false
+    const decision = run.approvalHistory.findLast(item => item.stage === stageId && item.attempt === execution.attempt)
+    if (decision?.action !== 'approved' || decision.outcome !== output.outcome || decision.target !== definition.on[output.outcome]) return false
+    if (!decision.approvalBasis || decision.approvalBasis !== approvalBasisFor(run, stageId, execution)) return false
+    for (const target of run.repositoryTargets) {
+      const expected = execution.repositoryRevisions[target.sourcePath]
+      const recorded = decision.repositoryRevisions[target.checkpointed ? target.sourcePath : target.path]
+      if (!expected || recorded !== expected) return false
+    }
+    return true
+  }
+
+  /**
+   * Re-entering a verification stage after a no-op development cleanup must not
+   * spend another model call or approval. Only positive review evidence at the
+   * exact current revisions qualifies; testing always executes afresh.
+   */
+  private async reusableVerification(
+    agent: Agent,
+    run: RunSnapshot,
+    stageId: string,
+    execution: StageExecution,
+  ): Promise<{ execution: StageExecution; approved: boolean } | undefined> {
+    if (execution.status !== 'completed' || !execution.output) return undefined
+    const definition = run.workflow.stages[stageId]
+    const next = execution.output.outcome === 'approved' && definition?.on.approved
+    if (runStageKind(run, stageId) !== 'review' || !next || !isTestingStageId(run, next) || !run.repositoryTargets.length) return undefined
+    // This fast path is deliberately limited to checkpointed review evidence.
+    // Testing is never reused here: a later verification must execute again.
+    if (run.repositoryTargets.some(target => !target.checkpointed)) return undefined
+    if (execution.risk && run.risk && (execution.risk.level !== run.risk.level || !sameRiskReasons(execution.risk.reasons, run.risk.reasons))) return undefined
+    // Besides comparing SHAs, this rejects dirty or externally changed isolated worktrees.
+    if (await changedCheckpoint(this.approvalContext(agent, run), execution)) return undefined
+    for (const target of run.repositoryTargets) {
+      const repository = execution.repositoryExecutions.find(item => item.sourcePath === target.sourcePath && item.path === target.path)
+      const expected = execution.repositoryRevisions[target.sourcePath] ?? repository?.revision
+      if (!repository?.output || !expected) return undefined
+      const current = target.deliveryHead ?? target.baseHead
+      if (!current || current !== expected) return undefined
+    }
+    return { execution, approved: this.hasCurrentApproval(run, stageId, execution) }
+  }
+
   private async loop(entry: ActiveRun, run: RunSnapshot): Promise<void> {
     const agent = entry.parent
     const appliedSkips = new Set<string>()
@@ -1016,6 +1063,16 @@ export class HeliosService extends TypertRemoteService {
       }
       const latestExecution = stage.history.at(-1)
       let output = stage.status === 'completed' ? latestExecution?.output : undefined
+      let reusedApproval = false
+      if (!output && stage.status === 'pending' && latestExecution) {
+        const reused = await this.reusableVerification(agent, run, stageId, latestExecution)
+        if (reused?.execution.output) {
+          output = reused.execution.output
+          reusedApproval = reused.approved
+          stage.status = 'completed'
+          this.store.save(agent, run)
+        }
+      }
       if (!output) {
         if (stage.visits >= definition.maxVisits) {
           run.status = 'failed'
@@ -1070,7 +1127,7 @@ export class HeliosService extends TypertRemoteService {
       const deferredGate = output.acceptanceCriteria.some(criterion => criterion.status === 'deferred')
         && ((isReviewStage(stageId, preset, definition.kind) && output.outcome === 'approved')
           || (isTestingStage(stageId, preset, definition.kind) && output.outcome === 'passed'))
-      if (deferredGate || approvalGateApplies(definition, output.outcome) || riskGateApplies(run, definition.on[output.outcome])) {
+      if (!reusedApproval && (deferredGate || approvalGateApplies(definition, output.outcome) || riskGateApplies(run, definition.on[output.outcome]))) {
         stage.status = 'waiting_approval'
         run.status = 'waiting_approval'
         this.store.save(agent, run)
@@ -1130,17 +1187,14 @@ export class HeliosService extends TypertRemoteService {
     stage.history.push(execution)
     this.store.save(agent, run)
     const checksDelivery = isDeliveryCheckStage(stageId, profile.preset, definition.kind)
-    const returnToDevelopment = async () => {
-      if (!checksDelivery || entry.controller.signal.aborted) return false
-      const recheck = await changedCheckpoint(this.approvalContext(entry.parent, run), execution)
-      if (!recheck) return false
-      execution.status = 'failed'
-      execution.error = 'Delivery changed during verification; revalidate from development.'
-      execution.endedAt = new Date().toISOString()
-      stage.status = 'pending'
-      run.feedback = execution.error
-      this.applyTarget(agent, run, recheck)
-      return true
+    const assertDeliveryUnchanged = async () => {
+      if (!checksDelivery || entry.controller.signal.aborted) return
+      const change = await checkpointChange(this.approvalContext(entry.parent, run), execution)
+      if (!change) return
+      throw new Error(pick(this.language(),
+        `验证期间交付发生变化：${change.reason}。本次 ${stageId} 验证结果已作废，现场已保留；宿主没有自动提交、清理或转交开发。请检查变化，只清理已确认由验证产生的副作用并恢复先前交付内容，然后从当前阶段恢复。`,
+        `Delivery changed during verification: ${change.reason}. The ${stageId} result is discarded and the worktree is preserved; the host did not auto-commit, clean or reroute to development. Inspect the change, remove only confirmed verification side effects to restore the recorded delivery, then resume this stage.`,
+      ))
     }
     try {
       const config = this.config(agent, this.workspaceFor(agent, run))
@@ -1155,7 +1209,7 @@ export class HeliosService extends TypertRemoteService {
       // changes to the diff affect the next attempt, not the historical policy.
       execution.risk = assessRisk(run)
       await writeRunContextArtifact(run)
-      if (await returnToDevelopment()) return false
+      await assertDeliveryUnchanged()
       await mapConcurrent(targets, parallelReadOnly ? 4 : 2, async (target, index) => {
         await this.executor.executeRepository(stageEntry, run, execution, stageId, profile, target, index, previousExecution, affectedTasks)
       }, entry.controller.signal)
@@ -1184,7 +1238,7 @@ export class HeliosService extends TypertRemoteService {
         if (recorded.length <= 200000) aggregated.output.artifact = recorded
       }
       validateEvidence(run, stageId, profile.preset, aggregated.output, this.language())
-      if (await returnToDevelopment()) return false
+      await assertDeliveryUnchanged()
       if (isDevelopmentStage(stageId, profile.preset, definition.kind) && aggregated.output.outcome === 'completed') {
         for (const item of execution.repositoryExecutions) {
           const target = targets.find(target => target.sourcePath === item.sourcePath)

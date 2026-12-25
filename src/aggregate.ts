@@ -107,11 +107,17 @@ export function aggregateRepositoryOutputs(executions: RepositoryExecution[], la
           ? `任务 ${task.id}（${execution.sourcePath}）依赖其他仓库的任务 ${dependency}；跨仓库依赖不会被执行或静默丢弃，请改为同仓依赖并写入交接说明。`
           : `Task ${task.id} (${execution.sourcePath}) depends on ${dependency} from another repository; cross-repository dependencies cannot be dropped. Use same-repository dependsOn and document cross-repository ordering in handoff notes.`)
       })
+      // Agents see the isolated working directory, while requirements and all
+      // downstream task routing use the source repository. Treat the current
+      // worktree path as the same repository instead of an outside target.
+      const repository = task.repository === execution.path
+        ? execution.sourcePath
+        : task.repository ?? (outputs.length > 1 ? execution.sourcePath : undefined)
       tasks.push({
         ...task,
         id: renamed.get(task.id) as string,
         dependsOn,
-        ...(outputs.length > 1 ? { repository: task.repository ?? execution.sourcePath } : {}),
+        ...(repository ? { repository } : {}),
       })
     }
   }

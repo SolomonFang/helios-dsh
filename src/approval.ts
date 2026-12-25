@@ -183,7 +183,13 @@ async function publishForApproval(context: ApprovalContext, output: StageOutput)
   }
 }
 
-export async function changedCheckpoint(context: ApprovalContext, execution: StageExecution): Promise<string | undefined> {
+export interface CheckpointChange {
+  target: string
+  reason: string
+}
+
+/** Describe delivery drift without losing the cleanup hint needed by the next stage. */
+export async function checkpointChange(context: ApprovalContext, execution: StageExecution): Promise<CheckpointChange | undefined> {
   const { run } = context
   for (const target of run.repositoryTargets.filter(item => item.checkpointed)) {
     try {
@@ -197,10 +203,15 @@ export async function changedCheckpoint(context: ApprovalContext, execution: Sta
       )
       // Never skip a design approval to repair a checkout before development.
       if (!development) throw error
-      return development[0]
+      const reason = error instanceof Error ? error.message : String(error)
+      return { target: development[0], reason }
     }
   }
   return undefined
+}
+
+export async function changedCheckpoint(context: ApprovalContext, execution: StageExecution): Promise<string | undefined> {
+  return (await checkpointChange(context, execution))?.target
 }
 
 async function staleStage(context: ApprovalContext): Promise<string | undefined> {

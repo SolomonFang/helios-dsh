@@ -196,7 +196,8 @@ async function assertDeliveryIdentity(target: RepositoryTarget): Promise<string>
 
 export async function assertDeliveryCheckpoint(target: RepositoryTarget): Promise<void> {
   await assertDeliveryIdentity(target)
-  if ((await captureSourceStatus(target.path)).length) throw new Error(`Delivery has uncommitted changes: ${target.path}`)
+  const changes = await captureSourceStatus(target.path)
+  if (changes.length) throw new Error(`Delivery has uncommitted changes: ${target.path}\n${changes.slice(0, 20).join('\n').slice(0, 4000)}`)
 }
 
 /** Host-owned commit, with the preceding checkpoint as its only permitted parent. */

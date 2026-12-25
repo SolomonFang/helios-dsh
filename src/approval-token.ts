@@ -1,17 +1,12 @@
 import { createHash } from 'node:crypto'
-import { stageExecutionSchema, type RunSnapshot } from './domain.js'
+import { stageExecutionSchema, type RunSnapshot, type StageExecution } from './domain.js'
 
-/** An optimistic concurrency key, NOT an authorization credential. Always derive
- * it on the Host from the complete, schema-normalized execution before clipping
- * replay cards. Unrelated refreshes of the run must not invalidate the gate. */
-export function approvalTokenFor(run: RunSnapshot): string | undefined {
-  const stage = run.stages[run.currentStage]
-  const latest = stage?.history.at(-1)
-  if (run.status !== 'waiting_approval' || stage?.status !== 'waiting_approval' || !latest?.output) return undefined
-  const execution = stageExecutionSchema.parse(latest)
+/** Recompute the exact historical basis without mutating run status or history. */
+export function approvalBasisFor(run: RunSnapshot, stageId: string, value: StageExecution): string {
+  const execution = stageExecutionSchema.parse(value)
   const basis = {
     run: run.id,
-    stage: run.currentStage,
+    stage: stageId,
     risk: run.risk,
     attempt: execution.attempt,
     startedAt: execution.startedAt,
@@ -23,6 +18,16 @@ export function approvalTokenFor(run: RunSnapshot): string | undefined {
     clarifications: run.clarifications.map(item => [item.id, item.question, item.options, item.default, item.status, item.answer]),
   }
   return createHash('sha256').update(JSON.stringify(basis)).digest('hex')
+}
+
+/** An optimistic concurrency key, NOT an authorization credential. Always derive
+ * it on the Host from the complete, schema-normalized execution before clipping
+ * replay cards. Unrelated refreshes of the run must not invalidate the gate. */
+export function approvalTokenFor(run: RunSnapshot): string | undefined {
+  const stage = run.stages[run.currentStage]
+  const latest = stage?.history.at(-1)
+  if (run.status !== 'waiting_approval' || stage?.status !== 'waiting_approval' || !latest?.output) return undefined
+  return approvalBasisFor(run, run.currentStage, latest)
 }
 
 export function assertApprovalToken(run: RunSnapshot, expected: string | undefined): void {

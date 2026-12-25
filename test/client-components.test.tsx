@@ -7,6 +7,7 @@ import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interfaceEndpointSchema, type ChangeFile } from '../src/domain.js'
 import { HeliosRunCard, HeliosRunCardContent } from '../src/client/run-card.js'
+import { ArtifactOpen } from '../src/client/artifact-open.js'
 import { MarkdownArtifact } from '../src/client/markdown.js'
 import { HeliosSettings, type HeliosSettingsValue } from '../src/client/settings.js'
 import { HeliosSessionInputs, type SessionInputsProps } from '../src/client/session-inputs.js'
@@ -50,6 +51,12 @@ async function render(element: ReactElement): Promise<void> {
 function button(text: string): HTMLButtonElement {
   const match = [...container.querySelectorAll('button')].find(item => item.textContent?.includes(text))
   if (!match) throw new Error(`Button not found: ${text}\n${container.textContent}`)
+  return match
+}
+
+function summary(text: string): HTMLElement {
+  const match = [...container.querySelectorAll('summary')].find(item => item.textContent?.includes(text))
+  if (!match) throw new Error(`Summary not found: ${text}\n${container.textContent}`)
   return match
 }
 
@@ -192,8 +199,7 @@ describe('run card DOM interactions', () => {
     output.findings = [{ severity: 'high', message: 'Zero divisor returns NaN', file: 'src/a.ts', line: 42, code: 'return total / count' }]
     const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-markdown"><h1>Approved design</h1><code>{props.text}</code></div>)
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} renderFactorySlot={factory as unknown as RenderFactorySlot} />)
-    expect(container.querySelector('.helios-output')).toBeNull()
-    await click(button(t('card.plan')))
+    expect(container.querySelector('.helios-output')).not.toBeNull()
     expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', { text: output.artifact, running: false }, { fallback: expect.anything() })
     expect(container.querySelector('.helios-markdown .host-markdown h1')?.textContent).toBe('Approved design')
     expect(container.querySelector('.helios-markdown')?.getAttribute('role')).toBe('region')
@@ -232,7 +238,6 @@ describe('run card DOM interactions', () => {
       { severity: 'high', message: 'high fourth', file: 'src/h2.ts', line: 4, code: 'high2()' },
     ]
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} />)
-    await click(button(t('card.plan')))
     const visibleList = [...container.querySelectorAll('.helios-finding-list')].find(list => !list.classList.contains('helios-details-body'))!
     const visible = [...visibleList.children]
     expect(visible[0]?.textContent).toContain('critical third')
@@ -271,15 +276,29 @@ describe('run card DOM interactions', () => {
     expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('Implement the V2 request')
     expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('AC-001')
     expect(decision.querySelector('.helios-decision-after')).not.toBeNull()
-    expect([...container.querySelectorAll('.helios-run-workspace button')].map(item => item.textContent)).toEqual([
-      t('card.workspace.decision'), t('card.plan'), t('card.code'), t('card.acceptance'), t('card.log'),
-    ])
+    expect(container.querySelector('.helios-run-workspace')).toBeNull()
+    const output = container.querySelector('.helios-output')!
+    expect(container.querySelector('.helios-stage-list')).not.toBeNull()
+    expect(output.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(output.textContent).toContain(t('card.output.previewArtifact'))
     const expand = decision.querySelector<HTMLDetailsElement>('.helios-decision-expand')!
     expect(expand.open).toBe(false)
     expect(expand.querySelector('summary')?.textContent).toBe(t('decision.details', { count: 1 }))
     expect(decision.querySelector<HTMLDetailsElement>('.helios-decision-risk')?.open).toBe(false)
     await click(expand.querySelector('summary')!)
     expect(expand.open).toBe(true)
+  })
+
+  it('opens the current stage document above the approval area', async () => {
+    const run = waitingRun()
+    const open = vi.fn(async () => {})
+    await render(<ArtifactOpen.Provider value={open}><HeliosRunCardContent {...{ run, t, execute: vi.fn() }} /></ArtifactOpen.Provider>)
+
+    const trigger = container.querySelector<HTMLButtonElement>('.helios-artifact-open')!
+    const approval = container.querySelector('.helios-run-approval')!
+    expect(trigger.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await click(trigger)
+    expect(open).toHaveBeenCalledWith(run.sessionId, run.id, 'design', 1)
   })
 
   it('keeps severe findings and deferred acceptance visible outside the collapsed details', async () => {
@@ -299,11 +318,15 @@ describe('run card DOM interactions', () => {
     run.clarifications = [{ id: 'CL-1', question: 'Which?', options: ['a', 'b'], default: 'a', status: 'assumed', answer: '' }]
     const execute = vi.fn()
     await render(<HeliosRunCardContent {...{ run, t, execute }} />)
+    const questions = container.querySelector('section.helios-preflight')!
+    const feedback = container.querySelector('textarea')!
+    expect(questions.compareDocumentPosition(feedback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await change(container.querySelector('section.helios-preflight select')!, 'b')
     expect(container.textContent).toContain(t('decision.unsaved'))
     expect(button(t('card.approve.continue')).disabled).toBe(true)
-    await click(button(t('card.acceptance')))
-    await click(button(t('decision.back')))
+    await click(button(t('stage.testing')))
+    expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.approve.continue'))).toBe(false)
+    await click(button(t('card.output.backToCurrent')))
     expect(button(t('card.approve.continue')).disabled).toBe(true)
     await render(<HeliosRunCardContent run={{ ...run, approvalToken: 'next' }} t={t} execute={execute} />)
     expect(container.textContent).toContain(t('card.approval.reviewAgain'))
@@ -348,15 +371,15 @@ describe('run card DOM interactions', () => {
     expect(decision.textContent).toContain('+1 −1')
     expect(container.textContent).not.toContain(t('card.integration.fastForward'))
     expect(button(t('card.approve.complete'))).toBeDefined()
-    expect(container.querySelector('.helios-output')).toBeNull()
+    expect(container.querySelector('.helios-output')).not.toBeNull()
     await click(button(t('decision.compare', { from: 1, to: 2 })))
     expect(decision.querySelector('ins')?.textContent).toContain('version 2')
-    await click(button(t('card.acceptance')))
+    await click(button(t('stage.testing')))
     expect(document.activeElement?.closest('details[open]')?.textContent).toContain('npm test')
-    await click(button(t('card.code')))
-    expect(document.activeElement?.querySelector('.helios-changes')).not.toBeNull()
+    await click(button(t('stage.development')))
+    expect(container.querySelector('.helios-changes')).not.toBeNull()
     expect(container.textContent).not.toContain(t('card.approve.complete'))
-    await click(button(t('decision.back')))
+    await click(button(t('card.output.backToCurrent')))
     expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
     expect(button(t('card.approve.complete')).disabled).toBe(false)
     expect(execute).not.toHaveBeenCalled()
@@ -404,22 +427,22 @@ describe('run card DOM interactions', () => {
     await render(createElement(HeliosRunCardContent, { run, execute, compact: true, t }))
     expect(container.querySelector('.helios-compact-progress')).not.toBeNull()
     expect(container.querySelector('.helios-delivery-overview')).toBeNull()
-    expect(container.textContent).not.toContain(t('card.risk'))
+    expect(container.querySelector('.helios-compact-footer-meta')?.textContent).toContain(t('card.risk'))
     expect(container.querySelector('.helios-output')).toBeNull()
     expect(container.querySelector('.helios-action-bar')).toBeNull()
     await click(button(t('card.decide')))
     expect(container.textContent).toContain('L4')
     await click(button(t('comparison.title', { from: 1, to: 2 })))
     expect(container.querySelector('ins')?.textContent).toContain('New design')
-    await click(button(t('card.acceptance')))
+    await click(button(t('stage.testing')))
     expect(container.textContent).not.toContain(t('card.approve.continue'))
     expect(container.textContent).toContain(t('card.noSteps'))
-    await click(button(t('card.workspace.decision')))
+    await click(button(t('card.output.backToCurrent')))
     expect(button(t('card.approve.continue')).disabled).toBe(false)
-    await click(button(t('card.acceptance')))
-    await click(button(t('decision.back')))
+    await click(button(t('stage.testing')))
+    await click(button(t('card.output.backToCurrent')))
     expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
-    await click(button(t('card.log')))
+    await click(summary(t('card.log')))
     expect(container.querySelector('details[tabindex="-1"]')?.hasAttribute('open')).toBe(true)
     await click(button(t('card.hideDetails')))
     expect(container.querySelector('.helios-output')).toBeNull()
@@ -500,12 +523,12 @@ describe('run card DOM interactions', () => {
     run.stages.design!.history.push({ ...run.stages.design!.history[0]!, attempt: 2 })
     await render(createElement(HeliosRunCardContent, { run, execute, t }))
     await change(container.querySelector('textarea')!, 'old draft')
-    await click(button(t('card.plan')))
     await change(container.querySelector<HTMLSelectElement>(`select[aria-label="${t('card.output.selectAttempt')}"]`)!, '1')
     expect(container.textContent).not.toContain(t('card.approve.continue'))
     expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
     await click(button(t('card.output.backToLatest')))
     expect(button(t('card.approve.continue')).disabled).toBe(false)
+    expect(container.querySelector('textarea')?.value).toBe('old draft')
     await render(createElement(HeliosRunCardContent, { run: { ...run, approvalToken: 'new-version' }, execute, t }))
     expect(container.textContent).toContain(t('card.approval.reviewAgain'))
     expect(container.querySelector('textarea')?.value).toBe('')
@@ -553,13 +576,13 @@ describe('run card DOM interactions', () => {
       deliveryBranch: 'helios-demo', sourceBranch: 'refs/heads/release/260100',
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
-    await click(button(t('card.log')))
+    await click(summary(t('card.log')))
     const text = container.textContent ?? ''
     expect(text).toContain('User role')
     expect(text).toContain('Frontend')
     expect(text).toContain('Base branch')
     expect(text).toContain('release/260100')
-    await click(button(t('card.code')))
+    await click(button(t('stage.development')))
     expect(container.textContent).toContain('Based on branch release/260100')
   })
 
@@ -577,7 +600,7 @@ describe('run card DOM interactions', () => {
       },
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
-    await click(button(t('card.code')))
+    await click(button(t('stage.development')))
     const text = container.textContent ?? ''
     expect(text).toContain('1 ignored files copied')
     expect(text).toContain('initialization passed')

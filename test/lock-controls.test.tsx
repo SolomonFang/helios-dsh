@@ -44,7 +44,7 @@ it('locks every write entry while command readback is unconfirmed', async () => 
   approval.stages.design!.history = [makeExecution(1, { output: { outcome: 'completed', summary: 'design', artifact: 'design', findings: [], checks: [], repositoryPaths: [], acceptanceCriteria: [] } })]
   approval.clarifications = [{ id: 'CL-1', question: 'Which?', options: ['a', 'b'], default: 'a', status: 'assumed', answer: '' }]
   await act(async () => root.render(createElement(HeliosRunCardContent, { run: approval, refreshPending: true, execute, t })))
-  expect(container.querySelector('select')!.disabled).toBe(true)
+  expect(container.querySelector<HTMLSelectElement>('section.helios-preflight select')!.disabled).toBe(true)
 
   const delivery = makeRun({ status: 'completed', deliveryState: 'pending', repositoryTargets: [{ sourcePath: '/repo', path: '/tree', isolated: true, checkpointed: true, deliveryHead: 'b'.repeat(40) }] })
   delivery.deliveryToken = 'a'.repeat(64)

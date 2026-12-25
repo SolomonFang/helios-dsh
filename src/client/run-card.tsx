@@ -34,7 +34,7 @@ import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
 import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 import { isAcceptedCommandError } from './command-result.js'
 import { MarkdownArtifact } from './markdown.js'
-import { CompactRunAttention, CompactRunProgress } from './run-card-compact.js'
+import { CompactRunAttention, CompactRunMeta, CompactRunProgress } from './run-card-compact.js'
 import { ArtifactOpenButton } from './artifact-open.js'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
@@ -282,13 +282,16 @@ const RunCardHeader = memo(function RunCardHeader({ run, compact, active, notifi
   const color = statusColor[statusTone(run)]
   const text = statusText(t, run)
   const title = run.identity?.title?.trim() ? conciseTaskLabel(run.identity.title, 120) : compact ? conciseTaskLabel(run.task, 120) : t('card.title')
+  const subtitle = compact
+    ? `${t('card.title')} · ${run.role ? t(('card.role.' + run.role) as CardKey) : modeLabel(t, run.mode ?? 'standard')}`
+    : `${run.workflowId} · ${modeLabel(t, run.mode ?? 'standard')} · ${run.id.slice(0, 8)}`
   return (
     <header className="helios-run-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+      <div className="helios-run-heading" style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
         <span className="helios-brand">H</span>
         <div style={{ minWidth: 0 }}>
           <div className="helios-run-title" title={compact ? run.task : undefined} style={{ fontSize: 16, lineHeight: '22px', fontWeight: 650, letterSpacing: '-.01em' }}>{title}</div>
-          <div style={{ fontSize: 11, lineHeight: '17px', color: theme.tertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{compact ? t('card.title') : `${run.workflowId} · ${modeLabel(t, run.mode ?? 'standard')} · ${run.id.slice(0, 8)}`}</div>
+          <div className="helios-run-subtitle" style={{ fontSize: 11, lineHeight: '17px', color: theme.tertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{subtitle}</div>
         </div>
       </div>
       <div className="helios-run-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -654,6 +657,7 @@ interface OutputSectionProps {
   run: RunSnapshot
   selectedStageId: string
   selectedAttempt: number | null
+  showSummary?: boolean
   getHistoricalDiff?: HistoricalDiffReader | undefined
   summaryExpanded: boolean
   onSummaryToggle: () => void
@@ -663,7 +667,7 @@ interface OutputSectionProps {
   t: HeliosTranslate
 }
 
-const OutputSection = memo(function OutputSection({ run, selectedStageId, selectedAttempt, getHistoricalDiff, summaryExpanded, onSummaryToggle, onSelectAttempt, onBackToCurrent, renderFactorySlot, t }: OutputSectionProps) {
+const OutputSection = memo(function OutputSection({ run, selectedStageId, selectedAttempt, showSummary = true, getHistoricalDiff, summaryExpanded, onSummaryToggle, onSelectAttempt, onBackToCurrent, renderFactorySlot, t }: OutputSectionProps) {
   const selectedStage = run.stages[selectedStageId]
   const selectedDefinition = run.workflow.stages[selectedStageId]
   const selectedExecution = selectedAttempt === null
@@ -751,8 +755,8 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
           ? <strong style={{ color: theme.warning }}>{t('card.historyOnly')}</strong> : null}
         {output ? (
           <>
-            <div className="helios-stage-summary" style={{ color: theme.secondary, lineHeight: 1.7, overflowWrap: 'anywhere', ...(!summaryExpanded && summaryNeedsCollapse ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden' } : {}) }}>{output.summary}</div>
-            {summaryNeedsCollapse ? (
+            {showSummary ? <div className="helios-stage-summary" style={{ color: theme.secondary, lineHeight: 1.7, overflowWrap: 'anywhere', ...(!summaryExpanded && summaryNeedsCollapse ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden' } : {}) }}>{output.summary}</div> : null}
+            {showSummary && summaryNeedsCollapse ? (
               <button className="helios-link-button" type="button" aria-expanded={summaryExpanded} onClick={onSummaryToggle}>
                 {summaryExpanded ? t('card.output.collapse') : t('card.output.expand')}<Icon className="helios-chevron" name="chevron" size={12} style={{ transform: summaryExpanded ? 'rotate(-90deg)' : 'rotate(90deg)' }} />
               </button>
@@ -1204,11 +1208,8 @@ export function HeliosRunCard({ node, execute, loadFileDiff, renderFactorySlot, 
   </section>
 }
 
-type RunWorkspaceView = 'decision' | 'plan' | 'changes' | 'acceptance' | 'activity'
-
 export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, onFeedbackChange, onRefresh, refreshPending = false, compact = false, renderFactorySlot, t }: HeliosRunCardContentProps) {
   const [expanded, setExpanded] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<RunWorkspaceView>('decision')
   const [logOpen, setLogOpen] = useState(false)
   const showDetails = !compact || expanded
   const logRef = useRef<HTMLDetailsElement>(null)
@@ -1237,7 +1238,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   const feedbackId = useId()
   const deliveryRef = useRef<HTMLDivElement>(null)
   const outputRef = useRef<HTMLDivElement>(null)
-  const workspaceFocus = useRef<RunWorkspaceView>(undefined)
+  const decisionFocus = useRef(false)
   const clarificationFocus = useRef(false)
   const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => notificationsSupported ? Notification.permission : 'denied')
@@ -1268,7 +1269,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   const versionChanged = Boolean(run.approvalToken && reviewedToken && reviewedToken !== run.approvalToken)
   const approvalReady = Boolean(run.approvalToken && isApprovalBasisVisible && !versionChanged)
   const riskChecks = approvalReady ? requiredRiskAcknowledgements(run) : []
-  const riskDraftKey = JSON.stringify([run.id, run.approvalToken, approvalReady, riskChecks])
+  const riskDraftKey = JSON.stringify([run.id, run.approvalToken, run.risk?.level, run.risk?.reasons ?? []])
   const [riskDraft, setRiskDraft] = useState<{ key: string; values: string[] }>({ key: '', values: [] })
   useEffect(() => {
     setRiskDraft(current => current.key === riskDraftKey ? current : { key: riskDraftKey, values: [] })
@@ -1294,7 +1295,6 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     setReviewedToken(run.approvalToken)
     setTaskExpanded(false)
     setExpanded(false)
-    setWorkspaceView('decision')
     setLogOpen(false)
     setSummaryExpanded(false)
     setError('')
@@ -1398,11 +1398,15 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     setSelectedStageId(stageId)
     setSelectedAttempt(null)
     setSelectionPinned(true)
+    setInspectRequest({ id: stageId })
   }, [])
 
   const handleLocateGap = useCallback((gap: AcceptanceGap) => {
     if (gap === 'delivery') {
-      if (waiting) setWorkspaceView('changes')
+      if (waiting) {
+        const stageId = Object.keys(run.workflow.stages).find(id => runStageKind(run, id) === 'development')
+        if (stageId) handleSelectStage(stageId)
+      }
       deliveryRef.current?.scrollIntoView({ block: 'center' })
       deliveryRef.current?.focus({ preventScroll: true })
       return
@@ -1415,44 +1419,31 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     })
   }, [handleSelectStage, run])
 
-  function focusWorkspace(next: RunWorkspaceView) {
-    if (workspaceView !== next) {
-      workspaceFocus.current = next
-      return
-    }
-    if (next === 'decision') overviewRef.current?.focus()
-    else if (next === 'changes') deliveryRef.current?.focus()
-    else if (next === 'activity') logRef.current?.focus()
-    else outputRef.current?.focus()
-  }
   useLayoutEffect(() => {
     if (clarificationFocus.current) {
       clarificationFocus.current = false
       overviewRef.current?.focus()
       return
     }
-    const next = workspaceFocus.current
-    if (!next) return
-    workspaceFocus.current = undefined
-    if (next === 'decision') overviewRef.current?.focus()
-    else if (next === 'changes') deliveryRef.current?.focus()
-    else if (next === 'activity') logRef.current?.focus()
-    else outputRef.current?.focus()
+    if (!decisionFocus.current) return
+    decisionFocus.current = false
+    overviewRef.current?.focus()
   })
 
   const handleBackToCurrent = useCallback(() => {
     setSelectedStageId(run.currentStage)
     setSelectedAttempt(null)
     setSelectionPinned(false)
-    setWorkspaceView('decision')
     setReviewedToken(run.approvalToken)
-    focusWorkspace('decision')
-  }, [run.currentStage, run.approvalToken, waiting, workspaceView])
+    if (waiting) decisionFocus.current = true
+    else setInspectRequest({ id: run.currentStage })
+  }, [run.currentStage, run.approvalToken, waiting])
 
   const handleSelectAttempt = useCallback((attempt: number) => {
     setSelectedAttempt(attempt)
     setSelectionPinned(true)
-  }, [])
+    setRiskDraft({ key: riskDraftKey, values: [] })
+  }, [riskDraftKey])
 
   const handleCancelRequest = useCallback(() => setConfirmingCancel(true), [])
   const handleCancelDismiss = useCallback(() => setConfirmingCancel(false), [])
@@ -1463,11 +1454,6 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   const [inspectRequest, setInspectRequest] = useState<{ id: string }>()
   const inspectStage = (id: string) => {
     handleSelectStage(id)
-    if (waiting) {
-      const kind = runStageKind(run, id)
-      setWorkspaceView(kind === 'testing' || kind === 'review' ? 'acceptance' : 'plan')
-    }
-    setInspectRequest({ id })
   }
   useLayoutEffect(() => {
     if (!inspectRequest) return
@@ -1478,34 +1464,6 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
       checks.querySelector('summary')?.focus()
     } else output?.focus()
   }, [inspectRequest])
-  const openLog = () => {
-    setLogOpen(true)
-    if (waiting) setWorkspaceView('activity')
-    focusWorkspace('activity')
-  }
-  const changeWorkspace = (next: RunWorkspaceView) => {
-    setConfirmingCancel(false)
-    if (next === 'activity') { openLog(); return }
-    if (next === 'changes') {
-      setWorkspaceView(next)
-      focusWorkspace(next)
-      return
-    }
-    if (next === 'decision') {
-      setSelectedStageId(run.currentStage)
-      setSelectedAttempt(null)
-      setSelectionPinned(false)
-      setWorkspaceView(next)
-      focusWorkspace(next)
-      return
-    }
-    const stageIds = Object.keys(run.stages)
-    const id = next === 'plan'
-      ? stageIds.find(key => runStageKind(run, key) === 'design') ?? stageIds.find(key => runStageKind(run, key) === 'requirements') ?? run.currentStage
-      : stageIds.findLast(key => runStageKind(run, key) === 'testing') ?? stageIds.findLast(key => runStageKind(run, key) === 'review') ?? run.currentStage
-    inspectStage(id)
-  }
-  const back = waiting ? <button type="button" className="helios-link-button" style={{ justifySelf: 'start' }} onClick={versionChanged ? () => overviewRef.current?.focus() : handleBackToCurrent}>{t('decision.back')}</button> : null
   const actions = <>
     {recovery?.feedback || (waiting && run.approvalToken) ? (
       <div className="helios-feedback">
@@ -1550,7 +1508,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   </>
 
   return (
-    <section className="helios-themed helios-card helios-run-card" data-running={run.status === 'running'} data-compact={compact || undefined} data-expanded={showDetails || undefined} style={compact ? { ...cardStyle, padding: 18, gap: 14, background: theme.card, boxShadow: `0 1px 2px ${tone(theme.primary, 3)}, 0 8px 24px ${tone(theme.primary, 4)}` } : cardStyle} aria-label={t('card.aria')} aria-busy={busy} tabIndex={-1}>
+    <section className="helios-themed helios-card helios-run-card" data-running={run.status === 'running'} data-compact={compact || undefined} data-expanded={showDetails || undefined} style={compact ? { ...cardStyle, borderRadius: theme.radiusLarge, padding: 20, gap: 16, background: theme.card, boxShadow: `0 1px 2px ${tone(theme.primary, 4)}` } : cardStyle} aria-label={t('card.aria')} aria-busy={busy} tabIndex={-1}>
       <RunCardHeader
         run={run}
         compact={compact}
@@ -1574,21 +1532,17 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
       {(!compact || showDetails) && (!waiting || !showDetails) ? <div ref={overviewRef} tabIndex={-1}><DeliveryOverview run={run} compact={!showDetails} t={t} /></div> : null}
       {compact && !showDetails ? <>
         <CompactRunProgress run={run} currentStatus={statusText(t, run)} t={t} />
-        <CompactRunAttention run={run} onPreview={() => { setExpanded(true); inspectStage(run.currentStage) }} t={t} />
+        <CompactRunAttention run={run} t={t} />
       </> : null}
-      {compact ? <button type="button" aria-expanded={expanded} aria-controls={detailId} style={{ ...buttonStyle(expanded ? 'secondary' : 'primary'), justifySelf: 'start' }} onClick={() => setExpanded(value => !value)}>
-        {t(expanded ? 'card.hideDetails' : detailAction(run))}
-      </button> : null}
+      {compact ? <div className="helios-compact-footer">
+        {!showDetails ? <CompactRunMeta run={run} t={t} /> : null}
+        <button className="helios-compact-detail-action" type="button" aria-expanded={expanded} aria-controls={detailId} style={buttonStyle(expanded ? 'secondary' : 'primary')} onClick={() => setExpanded(value => !value)}>
+          {t(expanded ? 'card.hideDetails' : detailAction(run))}<Icon className="helios-chevron" name="chevron" size={13} style={{ transform: expanded ? 'rotate(-90deg)' : 'rotate(90deg)' }} />
+        </button>
+      </div> : null}
       {showDetails ? <div className="helios-run-details" id={detailId}>
-        {waiting ? <nav className="helios-run-workspace" aria-label={t('card.inspect')}>
-          {([
-            ['decision', 'card.workspace.decision'],
-            ['plan', 'card.plan'],
-            ['changes', 'card.code'],
-            ['acceptance', 'card.acceptance'],
-            ['activity', 'card.log'],
-          ] as const).map(([id, label]) => <button className="helios-link-button" type="button" key={id} aria-pressed={workspaceView === id} onClick={() => changeWorkspace(id)}>{t(label)}</button>)}
-        </nav> : null}
+        <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={handleSelectStage} t={t} />
+        <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
 
         {recovery && <StageRecoveryPanel panelRef={recoveryRef} run={run} t={t} renderFactorySlot={renderFactorySlot} onInspectStage={() => inspectStage(run.currentStage)} />}
 
@@ -1600,7 +1554,46 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
 
         {recovery ? actions : null}
 
-        {waiting && workspaceView === 'decision' && <>
+        <div ref={outputRef} tabIndex={-1}>
+          {runStageKind(run, selectedStageId) === 'testing' || run.status === 'completed' ? <ManualAcceptance run={run} t={t} /> : null}
+          <OutputSection
+            run={run}
+            selectedStageId={selectedStageId}
+            selectedAttempt={selectedAttempt}
+            showSummary={!waiting || !isApprovalBasisVisible}
+            getHistoricalDiff={getHistoricalDiff}
+            summaryExpanded={summaryExpanded}
+            onSummaryToggle={() => setSummaryExpanded(value => !value)}
+            onSelectAttempt={handleSelectAttempt}
+            onBackToCurrent={handleBackToCurrent}
+            renderFactorySlot={renderFactorySlot}
+            t={t}
+          />
+        </div>
+        {waiting && !isApprovalBasisVisible ? <div role="status">{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
+
+        {!waiting && !deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
+        {(!waiting || runStageKind(run, selectedStageId) === 'development') && <div ref={deliveryRef} tabIndex={-1}>
+          <RepositoryTargets run={run} t={t} />
+          <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={actionBusy} onSend={command => void send(command)} t={t} />
+        </div>}
+        {!waiting && deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
+
+        {!waiting && !recovery ? actions : null}
+        <details ref={logRef} className="helios-details" tabIndex={-1} open={logOpen} onToggle={event => setLogOpen(event.currentTarget.open)}>
+          <summary>{t('card.log')}</summary>
+          <div className="helios-meta">
+            <span style={{ color: currentStatusColor }}>{stageLabel(t, run.currentStage)} · {current?.visits ? t('card.meta.attempt', { visits: current.visits, max: currentDefinition?.maxVisits ?? 0 }) : t('card.meta.notRun')}</span>
+            <span style={{ overflowWrap: 'anywhere' }}>{modelLabel}</span>
+            {active && logOpen ? <RunDuration createdAt={run.createdAt} t={t} /> : null}
+          </div>
+          {loadActivity && logOpen ? <RunActivity key={run.id} runId={run.id} updatedAt={run.updatedAt} load={loadActivity} t={t} /> : null}
+          <PreflightSection run={run} t={t} />
+          {!loadActivity ? <ApprovalHistory run={run} t={t} /> : null}
+        </details>
+
+        {waiting && isApprovalBasisVisible ? <div className="helios-run-approval">
+          <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />
           <div ref={overviewRef} tabIndex={-1}>
             <ApprovalDecision run={run} route={route} t={t} targetText={id => targetText(t, id)}
               outcome={route.output ? outcomeText(t, route.output.outcome) : t('card.approval.noOutcome')}
@@ -1612,53 +1605,8 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
             answers={answers ?? Object.fromEntries(run.clarifications.map(item => [item.id, item.status === 'answered' ? item.answer : item.default]))}
             setAnswers={value => setDraft({ token: run.approvalToken!, answers: value })} onSubmit={submitClarifications} t={t} />}
           {(changedAnswers || unsaved) && <div role="status" style={{ color: theme.warning }}>{t(changedAnswers ? 'decision.changedAnswers' : 'decision.unsaved')}</div>}
-          {!isApprovalBasisVisible && <div role="status">{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div>}
-          <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />
           {actions}
-        </>}
-
-        {!waiting && !deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
-        {(!waiting || workspaceView === 'changes') && <div ref={deliveryRef} tabIndex={-1}>
-          <RepositoryTargets run={run} t={t} />
-          <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={actionBusy} onSend={command => void send(command)} t={t} />
-          {!!run.repositoryTargets.length && back}
-        </div>}
-        {!waiting && deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
-
-        {(!waiting || workspaceView === 'plan' || workspaceView === 'acceptance') && <>
-        <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={handleSelectStage} t={t} />
-        <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
-        <div ref={outputRef} tabIndex={-1}>
-          {runStageKind(run, selectedStageId) === 'testing' || run.status === 'completed' ? <ManualAcceptance run={run} t={t} /> : null}
-          <OutputSection
-            run={run}
-            selectedStageId={selectedStageId}
-            selectedAttempt={selectedAttempt}
-            getHistoricalDiff={getHistoricalDiff}
-            summaryExpanded={summaryExpanded}
-            onSummaryToggle={() => setSummaryExpanded(value => !value)}
-            onSelectAttempt={handleSelectAttempt}
-            onBackToCurrent={handleBackToCurrent}
-            renderFactorySlot={renderFactorySlot}
-            t={t}
-          />
-          {back}
-        </div>
-        </>}
-
-        {!waiting && !recovery ? actions : null}
-        {(!waiting || workspaceView === 'activity') && <details ref={logRef} className="helios-details" tabIndex={-1} open={logOpen} onToggle={event => setLogOpen(event.currentTarget.open)}>
-          <summary>{t('card.log')}</summary>
-          <div className="helios-meta">
-            <span style={{ color: currentStatusColor }}>{stageLabel(t, run.currentStage)} · {current?.visits ? t('card.meta.attempt', { visits: current.visits, max: currentDefinition?.maxVisits ?? 0 }) : t('card.meta.notRun')}</span>
-            <span style={{ overflowWrap: 'anywhere' }}>{modelLabel}</span>
-            {active && logOpen ? <RunDuration createdAt={run.createdAt} t={t} /> : null}
-          </div>
-          {loadActivity && logOpen ? <RunActivity key={run.id} runId={run.id} updatedAt={run.updatedAt} load={loadActivity} t={t} /> : null}
-          <PreflightSection run={run} t={t} />
-          {!loadActivity ? <ApprovalHistory run={run} t={t} /> : null}
-          {back}
-        </details>}
+        </div> : null}
       </div> : null}
       {notificationHint ? <div role="status" style={{ color: theme.tertiary, fontSize: 12, lineHeight: 1.5 }}>{notificationHint}</div> : null}
     </section>

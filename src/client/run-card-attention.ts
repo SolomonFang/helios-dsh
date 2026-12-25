@@ -77,6 +77,10 @@ export function runCardAttention(run: RunSnapshot, t: HeliosTranslate): RunCardA
       ]
       return [{ id: 'questions', text: t('card.attention.clarificationFallback'), tone: 'warning' }]
     }
+    const reason = run.error?.replace(/\s+/g, ' ').trim()
+    if ((recovery.kind === 'retry' || recovery.kind === 'error') && reason) {
+      return [{ id: `${recovery.kind}-reason`, text: conciseTaskLabel(reason, 240), tone: run.status === 'failed' ? 'error' : 'warning' }]
+    }
     return [{
       id: recovery.kind,
       text: t(`recovery.${recovery.kind}.body`, { count: 100, target: t('status.completed') }),

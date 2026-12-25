@@ -51,6 +51,16 @@ describe('batch planning', () => {
     expect(plan.batches.flatMap(batch => batch.tasks.map(item => item.id))).toEqual(['T001', 'T003'])
   })
 
+  it('accepts a saved worktree path as an alias of the requested repository', () => {
+    const plan = planBatches([
+      task('T001', { repository: '/worktrees/run/1-app' }),
+      task('T002', { repository: '/repo/other' }),
+      task('T003', { repository: '/worktrees/run/1-app' }),
+    ], { ...options, maxTasks: 1, repository: '/repo/app', repositoryAliases: ['/worktrees/run/1-app'] })
+
+    expect(plan.batches.flatMap(batch => batch.tasks.map(item => item.id))).toEqual(['T001', 'T003'])
+  })
+
   it('folds the overflow into the last batch and says so', () => {
     const tasks = Array.from({ length: 7 }, (_, index) => task(`T00${index + 1}`))
     const plan = planBatches(tasks, { maxTasks: 1, maxBatches: 4 })

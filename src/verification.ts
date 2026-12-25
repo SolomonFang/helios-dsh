@@ -95,11 +95,30 @@ function testingAttemptResult(run: RunSnapshot, attempt: StageExecution | undefi
   return outcome === 'passed' || outcome === 'failed' ? outcome : 'inconclusive'
 }
 
+function latestDevelopmentExecution(run: RunSnapshot): StageExecution | undefined {
+  return Object.entries(run.stages).reduce((latest, [id, stage]) => {
+    const attempt = stage.history.at(-1)
+    if (runStageKind(run, id) !== 'development' || !attempt) return latest
+    return !latest || attempt.startedAt > latest.startedAt ? attempt : latest
+  }, undefined as StageExecution | undefined)
+}
+
 function latestDevelopment(run: RunSnapshot) {
-  return Object.entries(run.stages).reduce((last, [id, stage]) => {
-    const at = stage.history.at(-1)?.startedAt
-    return at && at > last && runStageKind(run, id) === 'development' ? at : last
-  }, '')
+  return latestDevelopmentExecution(run)?.startedAt ?? ''
+}
+
+/** A newer development timestamp is harmless when its complete tree is unchanged. */
+function reviewEvidenceStale(run: RunSnapshot, execution: StageExecution, developedAt: string): boolean {
+  if (execution.startedAt >= developedAt) return false
+  const development = latestDevelopmentExecution(run)
+  const targets = run.repositoryTargets
+  if (!development || development.status !== 'completed' || !targets.length || targets.some(target => !target.checkpointed)) return true
+  return targets.some(target => {
+    const current = target.deliveryHead ?? target.baseHead
+    const developed = development.repositoryRevisions[target.sourcePath]
+    const reviewed = execution.repositoryRevisions[target.sourcePath]
+    return !current || developed !== current || reviewed !== current
+  })
 }
 
 export function verificationResult(run: RunSnapshot) {
@@ -152,7 +171,7 @@ export function stageEvidence(run: RunSnapshot, { stage, kind }: ReturnType<type
   if (kind === 'testing') return testingAttemptResult(run, execution, developedAt)
   if (execution.status === 'running') return 'running'
   if (execution.status !== 'completed' || !execution.output) return 'inconclusive'
-  if (execution.startedAt < developedAt) return 'stale'
+  if (reviewEvidenceStale(run, execution, developedAt)) return 'stale'
   return revisionProblem(run, execution.repositoryRevisions) ?? (execution.output.outcome === 'approved' ? 'passed' : 'failed')
 }
 
@@ -175,7 +194,8 @@ export function verificationBlock(run: RunSnapshot) {
   for (const { id, stage, kind } of verificationRoute(run)) {
     const execution = stage.history.at(-1)
     const expected = kind === 'review' ? 'approved' : 'passed'
-    if (stage.skip || !execution || execution.startedAt < developedAt || execution.status !== 'completed'
+    const stale = execution && (kind === 'review' ? reviewEvidenceStale(run, execution, developedAt) : execution.startedAt < developedAt)
+    if (stage.skip || !execution || stale || execution.status !== 'completed'
       || execution.output?.outcome !== expected || revisionProblem(run, execution.repositoryRevisions)) return 'verificationRequired'
     if (kind === 'testing' && missingRiskChecks(run.risk, execution.output.checks).length) return 'verificationRequired'
     const definition = run.workflow.stages[id]!

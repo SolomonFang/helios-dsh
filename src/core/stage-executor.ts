@@ -119,7 +119,7 @@ export class StageExecutor {
     // Tasks without an explicit repository may affect any target, so only a
     // definitely unrelated task set lets this repository reuse its result.
     const affectedForRepository = affectedTasks
-      ? run.tasks.some(task => affectedTasks.has(task.id) && (!task.repository || task.repository === target.sourcePath))
+      ? run.tasks.some(task => affectedTasks.has(task.id) && (!task.repository || task.repository === target.sourcePath || task.repository === target.path))
       : undefined
     const skipUnaffected = canReuse && isDevelopmentStage(stageId, profile.preset, definition.kind)
       && previousExecution?.output?.outcome === 'completed'
@@ -222,6 +222,7 @@ export class StageExecutor {
       maxTasks: settings.maxTasks,
       maxBatches: settings.maxBatches,
       repository: target.sourcePath,
+      repositoryAliases: [target.path],
     }, this.language())
     if (plan.warnings.length && run.preflight) {
       run.preflight.warnings = [...new Set([...run.preflight.warnings, ...plan.warnings])]

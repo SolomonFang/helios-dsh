@@ -211,6 +211,23 @@ describe('aggregateRepositoryOutputs', () => {
     expect(warnings).toEqual([])
   })
 
+  it('normalizes the current worktree path to the source repository for task routing', () => {
+    const isolated = execution('/repo/app', {
+      outcome: 'completed', summary: 'a', artifact: 'A',
+      tasks: [
+        { id: 'T001', title: '前端页面', repository: '/worktrees/run/1-app' },
+        { id: 'T002', title: '误填的其他仓库', repository: '/repo/other' },
+      ],
+    })
+    isolated.path = '/worktrees/run/1-app'
+    isolated.isolated = true
+
+    const { output } = aggregateRepositoryOutputs([isolated])
+
+    expect(output.tasks?.[0]?.repository).toBe('/repo/app')
+    expect(output.tasks?.[1]?.repository).toBe('/repo/other')
+  })
+
   it('rejects a cross-repository dependency instead of silently dropping it', () => {
     expect(() => aggregateRepositoryOutputs([
       execution('/repo/a', { outcome: 'completed', summary: 'a', artifact: 'A', tasks: [{ id: 'T001', title: 'a' }] }),

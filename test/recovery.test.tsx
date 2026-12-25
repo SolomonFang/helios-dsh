@@ -91,7 +91,7 @@ describe('structured workflow recovery', () => {
     const question = 'Which repository should change?'
     const run = stopped({ feedback: question }, { output: output({ outcome: 'needs_clarification', artifact: question }) })
     await act(async () => root.render(<HeliosRunCardContent run={run} compact t={t} execute={vi.fn()} />))
-    await act(async () => buttons(t('card.attention.previewNote'))[0]!.click())
+    await act(async () => buttons(t('card.inspectBlock'))[0]!.click())
     expect(container.querySelector('.helios-output')).not.toBeNull()
     expect(document.activeElement).toBe(container.querySelector('textarea'))
   })
@@ -135,6 +135,11 @@ describe('structured workflow recovery', () => {
     expect(container.textContent).toContain('/isolated/api')
     expect(container.textContent).toContain('T002')
     expect(container.textContent).toContain(t('recovery.reuseConditional'))
+    expect(container.querySelector('.helios-recovery-error-summary')?.textContent).toContain('Model timed out')
+    const recoveryPanel = container.querySelector(`section[aria-label="${t('recovery.retry.title')}"]`)!
+    const retainedTargets = recoveryPanel.querySelector('.helios-recovery-context > .helios-details-body > ul')!
+    expect(retainedTargets.textContent?.match(/\/work\/api/g)).toHaveLength(1)
+    expect(container.querySelector<HTMLDetailsElement>('.helios-recovery-context')?.open).toBe(false)
     await act(async () => buttons(t('card.action.retryStage'))[0]!.click())
     expect(execute).toHaveBeenCalledExactlyOnceWith(run.sessionId, `/helios retry --run ${run.id}`)
   })

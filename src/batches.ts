@@ -26,6 +26,8 @@ export interface BatchOptions {
   maxBatches: number
   /** Restrict to one repository when the run changes several. */
   repository?: string | undefined
+  /** Execution paths that identify the same repository, such as its worktree. */
+  repositoryAliases?: ReadonlyArray<string> | undefined
 }
 
 export function taskPlanHash(tasks: ReadonlyArray<PlanTask>): string {
@@ -74,8 +76,9 @@ export function planBatches(
 ): BatchPlan {
   const L = (zh: string, en: string) => pick(language, zh, en)
   const warnings: string[] = []
+  const allowedRepositories = new Set([options.repository, ...(options.repositoryAliases ?? [])])
   const relevant = (options.repository
-    ? tasks.filter(task => !task.repository || task.repository === options.repository)
+    ? tasks.filter(task => !task.repository || allowedRepositories.has(task.repository))
     : [...tasks]
   ).sort((left, right) => left.id.localeCompare(right.id))
   // Sort first: the batch layout must not depend on the order the design

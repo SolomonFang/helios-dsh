@@ -47,6 +47,7 @@ function waiting() {
 const render = async (run: RunSnapshot, initialFeedback = '') => act(async () => root.render(<HeliosRunCardContent {...{ run, t, execute, initialFeedback }} />))
 const boxes = () => [...container.querySelectorAll<HTMLInputElement>('fieldset input[type=checkbox]')]
 const button = (key: HeliosKey) => [...container.querySelectorAll('button')].find(item => item.textContent === t(key))!
+const stage = (key: HeliosKey) => [...container.querySelectorAll('.helios-stage')].find(item => item.textContent?.includes(t(key)))! as HTMLElement
 const click = (item: HTMLElement) => act(async () => item.click())
 const approve = () => button('card.approve.complete')
 
@@ -56,12 +57,10 @@ it('requires every L4 risk and sends the Host order, not the checkbox order', as
   expect(container.querySelector('fieldset')?.textContent).toContain(en['card.riskConfirm.access'])
   expect(container.querySelector('fieldset')?.textContent).toContain(en['card.riskConfirm.money'])
   expect(approve().disabled).toBe(true)
-  await click(button('card.acceptance'))
   expect(container.querySelector('details[open] .helios-check-list')?.textContent).toContain('call-access')
-  await click(button('card.workspace.decision'))
   await click(boxes()[1]!)
-  await click(button('card.code'))
-  await click(button('card.workspace.decision'))
+  await click(stage('stage.development'))
+  await click(button('card.output.backToCurrent'))
   expect(boxes()[1]?.checked).toBe(true)
   await click(button('card.riskConfirm.goto'))
   expect(document.activeElement).toBe(boxes()[0])
@@ -93,7 +92,6 @@ it('keeps progress on refresh but never carries it to history, a new basis, a di
   await click(boxes()[0]!)
   await render(structuredClone(run))
   expect(boxes()[0]?.checked).toBe(true)
-  await click(button('card.acceptance'))
   const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${t('card.output.selectAttempt')}"]`)!
   await act(async () => { select.value = '1'; select.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(approve()).toBeUndefined()

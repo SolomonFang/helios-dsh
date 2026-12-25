@@ -50,6 +50,13 @@ describe('main card attention', () => {
     expect(runCardAttention(makeRun(), t)).toEqual([])
   })
 
+  it('shows the actual failure reason before a retry', () => {
+    const run = makeRun({ status: 'failed', currentStage: 'review', error: 'Provider rejected the request.\nStack trace' })
+    run.stages.review!.visits = 1
+    run.stages.review!.history = [makeExecution(1, { status: 'failed' })]
+    expect(runCardAttention(run, t)).toEqual([{ id: 'retry-reason', text: 'Provider rejected the request. Stack trace', tone: 'error' }])
+  })
+
   it('shows only severe current findings at an approval gate', () => {
     const run = makeRun({ status: 'waiting_approval', currentStage: 'review', approvalToken: 'v1' })
     run.stages.review!.history = [makeExecution(1, { output: {
