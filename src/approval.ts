@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { PublishRecord, RepositoryTarget, ResolvedConfig, RunSnapshot, StageExecution, StageOutput } from './domain.js'
 import { latestOutput } from './format.js'
@@ -137,7 +138,9 @@ async function publishForApproval(context: ApprovalContext, output: StageOutput)
   const previous = run.publish
   run.publish = {
     status: 'publishing',
+    operationId: randomUUID(),
     target: interfaceSource.ref,
+    beforeContentHash: '',
     revisionBefore: previous?.revisionBefore ?? '',
     revisionAfter: '',
     hash: hashInterfaces(output.interfaces),
@@ -157,6 +160,11 @@ async function publishForApproval(context: ApprovalContext, output: StageOutput)
       ...(run.identity ? { identity: run.identity } : {}),
       settings: context.config().publish,
       language: context.language,
+      operationId: run.publish.operationId!,
+      onIntent: intent => {
+        run.publish = { ...run.publish!, ...intent, checkedAt: new Date().toISOString() }
+        context.save()
+      },
     })
   } catch (error) {
     run.publish = {

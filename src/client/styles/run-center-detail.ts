@@ -20,6 +20,9 @@ export const runCenterDetailStyles = `
   background: var(--dsw-alias-bg-base);
   box-shadow: 0 24px 80px color-mix(in srgb, var(--dsw-alias-label-primary) 30%, transparent);
 }
+.helios-run-center-detail > .helios-pilot-records {
+  margin: 12px 16px 0;
+}
 .helios-run-center-detail-close {
   position: sticky;
   z-index: 5;
@@ -373,12 +376,15 @@ export const runCenterDetailStyles = `
   box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 10%, transparent);
 }
 .helios-run-center-card-status[data-status='failed'],
-.helios-run-center-card-status[data-status='pausedError'] {
+.helios-run-center-card-status[data-status='pausedError'],
+.helios-run-center-card-status[data-status='integrationFailed'] {
   color: var(--helios-error-text, var(--dsw-alias-state-error-primary));
 }
 .helios-run-center-card-status[data-status='waiting_approval'],
 .helios-run-center-card-status[data-status='needsClarification'],
 .helios-run-center-card-status[data-status='needsBaseline'],
+.helios-run-center-card-status[data-status='needsVerification'],
+.helios-run-center-card-status[data-status='integrationConflict'],
 .helios-run-center-card-status[data-status='pending'] {
   color: var(--helios-warning-text, var(--dsw-alias-state-warn-primary));
 }
@@ -386,6 +392,7 @@ export const runCenterDetailStyles = `
   color: var(--helios-success-text, var(--dsw-alias-state-success-primary));
 }
 .helios-run-center-card-status[data-status='cancelled'],
+.helios-run-center-card-status[data-status='discarded'],
 .helios-run-center-card-status[data-status='paused'],
 .helios-run-center-card-status[data-status='queued'] {
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
@@ -402,7 +409,7 @@ export const runCenterDetailStyles = `
   text-align: left;
   cursor: pointer;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
 }
 .helios-run-center-card-title strong {
   overflow-wrap: anywhere;
@@ -415,7 +422,7 @@ export const runCenterDetailStyles = `
   align-items: center;
   flex-wrap: wrap;
   gap: 5px 12px;
-  margin-top: -5px;
+  margin-top: 0;
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
   font-size: 12px;
   overflow-wrap: anywhere;

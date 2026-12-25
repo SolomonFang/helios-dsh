@@ -116,6 +116,7 @@ function StartTools({ sessionId, load, save, branches, t }: SessionInputsProps) 
   }, [open])
 
   const branch = state?.baseBranch
+  const diagnostics = check?.diagnostics
   const baseline = check?.checkedBranch === branch && check?.repository ? check.baseline : 'unknown'
   const options = [...new Set([...(check?.branches ?? []), ...(branch ? [branch] : [])])]
   const status = saving ? 'saving' : loading ? 'checking' : error ? 'retry' : inputStatus(state, check, baseline)
@@ -174,6 +175,19 @@ function StartTools({ sessionId, load, save, branches, t }: SessionInputsProps) 
           </dd>
           <dt>{t('startInputs.isolation')}</dt><dd>{t(`startInputs.mode.${check.isolation}`)}</dd>
         </dl>}
+        {diagnostics && <section className="helios-start-diagnostics" aria-label={t('startInputs.diagnostics.title')}>
+          <h3>{t('startInputs.diagnostics.title')}</h3>
+          <dl>
+            <dt>{t('startInputs.diagnostics.node')}</dt><dd>{diagnostics.node}</dd>
+            <dt>{t('startInputs.diagnostics.dsh')}</dt><dd>{t('startInputs.diagnostics.dshReady')}</dd>
+            {diagnostics.integrations.map(item => <div key={item.id} className="helios-start-diagnostic-row">
+              <dt>{t(`startInputs.diagnostics.integration.${item.id}`)}</dt><dd>{t(`startInputs.diagnostics.state.${item.state}`)}</dd>
+            </div>)}
+            <dt>{t('startInputs.diagnostics.sandbox')}</dt><dd>{t('startInputs.diagnostics.sandboxUnverified')}</dd>
+          </dl>
+          {diagnostics.untrustedCount > 0 && <p role="status">{t('startInputs.diagnostics.untrusted', { count: diagnostics.untrustedCount })}</p>}
+          <p>{t('startInputs.diagnostics.note')}</p>
+        </section>}
       </>}
       <p>{t('startInputs.scope')}</p>
       <strong>{t('startInputs.exampleTitle')}</strong>

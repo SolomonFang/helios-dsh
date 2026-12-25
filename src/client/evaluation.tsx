@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { DueReviewPage } from '../quality.js'
 import { CohortPanel } from './cohort-panel.js'
 import { PilotPanel } from './pilot-panel.js'
 import type { CenterItem, RunCenterDriver } from './run-center.js'
-import { conciseTaskLabel } from './run-center-logic.js'
+import { runCenterTitle, workspaceDisplayLabels } from './run-center-logic.js'
 import { formatDateTime, type HeliosTranslate } from './copy.js'
 
 export interface RunLink {
@@ -55,7 +55,7 @@ function DueReviews({ sessionId, load, link, t, catalog, dataVersion }: Pick<Pro
       const run = catalog.find(item => item.id === runId)
       return <button key={runId} type="button" className="helios-review-item" disabled={!!link.inspecting}
         aria-busy={link.inspecting === runId} onClick={event => link.inspect(runId, event.currentTarget)}>
-        <strong>{run ? conciseTaskLabel(run.task) : runId}</strong>
+        <strong>{run ? runCenterTitle(run) : runId}</strong>
         <time dateTime={dueAt}>{t('center.review.due', { time: formatDateTime(t, dueAt) })}</time>
         <span>{link.inspecting === runId ? t('center.actions.loadingDetail') : t('center.review.open')}</span>
       </button>
@@ -75,6 +75,7 @@ export function Evaluation({ sessionId, active, driver, dataVersion, catalog, wo
   const [workspace, setWorkspace] = useState('')
   const [selected, setSelected] = useState<typeof tools[number][0]>()
   const [visit, setVisit] = useState(0)
+  const workspaceLabels = useMemo(() => workspaceDisplayLabels(workspaces), [workspaces])
   const current = active ? selected : undefined
   return <>
     {active && <div className="helios-evaluation-tools" role="group" aria-label={t('center.eval.title')}>
@@ -90,7 +91,7 @@ export function Evaluation({ sessionId, active, driver, dataVersion, catalog, wo
       <label>{t(current === 'pilot' ? 'center.eval.workspace' : 'center.eval.creation')}{' '}
         <select aria-label={t('center.eval.workspace')} value={workspace} onChange={event => setWorkspace(event.target.value)}>
           <option value="">{t('center.filters.workspaceAll')}</option>
-          {[...new Set([...workspaces, workspace])].filter(Boolean).map(path => <option key={path} value={path}>{path}</option>)}
+          {[...new Set([...workspaces, workspace])].filter(Boolean).map(path => <option key={path} value={path} title={path}>{workspaceLabels.get(path) ?? path}</option>)}
         </select>
       </label>
     </div>}

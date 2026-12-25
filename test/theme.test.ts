@@ -49,4 +49,17 @@ describe('themed control styles', () => {
     expect(mobile).toContain('min-height: 44px;')
     expect(mobile).toContain('min-height: 44px !important;')
   })
+
+  it('keeps session select, chip and status heights aligned on mobile', () => {
+    const mobile = sessionInputStyles.slice(sessionInputStyles.indexOf('@media (max-width: 560px)'))
+    expect(mobile).toMatch(/\.helios-start-chip,\s*\.helios-start-check,\s*\.helios-start-select\s*\{[^}]*height:\s*44px;[^}]*min-height:\s*44px;/s)
+  })
+
+  it('uses the same status tones for workflow and delivery outcomes', () => {
+    expect(runCenterDetailStyles).toMatch(/\.helios-run-center-card-status\[data-status='integrationFailed'\][^{]*\{[^}]*--helios-error-text/s)
+    for (const status of ['needsVerification', 'integrationConflict']) {
+      expect(runCenterDetailStyles).toMatch(new RegExp(`\\.helios-run-center-card-status\\[data-status='${status}'\\][^{]*\\{[^}]*--helios-warning-text`, 's'))
+    }
+    expect(runCenterDetailStyles).toMatch(/\.helios-run-center-card-status\[data-status='discarded'\][^{]*\{[^}]*--helios-label-tertiary/s)
+  })
 })

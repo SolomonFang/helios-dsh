@@ -74,6 +74,7 @@ export declare function RunCenterView(props: {
 /** Values rendered by the Helios settings section; matches the Host Config form. */
 export interface HeliosSettingsValue {
   autoDispatch: boolean
+  evaluationTools?: boolean
   language: 'auto' | 'zh' | 'en'
   defaultRole?: 'frontend' | 'backend' | 'fullstack' | ''
   worktreeIsolation: boolean
@@ -113,6 +114,17 @@ export interface SessionStartOptionsPatch {
   baseBranch?: string | null
 }
 
+export interface WorkspaceDiagnostics {
+  node: string
+  dshRemote: 'ready'
+  sandbox: 'unverified'
+  untrustedCount: number
+  integrations: Array<{
+    id: 'requirementCard' | 'requirementsPackage' | 'externalFacts' | 'interfacePublish'
+    state: 'disabled' | 'configured' | 'preview' | 'review' | 'invalid'
+  }>
+}
+
 export interface WorkspaceBranchesState {
   workspace: string
   repository: string | null
@@ -123,6 +135,7 @@ export interface WorkspaceBranchesState {
   baseline: 'unknown' | 'missing' | 'verified' | 'mismatch'
   isolation: 'off' | 'optional' | 'required'
   configuration: 'valid' | 'review' | 'invalid'
+  diagnostics?: WorkspaceDiagnostics
 }
 
 /** Role and base-branch controls rendered in the composer tool row for Helios sessions. */

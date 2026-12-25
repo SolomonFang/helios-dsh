@@ -19,6 +19,7 @@ export interface Config {
   configPath: string
   repositoryRoots: Volatile<string>
   autoDispatch: Volatile<boolean | null>
+  evaluationTools: Volatile<boolean>
   language: Volatile<LanguageSetting>
   /** @deprecated Legacy field kept for stored profile compatibility; unused. */
   defaultMode: Volatile<DeliveryMode>
@@ -48,6 +49,7 @@ export const Config = z.object({
   configPath: z.string().default(''),
   repositoryRoots: z.string().default('').volatile(),
   autoDispatch: z.boolean().default(false).volatile(),
+  evaluationTools: z.boolean().default(false).volatile(),
   language: z.union(['auto', 'zh', 'en'] as const).default('auto').volatile(),
   defaultMode: z.union(['fast', 'standard', 'strict'] as const).default('standard').volatile(),
   profile: z.union(['yaml', 'minimal', 'team'] as const).default('yaml').volatile(),

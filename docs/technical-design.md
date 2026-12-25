@@ -80,10 +80,10 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 查询与渲染扩展性
 
-- `listAllItems` 已是单次 SQL 标量投影、最多 500 行，不为每行读取完整快照。客户端仅在精确的 `attention=true` 且无其他筛选时复用同序目录；其他筛选仍由 Host 查询，不能用 500 行目录替代完整过滤结果。相同投影保留数组引用，`RunCenterList`/`RunCenterRow` 的 memo 只减少渲染；等待时钟只传给待办行，操作、加载、删除和焦点状态仍按原路径更新。
-- `RunSnapshot.writeVersion` 与列表的 `writeVersion` 来自 SQLite CAS 写版本。`RunStore.parseRow` 设置它，保存成功后更新当前工作对象；写入 SQLite 前剥离，不作为业务快照字段。打开详情使用其真实版本，普通轮询未变且无需解除未读回锁定时跳过完整快照读取；写后刷新、手动刷新和缺失版本必须重读。它不参与审批或交付授权，Host 仍重新检查实际状态。
+- `listAllItems` 已是单次 SQL 标量投影、最多 500 行，不为每行读取完整快照。可选 `title` 来自结构化 `identity.title`，旧客户端仍使用原任务字段；客户端优先显示标题，缺失时回退有界任务摘要，工作区只显示可区分的短路径，原始任务与诊断留在详情。客户端仅在精确的 `attention=true` 且无其他筛选时复用同序目录；其他筛选仍由 Host 查询，不能用 500 行目录替代完整过滤结果。相同投影保留数组引用，`RunCenterList`/`RunCenterRow` 的 memo 只减少渲染；等待时钟只传给待办行，操作、加载、删除和焦点状态仍按原路径更新。
+- `RunSnapshot.writeVersion` 与列表的 `writeVersion` 来自 SQLite CAS 写版本。`RunStore.parseRow` 设置它，保存成功后更新当前工作对象；写入 SQLite 前剥离，不作为业务快照字段。打开详情使用其真实版本，普通轮询未变且无需解除未读回锁定时跳过完整快照读取；写后刷新、手动刷新和缺失版本必须重读。它不参与审批或交付授权，Host 仍重新检查实际状态。`inspectRun` 对所属会话的运行进入同一串行 `read` 队列并执行中断恢复；运行中心详情与删除影响检查使用运行自己的 `sessionId`，旧跨会话调用保留全局只读路径，不借当前会话写入其他会话的恢复状态。
 - `foldPilot` 先按每个 cohort 的首次启动决定窗口成员，再批量读取，避免把窗外历史送入证据折叠。`journalReader`、`effortReader`、`qualityReader` 的可选 ID 列表按 `sqlBatchSize=900` 参数化分块，低于传统 SQLite 999 变量上限；分块内按 `run_id,seq` 或修订倒序折叠，不把不同运行合并。固定批次 `from=-Infinity` 不走滚动窗口排除。
-- 本地临时库含 4000 次运行、500 个需求及真实 pending→applied、工时和质量修订：基线试点 152.56ms/12001 次 SQL，固定批次 167.86ms/12006 次；优化后约 161ms/21 次、170ms/26 次。30 天窗口返回 250 个样本、2000 次运行、13 次调用。SQL 次数下降不等于墙钟提升；本机没有稳定提速证据。完整标量投影扫描、远程序列化、RSS、真实并发、布局和读屏仍待测。
+- 本地临时库含 4000 次运行、500 个需求及真实 pending→applied、工时和质量修订：基线试点 152.56ms/12001 次 SQL，固定批次 167.86ms/12006 次；优化后约 161ms/21 次、170ms/26 次。30 天窗口返回 250 个样本、2000 次运行、13 次调用。SQL 次数下降不等于墙钟提升；本机没有稳定提速证据。本轮已实测 Remote、双 Host、500+ 列表和 320/768px 布局；RSS、真实 VoiceOver 与受控用户试点仍待完成。
 - 可重复运行 `pnpm perf`（可用 `HELIOS_PERF_RUNS` 调整规模），基准使用独立临时目录，不读取或修改现有 Profile。React/jsdom 测试验证版本和渲染行为，不替代真实浏览器性能或视觉验收。
 
 ### Git 写入互斥与生命周期
@@ -166,7 +166,7 @@ requirements → design → [人工批准] → development → review → testin
 - `contract.dimensions` 定义取值域，`rows` 必须覆盖全部维度且只能引用已声明取值；缺维度、未声明取值或重复维度 id 会阻塞阶段。
 - `contract` 由 requirements 拥有：设计及后续阶段不得重新返回 `contract`，必须按上游维度 id/取值在 artifact 中逐格说明实现与验证。多仓各自重造决策表会直接失败，避免冲突。
 - 维度 `id` 是机器键：仅 a-z、0-9 与连字符，字母开头，≤32 字符（如 `order-status`），中文名写在 `name`，`rows[].when` 以 `id` 为键。该规则同时写进结构化输出 schema 的字段描述与阶段指令（JSON schema 子集不支持 `pattern`）。
-- `/helios clarify <json>` 预览选择，审批卡和确认命令提交 `--run <id> --confirm <版本标识>`。Host 校验每个澄清 ID 和选项后记录 `answered` 与答案。非默认答案必须经现有驳回路径返工，Host 拒绝直接批准旧设计；默认答案仍需人工批准，不会自动过门禁。
+- `/helios clarify <json>` 预览选择，审批卡和确认命令提交 `--run <id> --confirm <版本标识>`。Host 校验每个澄清 ID 和选项后记录 `answered` 与答案。非默认答案必须经现有 `--rework` 路由返工，界面称为「提交选择并重新生成方案」；Host 拒绝直接批准旧设计，旧产物保留为历史只读版本。默认答案仍需人工批准，不会自动过门禁。
 - 主机展开笛卡尔积（上限 5000 格），列出未覆盖组合（上限 100 条），并生成带默认值的澄清假设；完整取值域超过 5000 格时阻塞，不能把截断结果当作完整校验。
 
 ### 设计门禁
@@ -176,7 +176,7 @@ requirements → design → [人工批准] → development → review → testin
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 范围信息模型保持现状、不做强行合并：`coverage`（12 端矩阵）服务改动面交叉核对与契约冻结，`tasks`（含 `ends`/`repository`）驱动开发分批与返工映射，`repositoryRoles` 决定改动仓/基线仓/排除仓边界。三者职责不同，靠宿主一致性校验对齐而不是合并成一个字段。
 - 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
-- 批准开始先持久化 `publishing`，期间拒绝其他控制动作；回写结果、契约冻结与审批历史同次落库。崩溃遗留的发布状态超时转为可重试失败，重试复用相同契约的幂等读回。
+- 批准开始先持久化 `publishing` 与操作 ID，期间拒绝其他控制动作。外部写入前再次持久化写前全文 SHA-256、目标 revision、预期 Markdown、旧段落及替换方式；回写结果、契约冻结与审批历史同次落库。超时恢复只读回：预期段落唯一且完全一致时记为 `already-written` 且不重复发布；全文哈希仍等于写前快照时仅允许人工重新批准；文档变化、意图不全或读取失败均保持人工阻塞，不自动重试、覆盖或回滚。恢复后的人工批准复用已确认结果，不重复发布。
 - 设计批准时冻结契约 hash + 文档 revision；hash 与已发布文档不一致则拒绝批准。追加模式发现旧契约段也会阻止批准，必须显式使用 `update`。
 
 ### 评审与测试
@@ -212,9 +212,9 @@ workflows:{ <id>: { entry, stages } }
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。项目只开启 `spec` 或 `publish` 而未显式写 `cli` 时，生效的内置默认 CLI 同样作为项目声明参与授权。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
 - 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入。角色可通过 Profile 设置 `defaultRole`（默认未设置）提供默认值，基线分支不提供配置默认值；两者都可通过会话启动参数预选并持久化在 `session_start_options` 表。
-- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认操作者角色、隔离策略、并发数（`profile` 与 `defaultMode` 字段仅为已存配置兼容保留 schema 占位，代码不读取）。
+- Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认操作者角色、隔离策略、并发数、试点工具显示开关 `evaluationTools`（默认关闭，只控制运行中心及详情中的试点面板，不是权限边界；`profile` 与 `defaultMode` 字段仅为已存配置兼容保留 schema 占位，代码不读取）。
 - 会话启动参数保存在同一 SQLite 的 `session_start_options` 表，按 `session_id` 唯一；前端常驻组件 `HeliosSessionInputs` 挂在 `conversation.input.left` 插槽，与 composer 的权限模式选择处于同一行；输入框右侧不再展示跨会话待办徽标，避免干扰模型选择器；跨会话待办统一在「运行中心」查看。该组件只在 preset 为 `helios` 时显示。远程方法为 `sessionStartOptions` / `setSessionStartOptions` / `workspaceBranches`（替代已删除的 `sessionDeliveryMode` / `setSessionDeliveryMode`）。旧的 `session_delivery_modes` 表不再读写。
-- 启动检查复用 `workspaceBranches`：仅根 Agent 可读，工作区取 `sessionCwd`，分支取当前会话保存值，不接受浏览器提供的文件路径或命令。Host 复用有效配置解析，只返回默认工作流可解析、项目覆盖待核对或配置无效，不传原始 YAML、提示词或解析错误。配置只读取不超过 4 MiB 的普通文件。此路径不执行 intake、仓库扫描、初始化命令、模型调用、工作树创建或工作流写入。
+- 启动检查复用 `workspaceBranches`：仅根 Agent 可读，工作区取 `sessionCwd`，分支取当前会话保存值，不接受浏览器提供的文件路径或命令。Host 复用有效配置解析，只返回默认工作流可解析、项目覆盖待核对或配置无效，不传原始 YAML、提示词或解析错误。配置只读取不超过 4 MiB 的普通文件。安装诊断另返回实际 Node.js 版本、本次 Remote 可用性、各外部集成的配置/授权状态与未授权数量；沙箱固定标为未由插件核实，不宣称已验证 CLI、登录态或 Host 沙箱。此路径不执行 intake、仓库扫描、外部 CLI、初始化命令、模型调用、工作树创建或工作流写入。
 - [Git 检查](../src/start-check.ts)读取工作树根目录和 `HEAD` 全引用名。候选取前 500 条本地分支中的可选项，额外判断当前检出。对保存值单独按 `refs/heads/<name>^{commit}` 检查，不用候选成员关系、同名标签或未提交的 HEAD 作证据。单个 Git 命令超时 5 秒，设置 `GIT_NO_LAZY_FETCH=1`；静默返回 1 与读取错误分开。未隔离时核对检出；无仓库保持未核实，不阻止多仓父目录原有启动路径。
 - 客户端按会话挂载。初次显示、保存基线后、打开检查及手动刷新重读。参数与检查读到的分支不一致时不沿用确认；写入结果不明先重读。提示不拦截宿主发送，不取代 `start` 对显式输入、当前会话值、实际工作区及本地分支的校验，也不承诺启动后的仓库发现或隔离成功。
 - 插件加载时通过 `ctx.systemPrompt.section` 注册 `helios:chinese-writing-guidance`（order 100，`interpolate: false`），`text` 为动态函数：仅当会话 preset 为 `helios`/`helios-*`、根会话 preset 为 `helios`（覆盖自定义 preset 的阶段子 Agent）或会话 cwd 位于 `$DSH_HOME/helios-worktrees` 下时返回校准文本，其余返回空串（DSH 对新空串段不会提交准入），不再污染非 Helios 普通会话。它独立于阶段 `instructions`，不会被项目或用户的 `.helios.yml` 覆盖。
@@ -308,6 +308,7 @@ workflows:{ <id>: { entry, stages } }
 
 ### 审批决策与应用确认（P4-3）
 
+- 待审批卡片默认进入「决定」，用同一组具名按钮切换决定、需求与方案、代码变更、测试验收和运行记录，一次只挂载一个工作面。普通切换不改变审批核对状态；历史选择仍禁用操作，显式 `onReviewLatest` 才确认最新版本。L4 勾选提升到卡片状态，工作面切换保留，运行、审批版本、风险集合或历史浏览变化则清空。试点工时和复核按需挂载在「试点记录」中，到期复核深链自动展开。
 - `ApprovalDecision` 只预览最新产物的 `on[outcome]` 和 `nextEnabled`，按实际 `@complete` 判断是否结束，不把 `finalCheck` 当成终点。`rejectionTarget` 由 Host 和客户端共用，保留显式退回、隐式延期门禁和 L4 不得通过驳回结束的规则。`approveApproval` 仍可因检查点变化、风险证据缺失或接口发布失败而不推进。
 - `stageEvidence` 与汇总共用同一套评审、测试判定。`revisionProblem` 逐仓比对完整版本；界面还要求存在交付提交和检查记录、没有未设检查点的仓库才提示一致。这是快照间比对，不是 Git 实时检查。比较产物只展示文本和结构化变化类别；缺失、过期或裁剪的文件列表不报告精确总量。
 - 反馈按运行和审批令牌隔离；会话卡只保留最近编辑的一份，运行中心按版本保留内存草稿。跨阶段或切历史移除审批动作，显式核对新令牌后才能重新决定。非默认澄清未提交时禁止直接批准。`--confirm`、`--ack-risk` 与 Host 校验不变。
@@ -343,8 +344,8 @@ workflows:{ <id>: { entry, stages } }
 
 ## 12. 已知限制与后续方向
 
-- 接口回写 `update` 为整段替换，依赖文档 round-trip 稳定；读回失败可自动恢复，但进程在写入后崩溃的跨系统补偿未实现，旧段留档可手工回滚。
+- 接口回写 `update` 为整段替换，依赖文档 round-trip 稳定；读回失败可在同次调用内自动恢复。外部写入与 SQLite 不是原子事务：崩溃恢复通过写前意图和读回分类，结果不明或第三方变化仍需人工处理，不能宣称跨系统原子提交。
 - PRD 正文不回写；需求变更只能通过 revision 漂移暂停提示。
 - 需求卡校验不内置任何外部协议，由使用方配置命令。
 - 子会话事件回填使用 `ownEvents()`（dsh-session 标注 deprecated），仅在 activation 起始调用一次：它是唯一能按 fork 种子切分自有事件的公开读取；实时路径全部走 `session/event` 订阅。provider 若在 teardown 阶段失败而没有提交 `turn/end`，仍然只能回退到通用兜底句。
-- 后续方向（非当前承诺）：基于 DSH 子会话真实 usage 事件的 token/费用归集与运行预算门禁、PRD 正文写回、接口文档写入后 Host 崩溃的跨系统补偿。多人跨机器协同、并行泳道/联调门禁与本地预览服务不属于当前阶段目标。
+- 后续方向（非当前承诺）：基于 DSH 子会话真实 usage 事件的 token/费用归集与运行预算门禁、PRD 正文写回、外部发布结果对账与人工恢复效率。多人跨机器协同、并行泳道/联调门禁与本地预览服务不属于当前阶段目标。

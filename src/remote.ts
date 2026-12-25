@@ -46,6 +46,7 @@ const runCenterItem = () => z.object({
   id: z.string(),
   sessionId: z.string(),
   task: z.string(),
+  title: z.string().max(300).optional(),
   status: z.enum(runStatuses),
   currentStage: z.string(),
   currentStageKind: stageKindSchema.nullable(),

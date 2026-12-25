@@ -25,6 +25,8 @@ repositoryRoots: []
 # Operator role and base branch are run inputs, not YAML fields:
 # role falls back to the session start bar or Profile `defaultRole`; base branch must be
 # confirmed explicitly (session start bar, --branch, or helios_start argument).
+# Pilot evaluation panels are hidden by default. Enable the Profile `evaluationTools`
+# display setting only for evaluation users; this is not an authorization boundary.
 
 identity:
   # Block the run when neither structured AI-extracted identity nor the title grammar resolves.

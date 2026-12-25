@@ -147,7 +147,7 @@ it('opens the slot’s original without leaving its draft and rechecks revisions
   await type('cohort.seconds', '75')
   const inspect = [...panel().querySelectorAll('button')].find(b => b.textContent?.startsWith(en['cohort.run']))!
   await act(async () => inspect.click())
-  expect(driver.inspect).toHaveBeenCalledWith('viewer', run.id)
+  expect(driver.inspect).toHaveBeenCalledWith(run.sessionId, run.id)
   await act(async () => container.querySelector<HTMLButtonElement>('.helios-run-center-detail-close')!.click())
   expect(document.activeElement).toBe(inspect)
   expect(field('cohort.seconds').value).toBe('75')

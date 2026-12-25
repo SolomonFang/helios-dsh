@@ -11,6 +11,10 @@ export function hashInterfaces(endpoints: InterfaceEndpoint[]): string {
   return createHash('sha256').update(JSON.stringify(endpoints)).digest('hex')
 }
 
+export function hashPublishContent(content: string): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
 export function buildFreeze(endpoints: InterfaceEndpoint[], revision: string): ContractFreeze {
   return {
     hash: hashInterfaces(endpoints),
@@ -164,13 +168,19 @@ export interface PublishInput {
   identity?: RunIdentity
   settings: PublishConfig
   language: HeliosLanguage
+  operationId?: string
+  beforeContentHash?: string
+  renderedAt?: string
+  onIntent?: (intent: Pick<PublishRecord, 'operationId' | 'markdown' | 'previous' | 'replaced' | 'revisionBefore' | 'beforeContentHash'>) => void | Promise<void>
 }
 
 function record(status: PublishRecord['status'], input: PublishInput, extra: Partial<PublishRecord> = {}): PublishRecord {
   const hash = hashInterfaces(input.endpoints)
   return {
     status,
+    ...(input.operationId ? { operationId: input.operationId } : {}),
     target: input.target,
+    beforeContentHash: input.beforeContentHash ?? '',
     hash,
     endpoints: input.endpoints.length,
     markdown: '',
@@ -194,24 +204,28 @@ function record(status: PublishRecord['status'], input: PublishInput, extra: Par
  */
 export async function publishInterfaces(input: PublishInput): Promise<PublishRecord> {
   const L = (zh: string, en: string) => pick(input.language, zh, en)
-  if (input.settings.mode === 'off') return record('skipped', input, { reason: L('回写已关闭', 'publishing is off') })
-  if (!input.target) return record('skipped', input, { reason: L('未找到接口文档链接', 'no interface document link') })
-  if (!input.endpoints.length) return record('skipped', input, { reason: L('设计未提供接口契约', 'design returned no interfaces') })
+  let resolvedInput = input
+  const finish = (status: PublishRecord['status'], _input: PublishInput, extra: Partial<PublishRecord> = {}) => record(status, resolvedInput, extra)
+  if (input.settings.mode === 'off') return finish('skipped', input, { reason: L('回写已关闭', 'publishing is off') })
+  if (!input.target) return finish('skipped', input, { reason: L('未找到接口文档链接', 'no interface document link') })
+  if (!input.endpoints.length) return finish('skipped', input, { reason: L('设计未提供接口契约', 'design returned no interfaces') })
   const hash = hashInterfaces(input.endpoints)
-  const markdown = renderInterfaces(input.endpoints, input.identity, hash, input.language)
+  const markdown = renderInterfaces(input.endpoints, input.identity, hash, input.language, input.renderedAt)
   if (input.settings.mode === 'preview') {
-    return record('preview', input, { markdown })
+    return finish('preview', input, { markdown })
   }
   const before = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
-  if (before.status !== 'ok') return record('failed', input, { reason: L('读取目标文档失败：', 'could not read the target document: ') + before.reason })
+  if (before.status !== 'ok') return finish('failed', input, { reason: L('读取目标文档失败：', 'could not read the target document: ') + before.reason })
+  const beforeContentHash = hashPublishContent(before.content)
+  resolvedInput = { ...input, beforeContentHash }
   const existing = extractSection(before.content)
   if (existing) {
     const currentHash = /契约 ([0-9a-f]{8})/u.exec(existing)?.[1]
     if (currentHash === hash.slice(0, 8)) {
-      return record('already-written', input, { revisionBefore: before.revision, revisionAfter: before.revision, reason: L('目标文档中的契约已是最新', 'the document already carries this contract') })
+      return finish('already-written', input, { revisionBefore: before.revision, revisionAfter: before.revision, reason: L('目标文档中的契约已是最新', 'the document already carries this contract') })
     }
     if (input.settings.mode !== 'update') {
-      return record('failed', input, {
+      return finish('failed', input, {
         revisionBefore: before.revision,
         revisionAfter: before.revision,
         previous: existing,
@@ -220,9 +234,10 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
     }
     const replaceArgs = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'str_replace', '--doc-format', 'markdown', '--pattern', existing, '--content', markdown]
     if (before.revision) replaceArgs.push('--revision-id', before.revision)
+    await input.onIntent?.({ operationId: input.operationId, markdown, previous: existing, replaced: true, revisionBefore: before.revision, beforeContentHash })
     const replaced = await runProcess(input.settings.cli, replaceArgs, input.settings.timeoutMs)
     if (!replaced.ok || !isOk(replaced.stdout)) {
-      return record('failed', input, {
+      return finish('failed', input, {
         revisionBefore: before.revision,
         previous: existing,
         reason: L('替换旧契约失败：', 'replacing the old section failed: ') + messageOf(replaced.stdout, replaced.stderr),
@@ -231,7 +246,7 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
     const afterReplace = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
     const problems = verify(afterReplace, input.endpoints, hash)
     if (!problems.length) {
-      return record('written', input, {
+      return finish('written', input, {
         markdown,
         previous: existing,
         replaced: true,
@@ -240,7 +255,7 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
       })
     }
     const rollback = await restoreFailedWrite(input, markdown, existing, afterReplace)
-    return record('failed', input, {
+    return finish('failed', input, {
       markdown,
       previous: existing,
       replaced: true,
@@ -252,9 +267,10 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
   }
   const args = ['docs', '+update', '--api-version', 'v2', '--doc', input.target, '--command', 'append', '--doc-format', 'markdown', '--content', markdown]
   if (before.revision) args.push('--revision-id', before.revision)
+  await input.onIntent?.({ operationId: input.operationId, markdown, previous: '', replaced: false, revisionBefore: before.revision, beforeContentHash })
   const update = await runProcess(input.settings.cli, args, input.settings.timeoutMs)
   if (!update.ok || !isOk(update.stdout)) {
-    return record('failed', input, {
+    return finish('failed', input, {
       revisionBefore: before.revision,
       reason: L('写入失败：', 'write failed: ') + messageOf(update.stdout, update.stderr),
     })
@@ -262,18 +278,56 @@ export async function publishInterfaces(input: PublishInput): Promise<PublishRec
   const after = await fetchDoc({ cli: input.settings.cli, timeoutMs: input.settings.timeoutMs }, input.target)
   const problems = verify(after, input.endpoints, hash)
   if (!problems.length) {
-    return record('written', input, {
+    return finish('written', input, {
       markdown,
       revisionBefore: before.revision,
       revisionAfter: after.revision,
     })
   }
   const rollback = await restoreFailedWrite(input, markdown, '', after)
-  return record('failed', input, {
+  return finish('failed', input, {
     markdown,
     revisionBefore: before.revision,
     revisionAfter: rollback.revisionAfter,
     rollback: rollback.record,
     reason: problems.join('；') + '；' + rollback.message,
   })
+}
+
+export async function recoverPublishIntent(intent: PublishRecord, settings: PublishConfig, language: HeliosLanguage): Promise<PublishRecord> {
+  const L = (zh: string, en: string) => pick(language, zh, en)
+  const input: PublishInput = {
+    endpoints: [], target: intent.target, settings, language,
+    ...(intent.operationId ? { operationId: intent.operationId } : {}),
+    beforeContentHash: intent.beforeContentHash,
+    renderedAt: intent.checkedAt,
+  }
+  const failed = (reason: string): PublishRecord => record('failed', input, {
+    ...intent,
+    status: 'failed',
+    reason,
+    checkedAt: new Date().toISOString(),
+  })
+  if (!intent.markdown || !intent.hash || !intent.beforeContentHash) {
+    return failed(L('发布意图不完整，无法确认外部写入结果。请人工核对目标文档；未自动重试或回滚。', 'The publish intent is incomplete. Verify the target document manually; no retry or rollback was attempted.'))
+  }
+  const after = await fetchDoc({ cli: settings.cli, timeoutMs: settings.timeoutMs }, intent.target)
+  if (after.status !== 'ok') {
+    return failed(L('无法读回目标文档，发布结果不明。请恢复读取后人工核对；未自动重试或回滚。', 'The target document could not be read. Verify it manually; no retry or rollback was attempted.'))
+  }
+  const count = after.content.split(PUBLISH_MARKER).length - 1
+  const section = extractSection(after.content)
+  if (count === 1 && section === intent.markdown.trim() && section.includes(intent.hash.slice(0, 8))) {
+    return record('already-written', input, {
+      ...intent,
+      status: 'already-written',
+      revisionAfter: after.revision,
+      reason: L('已读回确认本次契约写入完成，未重复发布。', 'The published contract was verified by read-back; no duplicate write was made.'),
+      checkedAt: new Date().toISOString(),
+    })
+  }
+  if (hashPublishContent(after.content) === intent.beforeContentHash) {
+    return failed(L('读回内容确认本次尚未写入，可由人工重新批准发布。', 'Read-back confirms that no write occurred; a human may approve the publish again.'))
+  }
+  return failed(L('文档已变化或发布结果不明。请人工核对目标文档；未自动重试、覆盖或回滚。', 'The document changed or the publish result is unknown. Verify it manually; no retry, overwrite or rollback was attempted.'))
 }

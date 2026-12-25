@@ -46,7 +46,10 @@ function center(labels: Record<HeliosKey, string> = en) {
   const panel = () => container.querySelector<HTMLElement>(`section[aria-label="${t('effort.title')}"]`)!
   const button = (key: HeliosKey) => [...panel().querySelectorAll('button')].find(button => button.textContent === t(key))!
   const click = (key: HeliosKey) => act(async () => button(key).click())
-  const detail = () => act(async () => container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!.click())
+  const detail = async () => {
+    await act(async () => container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.helios-pilot-records button')?.click())
+  }
   const open = async () => { await render(); await detail(); await click('effort.title') }
   const category = (value: string) => act(async () => {
     const select = panel().querySelector('select')!

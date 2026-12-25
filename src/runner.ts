@@ -15,7 +15,7 @@ import { userRoleSchema, workflowDefinitionSchema, RepositoryTarget, RunSnapshot
 import { RunCenterItem } from './format.js'
 import { RequirementIdentityInput } from './identity.js'
 import { runGitResult } from './git.js'
-import { checkWorkspace } from './start-check.js'
+import { checkWorkspace, diagnoseWorkspace } from './start-check.js'
 import type { WorkspaceBranchesState } from './start-check-schema.js'
 import { normalizeUserRole } from './roles.js'
 import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirementsStage, isReviewStage, isTestingStage, runStageKind } from './stage-kind.js'
@@ -249,11 +249,13 @@ export class HeliosService extends TypertRemoteService {
     const workspace = sessionCwd(this.ctx, agent)
     const isolation = !(this.options.isolationEnabled?.() ?? true) ? 'off' : this.options.isolationRequired?.() ? 'required' : 'optional'
     let configuration: WorkspaceBranchesState['configuration'] = 'invalid'
+    let diagnostics: WorkspaceBranchesState['diagnostics']
     try {
       const config = this.config(agent, workspace)
+      diagnostics = diagnoseWorkspace(config)
       if (config.workflows.default) configuration = config.untrusted.length || config.promptOverrides.length ? 'review' : 'valid'
     } catch { /* Never send YAML, prompt text or parser diagnostics to the composer. */ }
-    return checkWorkspace({ workspace, checkedBranch: baseBranch, isolation, configuration })
+    return checkWorkspace({ workspace, checkedBranch: baseBranch, isolation, configuration, ...(diagnostics ? { diagnostics } : {}) })
   }
 
   /** The workspace captured by a run, or the session's current directory for host-level operations. */
@@ -461,7 +463,7 @@ export class HeliosService extends TypertRemoteService {
     const run = runId ? this.store.get(String(agent.session.id), runId) : this.store.latest(String(agent.session.id))
     if (!run) throw new Error(runId ? `Unknown run: ${runId}` : 'No Helios run in this session.')
     this.parents.set(run.id, agent)
-    this.approvals.recoverInterruptedPublish(agent, run)
+    await this.approvals.recoverInterruptedPublish(agent, run)
     if (!this.store.foreignIntegrationActive(run) && reconcileInterruptedIntegration(run, this.delivery.hasActiveFix(run.id))) this.store.save(agent, run)
     const deliveryToken = deliveryTokenFor(run)
     if (deliveryToken) run.deliveryToken = deliveryToken
@@ -539,8 +541,11 @@ export class HeliosService extends TypertRemoteService {
 
   async inspectRun(agent: Agent, runId: string): Promise<RunSnapshot> {
     if (!isRootAgent(this.ctx, agent)) throw new Error('Nested agents cannot access Helios runs.')
-    const run = this.store.getGlobal(runId)
-    if (!run) throw new Error(`Unknown run: ${runId}`)
+    const global = this.store.getGlobal(runId)
+    if (!global) throw new Error(`Unknown run: ${runId}`)
+    const run = global.sessionId === String(agent.session.id)
+      ? await this.serialized(agent, () => this.read(agent, runId))
+      : global
     const token = approvalTokenFor(run)
     if (token) run.approvalToken = token
     else delete run.approvalToken

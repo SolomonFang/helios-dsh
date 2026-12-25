@@ -1,5 +1,5 @@
 import { AfterSidebarOpen } from './sidebar-diff.js'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
 import type { ActivityPage } from '../activity.js'
@@ -8,7 +8,7 @@ import { actionLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
-import { canDeleteRun, claimRunNotification, conciseTaskLabel, groupRuns, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, sameRunCenterItems, shouldPollRunCenter } from './run-center-logic.js'
+import { canDeleteRun, claimRunNotification, groupRuns, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, runCenterTitle, sameRunCenterItems, shouldPollRunCenter, workspaceDisplayLabels } from './run-center-logic.js'
 import { DeleteConfirmation } from './delete-confirmation.js'
 import { recoveryDraftKey } from '../stage-recovery.js'
 import { acceptedCommandError, isAcceptedCommandError } from './command-result.js'
@@ -167,9 +167,18 @@ export function RunCenterView(props: CenterProps) {
 
 type View = 'all' | 'attention' | 'evaluation'
 
+function PilotRecords({ initiallyOpen, label, children }: { initiallyOpen: boolean; label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(initiallyOpen)
+  return <section className="helios-pilot-records">
+    <button type="button" className="helios-link-button" aria-expanded={open} onClick={() => setOpen(value => !value)}>{label}</button>
+    {open && <div className="helios-details-body">{children}</div>}
+  </section>
+}
+
 function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: CenterProps) {
   const [view, setView] = useState<View>('all')
-  const evaluating = view === 'evaluation'
+  const evaluationAvailable = Boolean(driver.pilot || driver.cohort || driver.dueReviews)
+  const evaluating = evaluationAvailable && view === 'evaluation'
   const attention = view === 'attention'
   const [advanced, setAdvanced] = useState(false)
   const catalogReady = useRef(false)
@@ -197,6 +206,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
   const [inspecting, setInspecting] = useState('')
   const [unconfirmedId, setUnconfirmedId] = useState('')
   const unconfirmedRef = useRef('')
+  const unconfirmedSessionRef = useRef('')
   const unconfirmedDeleteRef = useRef('')
   const [workspace, setWorkspace] = useState('')
   const [repository, setRepository] = useState('')
@@ -242,6 +252,13 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
   }, [store])
 
   useEffect(() => {
+    if (!evaluationAvailable && view === 'evaluation') {
+      setConfirmation(undefined)
+      setView('all')
+    }
+  }, [evaluationAvailable, view])
+
+  useEffect(() => {
     if (evaluating) return
     setLoading(true)
     setConfirmation(undefined)
@@ -264,7 +281,8 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     if (requirementId.trim()) query.requirementId = requirementId.trim()
     if (iterationId.trim()) query.iterationId = iterationId.trim()
     if (searchQuery.trim()) query.search = searchQuery.trim()
-    const openId = detailIdRef.current
+    const visibleDetailId = detailIdRef.current
+    const openId = visibleDetailId ?? unconfirmedRef.current
     const openSeq = inspectSeq.current
     // Keep the global badge, explicit detail and opted-in background notifications
     // live. Never poll a hidden filtered list or a report.
@@ -290,8 +308,11 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
       || currentDetail.writeVersion !== catalogDetail.writeVersion
     const shouldInspect = !!openId && (forceDetail || !currentDetail || currentDetail.run.id !== openId || !catalogDetail
       || versionChanged || unconfirmedRef.current === openId)
+    const ownerSessionId = visibleDetailId
+      ? catalogDetail?.sessionId ?? currentDetail?.run.sessionId ?? sessionId
+      : unconfirmedSessionRef.current || catalogDetail?.sessionId || sessionId
     const detailResult: PromiseSettledResult<RunSnapshot | undefined> = shouldInspect
-      ? (await Promise.allSettled([driver.inspect(sessionId, openId)]))[0]!
+      ? (await Promise.allSettled([driver.inspect(ownerSessionId, openId)]))[0]!
       : { status: 'fulfilled', value: undefined }
     if (current !== generation.current) return undefined
     setLoading(false)
@@ -316,7 +337,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
       setConfirmation(undefined)
       setError(describeError(t, listResult.status === 'rejected' ? listResult.reason : catalogResult.status === 'rejected' ? catalogResult.reason : new Error('run center refresh failed')))
     }
-    const detailStillCurrent = openSeq === inspectSeq.current && detailIdRef.current === openId
+    const detailStillCurrent = visibleDetailId === openId && openSeq === inspectSeq.current && detailIdRef.current === openId
     if (detailResult.status === 'fulfilled') {
       if (detailResult.value && detailStillCurrent) {
         openDetail(detailResult.value)
@@ -351,6 +372,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
       && (!openId || detailResult.status === 'fulfilled')
     if (refreshed && openId && unconfirmedRef.current === openId) {
       unconfirmedRef.current = ''
+      unconfirmedSessionRef.current = ''
       setUnconfirmedId('')
       setActions(current => { const next = new Map(current); next.delete(openId); return next })
     }
@@ -480,11 +502,13 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     const current = ++inspectSeq.current
     setInspecting(runId)
     try {
-      const next = await driver.inspect(sessionId, runId)
+      const ownerSessionId = catalog.find(run => run.id === runId)?.sessionId ?? runs.find(run => run.id === runId)?.sessionId ?? sessionId
+      const next = await driver.inspect(ownerSessionId, runId)
       if (current !== inspectSeq.current || (trigger && !trigger.isConnected)) return
       openDetail(next)
       if (unconfirmedRef.current === runId) {
         unconfirmedRef.current = ''
+        unconfirmedSessionRef.current = ''
         setUnconfirmedId('')
         updateAction(runId)
       }
@@ -495,7 +519,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     } finally {
       if (current === inspectSeq.current) setInspecting('')
     }
-  }, [driver, openDetail, sessionId, t])
+  }, [catalog, driver, openDetail, runs, sessionId, t])
 
   function changeView(next: View) {
     if (view === next) return
@@ -526,7 +550,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     const action = 'delete'
     const request = Symbol(item.id)
     requests.current.set(item.id, request)
-    const task = conciseTaskLabel(item.task)
+    const task = runCenterTitle(item)
     const actionText = actionLabel(t, action)
     updateAction(item.id, { action, state: 'pending', message: t('center.actions.pending', { action: actionText, task }) })
     try {
@@ -553,6 +577,8 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
   }, [])
   const workspaces = catalogMeta.workspaces
   const repositories = catalogMeta.repositories
+  const workspaceLabels = useMemo(() => workspaceDisplayLabels(workspaces), [workspaces])
+  const repositoryLabels = useMemo(() => workspaceDisplayLabels(repositories), [repositories])
   const detailExecute = useCallback(async (targetSessionId: string, command: string) => {
     // A multi-command card may continue after its dialog was replaced. Never
     // retarget that continuation to the newly opened run.
@@ -565,11 +591,12 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     try {
       await withPilotRefresh('detail', () => driver.execute(targetSessionId, commandWithRunId(command, openId)))
       if (requests.current.get(openId) !== request) return
+      unconfirmedRef.current = openId
+      unconfirmedSessionRef.current = targetSessionId
+      setUnconfirmedId(openId)
       const refreshed = await latestRefresh.current(true)
       if (requests.current.get(openId) === request) {
-        if (refreshed !== true && detailIdRef.current === openId) {
-          unconfirmedRef.current = openId
-          setUnconfirmedId(openId)
+        if (refreshed !== true) {
           updateAction(openId, { action: 'detail', state: 'pending', message: t('center.error.acceptedRefresh') })
           throw acceptedCommandError(t('center.error.acceptedRefresh'))
         }
@@ -641,7 +668,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
         <div className="helios-run-center-scope" role="group" aria-label={t('center.views')}>
           <button type="button" aria-pressed={attention} onClick={() => changeView('attention')}>{t('center.filters.attention')}</button>
           <button type="button" aria-pressed={view === 'all'} onClick={() => changeView('all')}>{t('center.filters.all')}</button>
-          {(driver.pilot || driver.cohort || driver.dueReviews) && <button type="button" aria-pressed={evaluating} onClick={() => changeView('evaluation')}>{t('center.eval.title')}</button>}
+          {evaluationAvailable && <button type="button" aria-pressed={evaluating} onClick={() => changeView('evaluation')}>{t('center.eval.title')}</button>}
         </div>
         <div className="helios-run-center-metrics">
           {countError ? <span role="alert">{t('center.header.countUnavailable', { message: countError })}</span>
@@ -652,14 +679,14 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
       </div>
 
       {detailError && !detail ? <div role="alert" className="helios-notice helios-run-center-error" style={{ color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
-      <Evaluation active={evaluating} sessionId={sessionId} driver={driver} dataVersion={pilotVersion} t={t}
-        workspaces={workspaces} catalog={catalog} link={{ inspect, inspecting }} />
+      {evaluationAvailable && <Evaluation active={evaluating} sessionId={sessionId} driver={driver} dataVersion={pilotVersion} t={t}
+        workspaces={workspaces} catalog={catalog} link={{ inspect, inspecting }} />}
 
       {!evaluating && <>
       <section className="helios-run-center-filters" aria-label={t('center.filters.label')}>
         <input type="search" aria-label={t('center.filters.search')} placeholder={t('center.filters.searchPlaceholder')} value={search} onChange={event => setSearch(event.currentTarget.value)} />
         <select aria-label={t('center.filters.workspace')} value={workspace} onChange={event => setWorkspace(event.target.value)}>
-          <option value="">{t('center.filters.workspaceAll')}</option>{workspaces.map(value => <option key={value} value={value}>{value}</option>)}
+          <option value="">{t('center.filters.workspaceAll')}</option>{workspaces.map(value => <option key={value} value={value} title={value}>{workspaceLabels.get(value) ?? value}</option>)}
         </select>
         <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(open => !open)}>
           {t('center.filters.more')}{advancedCount > 0 ? ` · ${advancedCount}` : ''}<Icon name="chevron" size={13} style={{ transform: advanced ? 'rotate(90deg)' : undefined }} />
@@ -673,7 +700,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
             {(['queued', 'running', 'waiting_approval', 'paused', 'completed', 'cancelled', 'failed'] as RunStatus[]).map(value => <option key={value} value={value}>{statusLabel(t, value)}</option>)}
           </select>
           <select aria-label={t('center.filters.repository')} value={repository} onChange={event => setRepository(event.target.value)}>
-            <option value="">{t('center.filters.repositoryAll')}</option>{repositories.map(value => <option key={value} value={value}>{value}</option>)}
+            <option value="">{t('center.filters.repositoryAll')}</option>{repositories.map(value => <option key={value} value={value} title={value}>{repositoryLabels.get(value) ?? value}</option>)}
           </select>
         </div>}
       </section>
@@ -715,13 +742,15 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
 
       {detail ? (
         <div className="helios-run-center-detail-backdrop" role="presentation" onClick={closeDetail}>
-          <div ref={detailRef} className="helios-run-center-detail" role="dialog" aria-modal="true" aria-label={t('center.detail.taskLabel', { task: detail.task })} tabIndex={-1} onClick={event => event.stopPropagation()}>
+          <div ref={detailRef} className="helios-run-center-detail" role="dialog" aria-modal="true" aria-label={t('center.detail.taskLabel', { task: runCenterTitle({ task: detail.task, title: detail.identity?.title ?? '' }) })} tabIndex={-1} onClick={event => event.stopPropagation()}>
             <button type="button" className="helios-run-center-detail-close" aria-label={t('center.detail.close')} onClick={closeDetail}><Icon name="x" size={16} /></button>
             {detailError ? <div role="alert" className="helios-notice" style={{ clear: 'both', margin: '12px 16px 0', color: theme.warning, borderColor: tone(theme.warning, 20), background: tone(theme.warning, 6) }}><Icon name="alert" size={15} /><span>{t('center.error.detail', { message: detailError })}</span></div> : null}
-            {driver.effort && <EffortPanel key={JSON.stringify([sessionId, detail.id])} sessionId={sessionId} runId={detail.id} updatedAt={detail.updatedAt}
-              load={(id, query) => withPilotRefresh(query.action, () => driver.effort!(id, query))} t={t} />}
-            {driver.quality && detail.deliveryState === 'applied' && <QualityPanel key={JSON.stringify(['quality', sessionId, detail.id])} sessionId={sessionId} runId={detail.id} initiallyOpen={evaluating}
-              load={(id, query) => withPilotRefresh(query.action, () => driver.quality!(id, query))} t={t} />}
+            {(driver.effort || (driver.quality && detail.deliveryState === 'applied')) && <PilotRecords key={detail.id} initiallyOpen={evaluating} label={t('center.detail.pilotRecords')}>
+              {driver.effort && <EffortPanel key={JSON.stringify([sessionId, detail.id])} sessionId={sessionId} runId={detail.id} updatedAt={detail.updatedAt}
+                load={(id, query) => withPilotRefresh(query.action, () => driver.effort!(id, query))} t={t} />}
+              {driver.quality && detail.deliveryState === 'applied' && <QualityPanel key={JSON.stringify(['quality', sessionId, detail.id])} sessionId={sessionId} runId={detail.id} initiallyOpen={evaluating}
+                load={(id, query) => withPilotRefresh(query.action, () => driver.quality!(id, query))} t={t} />}
+            </PilotRecords>}
             <AfterSidebarOpen.Provider value={closeDetail}><HeliosRunCardContent
               key={detail.id}
               run={detail}

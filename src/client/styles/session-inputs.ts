@@ -1,7 +1,7 @@
 export const sessionInputStyles = `
 /* Role and base branch ride the composer tool row beside the power mode
-   selection, so they keep that row's ghost-chip geometry: 28px tall, radius
-   sm, transparent until hover, one 16px glyph plus a 13px value. */
+   selection, using its desktop ghost-chip geometry: 28px tall, radius sm,
+   transparent until hover, one 16px glyph plus a 13px value. */
 .helios-start-tools {
   display: flex;
   align-items: center;
@@ -139,6 +139,22 @@ export const sessionInputStyles = `
   padding: 6px 12px;
   background: var(--dsw-alias-bg-layer-2);
 }
+.helios-start-diagnostics {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  padding-top: 12px;
+}
+.helios-start-diagnostics h3 {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+}
+.helios-start-diagnostics p {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.helios-start-diagnostic-row {
+  display: contents;
+}
 /* The composer row collapses labels (PermissionSelect's own @container rule)
    before it wraps; the Helios chips narrow in the same order instead of
    pushing the model selector onto a second line. */
@@ -170,6 +186,14 @@ export const sessionInputStyles = `
   }
   .helios-start-select {
     max-width: 96px;
+  }
+}
+@media (max-width: 560px) {
+  .helios-start-chip,
+  .helios-start-check,
+  .helios-start-select {
+    height: 44px;
+    min-height: 44px;
   }
 }
 `

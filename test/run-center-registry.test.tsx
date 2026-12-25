@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver } from '../src/client/run-center.js'
 import { ProjectRegistryEditor } from '../src/client/project-registry.js'
+import { ConfiguredRunCenter } from '../src/client/index.js'
+import type { HeliosSettingsValue } from '../src/client/settings.js'
 import type { HeliosTranslate } from '../src/client/copy.js'
 import { en, type HeliosKey } from '../src/client/locales/index.js'
 import { runCenterItem } from '../src/format.js'
@@ -65,7 +67,7 @@ it('loads the journal only after opening history, through the viewing session', 
   } })
   await render('viewer')
   await act(async () => container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!.click())
-  expect(driver.inspect).toHaveBeenCalledTimes(1)
+  expect(driver.inspect).toHaveBeenCalledWith('original', run.id)
   expect(driver.query).toHaveBeenCalledTimes(1)
   expect(driver.activity).not.toHaveBeenCalled()
   await act(async () => {
@@ -96,11 +98,16 @@ it('lists blockers first and keeps filtered matches distinct from the global att
   const first = primary('Approve').closest('article')!
   expect(first.textContent).toContain(t('status.waiting_approval'))
   expect(first.textContent).toContain(t('center.reason.reviewApproval'))
+  const cardOrder = [...first.children].map(child => child.className)
+  expect(cardOrder.indexOf('helios-run-center-card-title')).toBeLessThan(cardOrder.indexOf('helios-run-center-card-reason'))
+  expect(cardOrder.indexOf('helios-run-center-card-reason')).toBeLessThan(cardOrder.indexOf('helios-run-center-card-actions'))
+  expect(cardOrder.indexOf('helios-run-center-card-actions')).toBeLessThan(cardOrder.indexOf('helios-run-center-card-context'))
   expect(first.textContent).toContain(t('center.item.risk', { level: 'L4' }))
   expect(first.querySelector('time')?.dateTime).toBe('2026-11-30T11:00:00.000Z')
   expect(first.querySelector('time')?.textContent).toContain('Waiting')
   expect(primary('Failed').textContent).toBe(t('card.inspectBlock'))
-  expect(primary('Failed').closest('article')!.textContent).toContain('check timed out')
+  expect(primary('Failed').closest('article')!.textContent).toContain(t('center.reason.inspectBlock'))
+  expect(primary('Failed').closest('article')!.textContent).not.toContain('check timed out')
   await click(t('center.filters.attention'))
   expect(driver.query).toHaveBeenLastCalledWith('main', {}, false)
   expect(driver.query).toHaveBeenCalledTimes(2)
@@ -111,7 +118,26 @@ it('lists blockers first and keeps filtered matches distinct from the global att
   expect(labels()).toEqual(['Approve', 'Failed', 'Develop', 'History'])
   await act(async () => primary('Approve').click())
   expect(driver.execute).not.toHaveBeenCalled()
-  expect(driver.inspect).toHaveBeenCalledWith('main', submit.id)
+  expect(driver.inspect).toHaveBeenCalledWith(submit.sessionId, submit.id)
+})
+
+it('shows a concise structured title in the list and preserves the raw task and diagnostics in details', async () => {
+  const run = makeRun({
+    task: 'Raw requirement with a long explanation', status: 'failed', error: 'raw diagnostic',
+    identity: { requirementId: 'er-1002', iterationId: '260100', title: 'Invoice display', baselineCandidates: [], warnings: [] },
+  })
+  const { driver, render } = center([], vi.fn())
+  vi.mocked(driver.query).mockResolvedValue({ runs: [runCenterItem(run)] })
+  vi.mocked(driver.inspect).mockResolvedValue(run)
+  await render('main')
+  const item = primary('Invoice display').closest('article')!
+  expect(item.textContent).toContain('Invoice display')
+  expect(item.textContent).not.toContain('Raw requirement with a long explanation')
+  expect(item.textContent).not.toContain('raw diagnostic')
+  await act(async () => primary('Invoice display').click())
+  expect(container.querySelector('[role=dialog]')?.textContent).toContain('Raw requirement with a long explanation')
+  expect(container.querySelector('[role=dialog]')?.textContent).toContain('raw diagnostic')
+  expect(container.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe(t('center.detail.taskLabel', { task: 'Invoice display' }))
 })
 
 it('isolates list filters, hides dormant controls and ignores a delayed detail after switching views', async () => {
@@ -150,6 +176,45 @@ it('isolates list filters, hides dormant controls and ignores a delayed detail a
   expect(driver.query).toHaveBeenCalledWith('main', { workspace: '/work', status: 'completed' }, false)
   expect(container.querySelector('[role=dialog]')).toBeNull()
   expect(container.querySelector('.helios-evaluation-tools')).toBeNull()
+})
+
+it('mounts evaluation tools only for an enabled profile and unmounts them when disabled', async () => {
+  const value: HeliosSettingsValue = {
+    autoDispatch: false, evaluationTools: false, worktreeIsolation: true, requireWorktreeIsolation: true,
+    language: 'auto', maxConcurrentRuns: 2, repositoryRoots: '', projectRegistry: '',
+    requirementsPrompt: '', designPrompt: '', developmentPrompt: '', reviewPrompt: '', testingPrompt: '', conflictFixPrompt: '',
+    requirementsEnabled: undefined, designEnabled: undefined, developmentEnabled: undefined, reviewEnabled: undefined, testingEnabled: undefined,
+  }
+  let snapshot = { status: 'ready' as const, writable: true, value }
+  const listeners = new Set<() => void>()
+  const form = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  } as unknown as ComponentProps<typeof ConfiguredRunCenter>['form']
+  const driver: RunCenterDriver = {
+    execute: vi.fn(), query: vi.fn(async () => ({ runs: [] })), inspect: vi.fn(), attentionCount: vi.fn(async () => 0),
+    pilot: vi.fn(), effort: vi.fn(), quality: vi.fn(), dueReviews: vi.fn(), cohort: vi.fn(),
+  }
+  const store = new RunCenterStore()
+  await act(async () => root.render(<ConfiguredRunCenter form={form} sessionId="main" driver={driver} store={store} t={t} />))
+  const evaluationButton = () => [...container.querySelectorAll('button')].find(item => item.textContent === t('center.eval.title'))
+  expect(evaluationButton()).toBeUndefined()
+  expect(container.querySelector('.helios-evaluation-tools')).toBeNull()
+
+  await act(async () => {
+    snapshot = { ...snapshot, value: { ...snapshot.value, evaluationTools: true } }
+    for (const listener of listeners) listener()
+  })
+  await act(async () => evaluationButton()!.click())
+  expect(container.querySelector('.helios-evaluation-tools')).not.toBeNull()
+
+  await act(async () => {
+    snapshot = { ...snapshot, value: { ...snapshot.value, evaluationTools: false } }
+    for (const listener of listeners) listener()
+  })
+  expect(evaluationButton()).toBeUndefined()
+  expect(container.querySelector('.helios-evaluation-tools')).toBeNull()
+  expect([...container.querySelectorAll('button')].find(item => item.textContent === t('center.filters.all'))?.getAttribute('aria-pressed')).toBe('true')
 })
 
 it('skips unchanged details by write version and rereads when only the version changes', async () => {
@@ -191,7 +256,7 @@ it.each([true, false])('opens baseline details rather than resuming, including p
   await render('main')
   expect(primary('Baseline').textContent).toBe(t('action.reviewBaseline'))
   await act(async () => primary('Baseline').click())
-  expect(driver.inspect).toHaveBeenCalledWith('main', run.id)
+  expect(driver.inspect).toHaveBeenCalledWith(run.sessionId, run.id)
   expect(driver.execute).not.toHaveBeenCalled()
   const refresh = [...container.querySelectorAll('[role=dialog] button')].find(btn => btn.textContent === t('card.baseline.refresh')) as HTMLButtonElement
   await act(async () => refresh.click())
@@ -245,9 +310,13 @@ it('shows capped results and uses complete filter dimensions', async () => {
   vi.mocked(driver.query).mockResolvedValue({ runs: [runCenterItem(run)], total: 501, truncated: true, workspaces: ['/old'], repositories: ['/old-repo'] })
   await render('main')
   expect(container.textContent).toContain(t('center.overview.truncated', { shown: 1, total: 501 }))
-  expect(container.querySelector('select')?.textContent).toContain('/old')
+  const workspaceOption = container.querySelector<HTMLOptionElement>('option[value="/old"]')!
+  expect(workspaceOption.textContent).toBe('old')
+  expect(workspaceOption.title).toBe('/old')
   await act(async () => container.querySelector<HTMLButtonElement>('.helios-run-center-filters > button')!.click())
-  expect(container.textContent).toContain('/old-repo')
+  const repositoryOption = container.querySelector<HTMLOptionElement>('option[value="/old-repo"]')!
+  expect(repositoryOption.textContent).toBe('old-repo')
+  expect(repositoryOption.title).toBe('/old-repo')
 })
 
 it('locks all registry changes during save, keeps rejected drafts and releases locks for retry', async () => {

@@ -5,6 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { REQUIRED_ENDS } from '../src/coverage.js'
+import { hashInterfaces, hashPublishContent, renderInterfaces } from '../src/publish.js'
 import { HeliosService } from '../src/runner.js'
 import { approveProjectConfig, startTestRun } from './helpers.js'
 
@@ -154,6 +155,34 @@ describe('design approval publishing', () => {
     expect(waiting.publish?.status).toBe('failed')
     expect(waiting.approvalHistory).toEqual([])
     expect(waiting.contractFreeze).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('recovers a post-write interruption by read-back without approving or publishing twice', async () => {
+    const started = await startTestRun(service, agent, '需求：https://example.feishu.cn/docx/prd')
+    const waiting = await waitForDesign(started.id)
+    const output = waiting.stages.design!.history.at(-1)!.output!
+    const markdown = renderInterfaces(output.interfaces!, waiting.identity, hashInterfaces(output.interfaces!), 'zh', '2026-12-01T00:00:00.000Z')
+    const before = state()
+    const operationId = '00000000-0000-4000-8000-000000000097'
+    waiting.publish = {
+      status: 'publishing', operationId, target: 'https://example.feishu.cn/docx/iface',
+      beforeContentHash: hashPublishContent(before.content), revisionBefore: String(before.revision), revisionAfter: '',
+      hash: hashInterfaces(output.interfaces!), endpoints: output.interfaces!.length, markdown, previous: '', replaced: false,
+      reason: '', checkedAt: '2020-01-01T00:00:00.000Z',
+    }
+    service.store.save(agent, waiting)
+    writeFileSync(statePath, JSON.stringify({ ...before, content: `${before.content}\n${markdown}`, revision: before.revision + 1, updates: before.updates + 1 }))
+
+    const recovered = await service.inspectRun(agent, started.id)
+    expect(recovered.publish).toMatchObject({ status: 'already-written', operationId, revisionAfter: '2' })
+    expect(recovered.approvalHistory).toEqual([])
+    expect(recovered.contractFreeze).toBeUndefined()
+    expect(state().updates).toBe(1)
+    const token = (await service.inspectRun(agent, started.id)).approvalToken!
+    const approved = await service.approve(agent, started.id, undefined, token)
+    expect(approved.approvalHistory.map(decision => decision.stage)).toEqual(['design'])
+    expect(approved.publish?.status).toBe('already-written')
+    expect(state().updates).toBe(1)
   })
 
   it.skipIf(process.platform === 'win32')('blocks competing controls until publishing and approval commit together', async () => {

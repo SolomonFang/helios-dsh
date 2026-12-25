@@ -111,6 +111,39 @@ describe('run card DOM interactions', () => {
     expect(container.textContent).toContain(t('status.completed'))
   })
 
+  it('keeps feedback enabled and focused during background snapshot refreshes', async () => {
+    vi.useFakeTimers()
+    try {
+      const run = waitingRun()
+      let finishRefresh!: (value: typeof run) => void
+      const inspect = vi.fn()
+        .mockResolvedValueOnce(run)
+        .mockImplementationOnce(() => new Promise<typeof run>(resolve => { finishRefresh = resolve }))
+      await render(createElement(HeliosRunCard, {
+        node: { data: { runId: run.id } }, execute: vi.fn(), inspect, sessionId: run.sessionId, t,
+      } as never))
+      await act(async () => { await Promise.resolve() })
+      await click(button(t('card.decide')))
+      const field = container.querySelector<HTMLTextAreaElement>('textarea')!
+      await change(field, 'Keep editing')
+      field.focus()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+
+      expect(inspect).toHaveBeenCalledTimes(2)
+      expect(field.disabled).toBe(false)
+      expect(document.activeElement).toBe(field)
+      await act(async () => {
+        finishRefresh({ ...run, updatedAt: '2026-12-25T00:00:00.000Z' })
+        await Promise.resolve()
+      })
+      expect(field.value).toBe('Keep editing')
+      expect(document.activeElement).toBe(field)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('surfaces a stale refresh failure and disables further actions', async () => {
     const run = makeRun({ status: 'running' })
     const inspect = vi.fn()
@@ -136,6 +169,22 @@ describe('run card DOM interactions', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(t('center.error.remoteUnavailable'))
   })
 
+  it('removes duplicate navigation while keeping stage artifacts selectable', async () => {
+    const run = makeRun({ status: 'running', currentStage: 'development' })
+    await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(), t }))
+
+    expect(container.querySelector('.helios-run-details > nav')).toBeNull()
+    expect(container.querySelector('.helios-delivery-overview')).not.toBeNull()
+    expect(container.querySelector('.helios-stage-list')).not.toBeNull()
+
+    const design = [...container.querySelectorAll<HTMLButtonElement>('.helios-stage')]
+      .find(item => item.getAttribute('aria-label')?.startsWith(`${t('stage.design')} `))!
+    await click(design)
+
+    expect(design.getAttribute('aria-pressed')).toBe('true')
+    expect(container.querySelector('.helios-output')?.getAttribute('aria-label')).toBe(t('card.output.aria', { stage: t('stage.design') }))
+  })
+
   it('renders Markdown through the host Factory and displays finding code excerpts', async () => {
     const run = waitingRun()
     const output = run.stages.design!.history[0]!.output!
@@ -143,6 +192,8 @@ describe('run card DOM interactions', () => {
     output.findings = [{ severity: 'high', message: 'Zero divisor returns NaN', file: 'src/a.ts', line: 42, code: 'return total / count' }]
     const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-markdown"><h1>Approved design</h1><code>{props.text}</code></div>)
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} renderFactorySlot={factory as unknown as RenderFactorySlot} />)
+    expect(container.querySelector('.helios-output')).toBeNull()
+    await click(button(t('card.plan')))
     expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', { text: output.artifact, running: false }, { fallback: expect.anything() })
     expect(container.querySelector('.helios-markdown .host-markdown h1')?.textContent).toBe('Approved design')
     expect(container.querySelector('.helios-markdown')?.getAttribute('role')).toBe('region')
@@ -181,6 +232,7 @@ describe('run card DOM interactions', () => {
       { severity: 'high', message: 'high fourth', file: 'src/h2.ts', line: 4, code: 'high2()' },
     ]
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} />)
+    await click(button(t('card.plan')))
     const visibleList = [...container.querySelectorAll('.helios-finding-list')].find(list => !list.classList.contains('helios-details-body'))!
     const visible = [...visibleList.children]
     expect(visible[0]?.textContent).toContain('critical third')
@@ -219,7 +271,9 @@ describe('run card DOM interactions', () => {
     expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('Implement the V2 request')
     expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('AC-001')
     expect(decision.querySelector('.helios-decision-after')).not.toBeNull()
-    expect(decision.querySelector('.helios-decision-quicklinks')).not.toBeNull()
+    expect([...container.querySelectorAll('.helios-run-workspace button')].map(item => item.textContent)).toEqual([
+      t('card.workspace.decision'), t('card.plan'), t('card.code'), t('card.acceptance'), t('card.log'),
+    ])
     const expand = decision.querySelector<HTMLDetailsElement>('.helios-decision-expand')!
     expect(expand.open).toBe(false)
     expect(expand.querySelector('summary')?.textContent).toBe(t('decision.details', { count: 1 }))
@@ -252,11 +306,25 @@ describe('run card DOM interactions', () => {
     await click(button(t('decision.back')))
     expect(button(t('card.approve.continue')).disabled).toBe(true)
     await render(<HeliosRunCardContent run={{ ...run, approvalToken: 'next' }} t={t} execute={execute} />)
-    await click(button(t('decision.back')))
     expect(container.textContent).toContain(t('card.approval.reviewAgain'))
     await click(button(t('card.output.backToLatest')))
     expect(button(t('card.approve.continue')).disabled).toBe(false)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('labels clarification regeneration explicitly and preserves the versioned Host command', async () => {
+    const run = waitingRun()
+    run.clarifications = [{ id: 'CL-1', question: 'Which?', options: ['a', 'b'], default: 'a', status: 'assumed', answer: '' }]
+    const execute = vi.fn(async () => {})
+    const onRefresh = vi.fn(async () => {})
+    await render(<HeliosRunCardContent {...{ run, t, execute, onRefresh }} />)
+    expect(button(t('card.clarify.confirm')).textContent).toBe(t('card.clarify.confirm'))
+    await change(container.querySelector('section.helios-preflight select')!, 'b')
+    expect(button(t('card.approve.continue')).disabled).toBe(true)
+    await click(button(t('card.clarify.rework')))
+    expect(execute).toHaveBeenCalledWith(run.sessionId, `/helios clarify --run ${run.id} --confirm design-v1 --rework {"CL-1":"b"}`)
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
   })
 
   it('links to actual checks and change evidence, then restores the same approval without submitting', async () => {
@@ -279,17 +347,17 @@ describe('run card DOM interactions', () => {
     expect(decision.textContent).toContain(t('decision.pending'))
     expect(decision.textContent).toContain('+1 −1')
     expect(container.textContent).not.toContain(t('card.integration.fastForward'))
-    expect(button(t('card.approve.complete')).compareDocumentPosition(container.querySelector('.helios-output')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(button(t('card.approve.complete'))).toBeDefined()
+    expect(container.querySelector('.helios-output')).toBeNull()
     await click(button(t('decision.compare', { from: 1, to: 2 })))
     expect(decision.querySelector('ins')?.textContent).toContain('version 2')
     await click(button(t('card.acceptance')))
     expect(document.activeElement?.closest('details[open]')?.textContent).toContain('npm test')
     await click(button(t('card.code')))
     expect(document.activeElement?.querySelector('.helios-changes')).not.toBeNull()
-    await click(decision.querySelector<HTMLButtonElement>('.helios-decision-links button')!)
     expect(container.textContent).not.toContain(t('card.approve.complete'))
     await click(button(t('decision.back')))
-    expect(document.activeElement).toBe(decision.parentElement)
+    expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
     expect(button(t('card.approve.complete')).disabled).toBe(false)
     expect(execute).not.toHaveBeenCalled()
   })
@@ -346,7 +414,7 @@ describe('run card DOM interactions', () => {
     await click(button(t('card.acceptance')))
     expect(container.textContent).not.toContain(t('card.approve.continue'))
     expect(container.textContent).toContain(t('card.noSteps'))
-    await click(button(t('card.plan')))
+    await click(button(t('card.workspace.decision')))
     expect(button(t('card.approve.continue')).disabled).toBe(false)
     await click(button(t('card.acceptance')))
     await click(button(t('decision.back')))
@@ -432,6 +500,7 @@ describe('run card DOM interactions', () => {
     run.stages.design!.history.push({ ...run.stages.design!.history[0]!, attempt: 2 })
     await render(createElement(HeliosRunCardContent, { run, execute, t }))
     await change(container.querySelector('textarea')!, 'old draft')
+    await click(button(t('card.plan')))
     await change(container.querySelector<HTMLSelectElement>(`select[aria-label="${t('card.output.selectAttempt')}"]`)!, '1')
     expect(container.textContent).not.toContain(t('card.approve.continue'))
     expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
@@ -484,12 +553,14 @@ describe('run card DOM interactions', () => {
       deliveryBranch: 'helios-demo', sourceBranch: 'refs/heads/release/260100',
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
+    await click(button(t('card.log')))
     const text = container.textContent ?? ''
     expect(text).toContain('User role')
     expect(text).toContain('Frontend')
     expect(text).toContain('Base branch')
     expect(text).toContain('release/260100')
-    expect(text).toContain('Based on branch release/260100')
+    await click(button(t('card.code')))
+    expect(container.textContent).toContain('Based on branch release/260100')
   })
 
   it('shows repository preparation results on the run card', async () => {
@@ -506,6 +577,7 @@ describe('run card DOM interactions', () => {
       },
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
+    await click(button(t('card.code')))
     const text = container.textContent ?? ''
     expect(text).toContain('1 ignored files copied')
     expect(text).toContain('initialization passed')
@@ -710,6 +782,13 @@ function sessionInputsHarness(options: {
   const branches = vi.fn<SessionInputsProps['branches']>(async () => ({
     currentBranch: 'main', branches: ['main', 'release/260100'], repository: '/app', workspace: '/app/web',
     checkedBranch: state.baseBranch, baseline: state.baseBranch ? 'verified' : 'unknown', configuration: 'valid', isolation: 'required', truncated: false,
+    diagnostics: {
+      node: 'v24.9.0', dshRemote: 'ready', sandbox: 'unverified', untrustedCount: 1,
+      integrations: [
+        { id: 'requirementsPackage', state: 'review' },
+        { id: 'interfacePublish', state: 'preview' },
+      ],
+    },
   }))
   const props: SessionInputsProps = {
     sessionId,
@@ -785,6 +864,13 @@ describe('session start inputs bar', () => {
     expect(dialog.textContent).toContain(t('startInputs.roleHint'))
     expect(dialog.textContent).toContain(t('startInputs.branchHint'))
     expect(dialog.textContent).toContain(t('startInputs.example'))
+    expect(dialog.textContent).toContain(t('startInputs.diagnostics.title'))
+    expect(dialog.textContent).toContain('v24.9.0')
+    expect(dialog.textContent).toContain(t('startInputs.diagnostics.dshReady'))
+    expect(dialog.textContent).toContain(t('startInputs.diagnostics.state.review'))
+    expect(dialog.textContent).toContain(t('startInputs.diagnostics.state.preview'))
+    expect(dialog.textContent).toContain(t('startInputs.diagnostics.sandboxUnverified'))
+    expect(dialog.textContent).toContain(t('startInputs.diagnostics.note'))
     expect(branch!.value).toBe('')
     expect(save).not.toHaveBeenCalled()
     await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
@@ -1258,6 +1344,46 @@ describe('run center DOM interactions', () => {
     await click(button(t('action.refresh')))
     expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!.disabled).toBe(false)
     expect(button(t('card.action.retryContinue')).disabled).toBe(false)
+  })
+
+  it('keeps the run locked and draft intact when detail closes before a failed readback', async () => {
+    const run = makeRun({ status: 'paused', currentStage: 'requirements', error: 'model timed out', writeVersion: 7 })
+    run.stages.requirements!.visits = 1
+    run.stages.requirements!.history = [makeExecution(1, { status: 'failed', output: undefined })]
+    const { driver, store, item } = centerHarness(run)
+    item.writeVersion = 7
+    let acceptCommand!: () => void
+    const command = new Promise<string>(resolve => { acceptCommand = () => resolve('') })
+    vi.mocked(driver.execute).mockReturnValue(command)
+    let finishReadback!: (value: typeof run) => void
+    const readback = new Promise<typeof run>(resolve => { finishReadback = resolve })
+    vi.mocked(driver.inspect)
+      .mockResolvedValueOnce(run)
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockReturnValueOnce(readback)
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+    await click(container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!)
+    await change(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!, 'keep this draft')
+    await click(button(t('card.action.retryContinue')))
+    await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.detail.close')}"]`)!)
+    await act(async () => acceptCommand())
+
+    expect(vi.mocked(driver.inspect)).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain(t('center.error.acceptedRefresh'))
+    expect(container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!.disabled).toBe(false)
+    expect(container.querySelector<HTMLButtonElement>('.helios-primary-action')!.disabled).toBe(true)
+    expect(driver.execute).toHaveBeenCalledTimes(1)
+
+    await click(button(t('action.refresh')))
+    expect(vi.mocked(driver.inspect)).toHaveBeenCalledTimes(3)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    await act(async () => finishReadback(run))
+    expect(container.textContent).not.toContain(t('center.error.acceptedRefresh'))
+
+    await click(container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!)
+    expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!.value).toBe('keep this draft')
+    expect(button(t('card.action.retryContinue')).disabled).toBe(false)
+    expect(driver.execute).toHaveBeenCalledTimes(1)
   })
 
   it('never confirms deletion without a current readable impact', async () => {

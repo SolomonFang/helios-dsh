@@ -95,6 +95,15 @@ it('prioritizes role and language, preserves advanced settings and keeps risks o
   expect(safety().textContent).not.toContain(t('settings.warning.testing'))
 })
 
+it('keeps pilot tools hidden by default and saves the display preference', async () => {
+  const { button, panel, t, set } = await setup(zh)
+  await click(button('settings.guide.action'))
+  const toggle = panel().querySelector<HTMLInputElement>(`input[aria-label="${t('settings.evaluation.title')}"]`)!
+  expect(toggle.checked).toBe(false)
+  await click(toggle)
+  expect(set).toHaveBeenCalledWith('evaluationTools', true)
+})
+
 it('keeps warnings available on both tabs and restores keyboard focus when navigating by arrow', async () => {
   const { button, safety, set } = await setup(en, { testingEnabled: false, worktreeIsolation: false })
   const guide = button('settings.tabs.guide')

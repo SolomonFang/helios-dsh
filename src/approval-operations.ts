@@ -2,6 +2,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { approveApproval, rejectApproval, skipTesting, type ApprovalContext } from './approval.js'
 import { assertApprovalToken } from './approval-token.js'
 import { applyClarificationAnswers, formatClarificationFeedback } from './clarify.js'
+import { recoverPublishIntent } from './publish.js'
 import type { RunSnapshot } from './domain.js'
 
 /** Use the same session queue, scoped read and transition callbacks as the runner. */
@@ -24,18 +25,22 @@ export class ApprovalOperations {
   constructor(private readonly host: ApprovalOperationsHost) {}
 
   /** Called by the host during an already serialized session read. */
-  recoverInterruptedPublish(agent: Agent, run: RunSnapshot): void {
+  async recoverInterruptedPublish(agent: Agent, run: RunSnapshot): Promise<void> {
     const publish = run.publish
     if (publish?.status !== 'publishing') return
     const context = this.host.context(agent, run)
     const startedAt = Date.parse(publish.checkedAt)
     const timeoutMs = context.config().publish.timeoutMs
     if (Number.isFinite(startedAt) && Date.now() - startedAt <= timeoutMs * 4 + 5000) return
-    run.publish = {
-      ...publish,
-      status: 'failed',
-      reason: 'Interface publishing was interrupted. Verify the target document and approve again; an already-written matching contract will be reused.',
-      checkedAt: new Date().toISOString(),
+    try {
+      run.publish = await recoverPublishIntent(publish, context.config().publish, context.language)
+    } catch (error) {
+      run.publish = {
+        ...publish,
+        status: 'failed',
+        reason: `Interface publishing recovery could not verify the target document. No retry or rollback was attempted: ${error instanceof Error ? error.message : String(error)}`,
+        checkedAt: new Date().toISOString(),
+      }
     }
     context.save()
   }

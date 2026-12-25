@@ -73,6 +73,21 @@ it('gives distinct instructions per stage, in both languages, while retaining ro
   }
 })
 
+it('scopes frontend contract and access risks to the supplied mock', () => {
+  const run = local()
+  run.role = 'frontend'
+  run.risk = { level: 'L4', reasons: ['access', 'contract'] }
+  const text = prompt(run, 'testing', 'zh')
+  expect(text).toContain('前端角色只核对页面调用与接口消费契约')
+  expect(text).toContain('未给 Mock 时只澄清前端必需契约')
+  expect(text).toContain('前端 Mock 测试就是本次接口验收依据')
+  expect(text).toContain('不得检查或推断服务端鉴权实现')
+  expect(text).not.toContain('对照调用方与提供方的字段、错误码和契约兼容性')
+
+  run.role = 'fullstack'
+  expect(prompt(run, 'testing', 'zh')).toContain('对照调用方与提供方的字段、错误码和契约兼容性')
+})
+
 it('describes an executable Host-bound check for every applicable risk in a custom testing stage', () => {
   const run = makeRun({ task: 'Create table for payments and login', repositoryTargets: [target] })
   run.risk = { level: 'L4', reasons: ['access', 'money', 'migration', 'sensitive'] }

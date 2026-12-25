@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { crossEndSignal, guessPlatform } from '../src/cross-end.js'
+import { crossEndSignal, guessPlatform, runCrossEndSignal } from '../src/cross-end.js'
 import { stageOutputSchema } from '../src/domain.js'
 import { aggregateRepositoryOutputs } from '../src/aggregate.js'
 import { changeRepositoryPaths } from '../src/evidence.js'
@@ -18,14 +18,24 @@ describe('cross-platform signal', () => {
     expect(crossEndSignal('Web 主站与移动端不一致').labels).toEqual(['app', 'pc'])
   })
 
-  it('detects a divergence phrase even with one platform named', () => {
-    expect(crossEndSignal('中控与后端返回不一致').required).toBe(true)
+  it('distinguishes an explicit platform comparison from an ordinary value mismatch', () => {
+    expect(crossEndSignal('中控与后端返回不一致').required).toBe(false)
+    expect(crossEndSignal('当前规则计算的抵扣属性与保存时抵扣属性不一致').required).toBe(false)
     expect(crossEndSignal('这个接口比 APP 少了一个字段').required).toBe(true)
   })
 
   it('ignores an ordinary single-repository task', () => {
     expect(crossEndSignal('修复 er-1001 城市显示错误').required).toBe(false)
     expect(crossEndSignal('').required).toBe(false)
+  })
+
+  it('requires named frontend platforms before a frontend run needs a counterpart', () => {
+    const single = makeRun({ role: 'frontend', task: '中控当前规则计算值与保存值不同步，按 Mock 展示' })
+    expect(runCrossEndSignal(single).required).toBe(false)
+    expect(crossEndSignal('前端无需跨端对照，只按 Mock 展示').required).toBe(false)
+    const multiple = makeRun({ role: 'frontend', task: 'Web 主站与移动端展示不同步' })
+    expect(runCrossEndSignal(multiple).required).toBe(true)
+    expect(runCrossEndSignal({ ...single, role: 'fullstack' }).required).toBe(true)
   })
 
   it('collects API paths and file references as comparison anchors', () => {
@@ -205,5 +215,11 @@ describe('cross-platform completion gate', () => {
     expect(() => validateEvidence(run, 'requirements', 'helios-requirements', output({ outcome: 'needs_clarification' }))).not.toThrow()
     const single = makeRun({ task: '修复 er-1001 城市显示错误' })
     expect(() => validateEvidence(single, 'requirements', 'helios-requirements', output())).not.toThrow()
+    const mockFrontend = makeRun({ role: 'frontend', task: '当前规则计算的抵扣属性与保存时不一致，前端按已给 Mock 展示' })
+    expect(() => validateEvidence(mockFrontend, 'requirements', 'helios-requirements', output())).not.toThrow()
+    const singlePlatform = makeRun({ role: 'frontend', task: '中控当前规则计算值与保存值不同步，按 Mock 展示' })
+    expect(() => validateEvidence(singlePlatform, 'requirements', 'helios-requirements', output())).not.toThrow()
+    const multiplePlatforms = makeRun({ role: 'frontend', task: 'Web 主站与移动端展示不同步' })
+    expect(() => validateEvidence(multiplePlatforms, 'requirements', 'helios-requirements', output())).toThrow(/cross-platform discrepancy/)
   })
 })

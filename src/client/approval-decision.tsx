@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { InterfaceEndpoint, RunSnapshot } from '../domain.js'
 import { rejectionTarget } from '../approval-route.js'
-import { changesVisibility } from '../integration-rules.js'
 import { nextEnabled, runStageKind } from '../stage-kind.js'
 import { revisionProblem, stageEvidence, verificationRoute, verificationResult } from '../verification.js'
 import { stageLabel, type HeliosTranslate } from './copy.js'
@@ -88,13 +87,11 @@ function UrgentItems({ run, t }: Props) {
   </div>
 }
 
-export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, changes, log, children }: Props & {
+export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, children }: Props & {
   route: ReturnType<typeof approvalRoute>
   outcome: string
   targetText: (id: string) => string
   inspect: (id: string) => void
-  changes: () => void
-  log: () => void
   children: ReactNode
 }) {
   const { final, design, output, target, reject } = route
@@ -106,8 +103,6 @@ export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, 
   const count = design ? output?.interfaces?.length : undefined
   const publish = count && run.spec?.sources.find(item => item.kind === 'interface-doc')
   const pending = run.deliveryState === 'pending' && repositoryTargets.some(item => item.isolated && item.deliveryHead && (item.deliveryBase ?? item.baseHead) && item.deliveryHead !== (item.deliveryBase ?? item.baseHead))
-  const plan = Object.keys(run.stages).find(id => runStageKind(run, id) === 'design') ?? Object.keys(run.stages).find(id => runStageKind(run, id) === 'requirements')
-  const testing = runStageKind(run, run.currentStage) === 'testing' ? run.currentStage : checks.findLast(item => item.kind === 'testing')?.id
   const openReviewCount = run.gaps.length + run.qualityChecklist.filter(item => item.status === 'open').length
   const detailCount = (count ?? 0) + run.tasks.length + openReviewCount
   return <section className="helios-decision" aria-label={heading}>
@@ -153,13 +148,6 @@ export function ApprovalDecision({ run, t, route, outcome, targetText, inspect, 
       </div>
       <Revisions run={run} ids={ids} t={t} />
     </>}
-    <nav className="helios-decision-links helios-decision-quicklinks" aria-label={t('card.inspect')}>
-      {plan && <button className="helios-link-button" type="button" onClick={() => inspect(plan)}>{t('card.plan')}</button>}
-      {run.currentStage !== plan && run.currentStage !== testing && <button className="helios-link-button" type="button" onClick={() => inspect(run.currentStage)}>{t('decision.result')}</button>}
-      {changesVisibility(run).visible && <button className="helios-link-button" type="button" onClick={changes}>{t('card.code')}</button>}
-      {testing && <button className="helios-link-button" type="button" onClick={() => inspect(testing)}>{t('card.acceptance')}</button>}
-      <button className="helios-link-button" type="button" onClick={log}>{t('card.log')}</button>
-    </nav>
     {children}
     {target && <div className="helios-decision-after">
       <div className="helios-decision-after-heading"><Icon name="arrow" size={14} /><strong>{t('decision.after')}</strong></div>

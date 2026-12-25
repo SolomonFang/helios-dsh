@@ -84,10 +84,16 @@ export function riskGuidance(run: RunSnapshot, target: RepositoryTarget, risk: R
     '当前 Diff 缺失、不完整或版本不匹配。按本阶段权限核实范围和缺失依据；尚未开发时列出待核对项。证据不足不代表跨仓，不得推断为低风险。',
     'The diff is missing, incomplete or stale. Within your permissions, verify scope and missing evidence; before implementation, list what remains to check. Missing evidence alone proves neither multiple repositories nor low risk.',
   ))
-  if (level === 'L4' || reasons.includes('repositories') || reasons.includes('contract')) lines.push(L(
-    '涉及跨仓或接口时，对照调用方与提供方的字段、错误码和契约兼容性，标明联调版本及证据。明确区分计划、模拟和真实联调。',
-    'For repository or API boundaries, compare caller and provider fields, error codes and contract compatibility. Identify integration versions and evidence; distinguish planned, mocked and live integration.',
-  ))
+  if (level === 'L4' || reasons.includes('repositories') || reasons.includes('contract')) {
+    if (run.role === 'frontend') lines.push(L(
+      '前端角色只核对页面调用与接口消费契约；已给 Mock 时以 Mock 字段和错误示例为准，未给 Mock 时只澄清前端必需契约。不读取提供方实现，不要求后端冻结或真实联调版本；前端 Mock 测试就是本次接口验收依据。',
+      'For the frontend role, check only page consumption against the interface contract. Use provided mock fields and error examples when available; otherwise clarify only the contract required by the frontend. Do not inspect provider implementations or require backend finalization or live integration versions; frontend mock tests are the interface acceptance evidence for this run.',
+    ))
+    else lines.push(L(
+      '涉及跨仓或接口时，对照调用方与提供方的字段、错误码和契约兼容性，标明联调版本及证据。明确区分计划、模拟和真实联调。',
+      'For repository or API boundaries, compare caller and provider fields, error codes and contract compatibility. Identify integration versions and evidence; distinguish planned, mocked and live integration.',
+    ))
+  }
   if (level !== 'L4') return lines.join('\n')
 
   const cases = {
@@ -99,7 +105,12 @@ export function riskGuidance(run: RunSnapshot, target: RepositoryTarget, risk: R
   lines.push(L('逐项说明适用的正反例、回滚方案和证据位置；注明缺失证据，禁止编造。',
     'For each applicable risk, specify positive and negative cases, rollback and evidence locations. Identify missing evidence; never fabricate it.'))
   for (const reason of Object.keys(cases) as (keyof typeof cases)[]) {
-    if (reasons.includes(reason)) lines.push(`- [risk:${reason}] ${cases[reason]}`)
+    if (!reasons.includes(reason)) continue
+    if (reason === 'access' && run.role === 'frontend') lines.push(`- [risk:access] ${L(
+      '用 Mock 验证前端在成功及文档给出的 401/403 等失败示例下正确展示、清理受保护内容且不绕过请求；不得检查或推断服务端鉴权实现，不要求真实权限联调作为通过前提。',
+      'Use mocks to verify frontend rendering, protected-content cleanup and no request bypass for success and documented failures such as 401/403. Do not inspect or infer server authorization implementations or require live permission integration for passage.',
+    )}`)
+    else lines.push(`- [risk:${reason}] ${cases[reason]}`)
   }
   if (stage === 'testing') lines.push(L(
     '返回 outcome=passed 前，整次运行汇总的 checks 必须为上面每种风险至少提供一条专项检查：name 以对应的 [risk:…] 原样开头，status=passed。同一前缀下出现 failed、warning 或 skipped 均不通过。各仓只验证本仓适用项，不适用时说明依据，不要用带前缀的跳过项占位。',

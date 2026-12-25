@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { deletionImpactSchema, type DeletionImpact } from '../cohort.js'
 import { InlineConfirmation } from './confirmation.js'
 import { actionLabel, type HeliosTranslate } from './copy.js'
-import { conciseTaskLabel } from './run-center-logic.js'
+import { runCenterTitle } from './run-center-logic.js'
 import type { CenterItem, RunCenterDriver } from './run-center.js'
 import { theme } from './theme.js'
 
@@ -25,7 +25,7 @@ export function DeleteConfirmation({ item, sessionId, trigger, fallbackFocusRef,
     let current = true
     async function check() {
       try {
-        const data = deletionImpactSchema.parse(await load?.(sessionId, item.id))
+        const data = deletionImpactSchema.parse(await load?.(item.sessionId || sessionId, item.id))
         if (current) setResult(data.runId === item.id && data.sessionId === item.sessionId && data.updatedAt === item.updatedAt ? data : 'stale')
       } catch {
         if (current) setResult('failed')
@@ -39,7 +39,7 @@ export function DeleteConfirmation({ item, sessionId, trigger, fallbackFocusRef,
     label={t('center.confirm.deleteTitle')} confirmLabel={actionLabel(t, 'delete')} dismissLabel={t('card.cancel.dismiss')}
     kind="danger" modal busy={false} confirmDisabled={!impact} onDismiss={onDismiss} onConfirm={() => { if (impact) onConfirm(impact.token) }}
     description={<span style={{ display: 'grid', gap: 6, overflowWrap: 'anywhere' }}>
-      <strong>{t('center.confirm.target', { task: conciseTaskLabel(item.task) })} <code>{item.id}</code></strong>
+      <strong>{t('center.confirm.target', { task: runCenterTitle(item) })} <code>{item.id}</code></strong>
       <span>{t('center.confirm.delete')}</span>
       {result === 'failed' ? <span role="alert">{t('center.delete.failed')} <button type="button" className="helios-link-button" onClick={() => {
         setResult(undefined)

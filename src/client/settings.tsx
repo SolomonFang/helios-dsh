@@ -9,6 +9,7 @@ import { sameSettingsDraftBaseline, settingsDraftKey, settingsDraftScope, settin
 
 export interface HeliosSettingsValue {
   autoDispatch: boolean
+  evaluationTools?: boolean
   defaultRole?: 'frontend' | 'backend' | 'fullstack' | ''
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
@@ -426,6 +427,17 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
             <select aria-label={t('settings.language.selectLabel')} value={value.language ?? 'auto'} disabled={!snapshot.writable || savingFields.has('language')} onChange={event => void saveField('language', event.currentTarget.value)} style={settingSelect}>
               {(['auto', 'zh', 'en'] as const).map(id => <option key={id} value={id}>{t(`settings.language.option.${id}`)}</option>)}
             </select>
+          </div>
+          <div style={settingRow}>
+            <div style={settingCopy}>
+              <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.evaluation.title')}</h4>
+              <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.evaluation.description')}</div>
+            </div>
+            <label className="helios-switch">
+              <input role="switch" aria-checked={Boolean(value.evaluationTools)} aria-label={t('settings.evaluation.title')} type="checkbox" checked={Boolean(value.evaluationTools)} disabled={!snapshot.writable || savingFields.has('evaluationTools')} onChange={event => void saveField('evaluationTools', event.currentTarget.checked)} />
+              <span className="helios-switch-track" />
+              <span>{savingFields.has('evaluationTools') ? t('settings.saving') : value.evaluationTools ? t('settings.evaluation.enabled') : t('settings.evaluation.disabled')}</span>
+            </label>
           </div>
           <WorkflowSafety value={value} t={t} />
           <details className="helios-details">

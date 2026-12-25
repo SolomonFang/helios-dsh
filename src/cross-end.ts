@@ -8,8 +8,10 @@ const PLATFORMS: Array<{ label: string; pattern: RegExp }> = [
   { label: 'h5', pattern: /\bH5\b/u },
 ]
 
-/** Phrases that state a divergence between platforms rather than a single one. */
-const DIVERGENCE = /端间|跨端|不一致|不同步|比\s*(?:APP|移动端|中控|PC)\s*(?:少|多)|(?:APP|移动端|中控)\s*(?:正常|不正常)/u
+/** Phrases that state a divergence between platforms rather than a single one.
+ * A bare “不一致” can describe two values in one UI and is not enough. */
+const DIVERGENCE = /端间|跨端|不同步|比\s*(?:APP|移动端|中控|PC)\s*(?:少|多)|(?:APP|移动端|中控)\s*(?:正常|不正常)/u
+const COMPARISON_NEGATED = /(?:无需|不需要|不作|不做|不进行)(?:跨端|端间)(?:对照|比较|检查)?/u
 
 const API_PATH = /\/[A-Za-z0-9._-]+\/api\/[A-Za-z0-9/_.{}:{}-]+/gu
 const FILE_PATH = /(?:[\w.-]+\/)+[\w.-]+\.(?:js|jsx|ts|tsx|vue|java|kt|go|py)(?::\d+)?/gu
@@ -46,17 +48,20 @@ export function crossEndSignal(...inputs: Array<string | undefined>): CrossEndSi
   if (!text.trim()) return { labels: [], anchors: [], required: false }
   const labels = PLATFORMS.filter(platform => platform.pattern.test(text)).map(platform => platform.label)
   const anchors = [...new Set([...collect(text, API_PATH, 6), ...collect(text, FILE_PATH, 4)])]
-  return { labels, anchors, required: labels.length >= 2 || DIVERGENCE.test(text) }
+  return { labels, anchors, required: !COMPARISON_NEGATED.test(text) && (labels.length >= 2 || DIVERGENCE.test(text)) }
 }
 
 /** Signal for one run: its task, the host-fetched facts and the spec headings. */
 export function runCrossEndSignal(run: RunSnapshot): CrossEndSignal {
-  return crossEndSignal(
+  const signal = crossEndSignal(
     run.task,
     run.externalContext?.text,
     run.spec?.sections.join('\n'),
     run.spec?.metadata ? Object.values(run.spec.metadata).join('\n') : undefined,
   )
+  // A frontend-only run never needs a provider or an unnamed counterpart.
+  // Keep comparisons only for explicit differences between named frontend platforms.
+  return run.role === 'frontend' && signal.labels.length < 2 ? { ...signal, required: false } : signal
 }
 
 /**

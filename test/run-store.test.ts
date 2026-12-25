@@ -489,8 +489,9 @@ describe('RunStore run-center filters', () => {
       expect(store.listAllItems({ search: 'er-2000' }).map(item => item.id)).toEqual([second.id])
       expect(store.listAllItems({ search: 'legacy' }).map(item => item.id)).toEqual([legacy.id])
       const items = store.listAllItems()
-      expect(items.find(item => item.id === first.id)).toMatchObject({ requirementId: 'er-1002', iterationId: '260100', platform: 'APP' })
+      expect(items.find(item => item.id === first.id)).toMatchObject({ requirementId: 'er-1002', iterationId: '260100', platform: 'APP', title: 'Invoice display' })
       expect(items.find(item => item.id === legacy.id)?.requirementId).toBeUndefined()
+      expect(items.find(item => item.id === legacy.id)?.title).toBeUndefined()
     } finally {
       store.close()
     }

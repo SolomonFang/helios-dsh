@@ -114,6 +114,7 @@ interface RunCenterRow {
   id: string
   session_id: string
   task: string
+  title: string | null
   status: string
   current_stage: string
   current_stage_kind?: string | null
@@ -776,6 +777,7 @@ export class RunStore {
       SELECT runs.id, runs.session_id, runs.task, runs.status, runs.current_stage, runs.workflow_id, runs.mode,
         runs.workspace, runs.delivery_state, runs.created_at, runs.updated_at, runs.write_version, runs.error, runs.summary,
         runs.attention_kind, runs.attention_since, json_extract(runs.snapshot, '$.risk.level') AS risk_level,
+        json_extract(CASE WHEN json_valid(runs.snapshot) THEN runs.snapshot END, '$.identity.title') AS title,
         ${integrationStatusExpression} AS integration_status,
         json_extract(runs.snapshot, '$.workflow.stages."' || runs.current_stage || '".kind') AS current_stage_kind,
         (SELECT GROUP_CONCAT(source_path, char(31)) FROM run_repositories WHERE run_repositories.run_id = runs.id) AS repository_paths,
@@ -789,6 +791,7 @@ export class RunStore {
       id: row.id,
       sessionId: row.session_id,
       task: row.task,
+      ...(row.title?.trim() ? { title: row.title } : {}),
       status: row.status as RunStatus,
       currentStage: row.current_stage,
       currentStageKind: stageKindOf(row.current_stage, undefined, validStageKind(row.current_stage_kind)) ?? null,

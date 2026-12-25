@@ -106,6 +106,26 @@ describe('internal convergence start inputs', () => {
     expect(() => service.setSessionStartOptions(agent, { baseBranch: 'bad branch name' })).toThrow(/Invalid base branch/)
   })
 
+  it('reports only verifiable runtime and integration diagnostics without executing external commands', async () => {
+    const { service, agent } = makeService()
+    writeFileSync(join(workspace, '.helios.yml'), 'spec:\n  enabled: true\ncontext:\n  enabled: true\npublish:\n  mode: preview\n')
+    const result = workspaceBranchesSchema.parse(await service.workspaceBranches(agent))
+    expect(result.configuration).toBe('review')
+    expect(result.diagnostics).toEqual({
+      node: process.version,
+      dshRemote: 'ready',
+      sandbox: 'unverified',
+      untrustedCount: 1,
+      integrations: [
+        { id: 'requirementCard', state: 'disabled' },
+        { id: 'requirementsPackage', state: 'review' },
+        { id: 'externalFacts', state: 'invalid' },
+        { id: 'interfacePublish', state: 'preview' },
+      ],
+    })
+    expect(JSON.stringify(result)).not.toContain('lark-cli')
+  })
+
   it('checks exact saved refs beyond the picker limit, not tags or an earlier green check', async () => {
     const { service, agent } = makeService()
     const oid = git(workspace, 'rev-parse', 'HEAD')

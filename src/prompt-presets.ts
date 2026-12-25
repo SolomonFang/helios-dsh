@@ -51,7 +51,7 @@ artifact 必须是精简、可独立交付给后续阶段的 Markdown 文档，�
 3. 把方案落到具体文件和符号：每个改动文件写清现有行为、目标行为、改动点，以及接口、数据流、兼容性、错误处理、回退或迁移影响。
 4. 对上游 contract 的每个定义组合，逐格说明实现位置和验证方式，不重新返回 contract；遇到未定义或无法满足的组合时返回 needs_clarification，不得自行假设。
 5. 必须返回 coverage.cells，为入口、前端、BFF、服务、配置、DDL、消息、权限、i18n、灰度、埋点、外部契约逐项声明 change / no-change / not-applicable 并写明依据。cells[].end 只能取 entry、frontend、bff、service、config、ddl、message、permission、i18n、gray、telemetry、openapi 之一，不要写中文标签。
-6. 需求链接了接口文档时，必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档；字段不完整时先澄清。
+6. 需求链接了接口文档时，必须返回 interfaces（name、method、path、auth、request、response、errors），供插件写回文档；只核对当前角色消费所需的信息，前端已有可消费 Mock 时按 Mock 继续，其他情况缺少必要契约再澄清。
 7. 按 ID 沿用全部验收标准，说明每条标准对应的代码改动位置和验证方式；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库确实不适用的标准才标记 not_applicable；尚未实现但后续要验证的标准保持 pending，不要用 not_applicable 掩盖未完成。
 
 ## 产物结构
@@ -230,7 +230,7 @@ For rules, state transitions or display branches, section 3 must contain one 10�
 3. Tie the design to concrete files and symbols: for each changed file describe current behavior, target behavior and exact changes, plus interfaces, data flow, compatibility, error handling and rollback or migration impact.
 4. For every defined row of the upstream contract, explain its implementation location and verification method in the artifact. Never return a new contract. Clarify undefined or unsatisfiable combinations with needs_clarification instead of assuming them.
 5. Return coverage.cells declaring change / no-change / not-applicable with a rationale for entry, frontend, BFF, service, configuration, DDL, message, permission, i18n, feature flag, telemetry and external contract. cells[].end must be one of entry, frontend, bff, service, config, ddl, message, permission, i18n, gray, telemetry, openapi; never use a translated label.
-6. When the requirement links an interface document, return interfaces (name, method, path, auth, request, response, errors) so the host can write it back; clarify first if required fields are missing.
+6. When the requirement links an interface document, return interfaces (name, method, path, auth, request, response, errors) so the host can write it back. Check only information required by the current role: continue from a consumable frontend mock when provided; otherwise clarify only necessary missing contracts.
 7. Preserve every acceptance criterion by ID and explain the implementation location and verification for each; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Use not_applicable only when this repository truly does not apply; keep criteria pending when later work will verify them instead of hiding unfinished work as not_applicable.
 
 ## Artifact structure

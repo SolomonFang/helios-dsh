@@ -1,8 +1,8 @@
 import { registerSidebarDiff, SidebarDiff } from './sidebar-diff.js'
-import { createElement } from 'react'
+import { createElement, useCallback, useMemo, useSyncExternalStore, type ComponentProps } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -75,6 +75,24 @@ function unwrap<T>(result: RemoteResult<T>): T {
   return result.value
 }
 
+export function ConfiguredRunCenter({ form, driver, ...props }: ComponentProps<typeof RunCenterView> & { form: ConfigForm<HeliosSettingsValue> }) {
+  const subscribe = useCallback((listener: () => void) => form.subscribe(listener), [form])
+  const getSnapshot = useCallback(() => form.getSnapshot(), [form])
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const enabled = snapshot.value?.evaluationTools ?? false
+  const configuredDriver = useMemo<RunCenterDriver>(() => {
+    if (enabled) return driver
+    const configured = { ...driver }
+    delete configured.effort
+    delete configured.quality
+    delete configured.dueReviews
+    delete configured.cohort
+    delete configured.pilot
+    return configured
+  }, [driver, enabled])
+  return createElement(RunCenterView, { ...props, driver: configuredDriver })
+}
+
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(HELIOS_LOCALE, dictionaries), 'helios: dictionaries')
   const t: HeliosTranslate = ctx.locale.bind(HELIOS_LOCALE)
@@ -107,6 +125,7 @@ export function apply(ctx: Context): void {
     await executeText(sessionId, command)
   }
   const runCenterStore = new RunCenterStore()
+  const heliosConfigForm = ctx.configForms.get<HeliosSettingsValue>('helios')
   let heliosRemote: HeliosRemote | undefined
   ctx.inject(['remote.helios'], scope => {
     const remote = (scope.remote as unknown as { helios: HeliosRemote }).helios
@@ -297,7 +316,7 @@ export function apply(ctx: Context): void {
     label: () => t('nav.runCenter'),
   }, (props: unknown) => {
     const typed = props as ConvViewProps & PropsRenderFactories & { sessionId: string; t: HeliosTranslate }
-    return createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(RunCenterView, { sessionId: typed.sessionId, driver: runCenterDriver, store: runCenterStore, renderFactorySlot: typed.renderFactorySlot, t: typed.t })))
+    return createElement(ArtifactOpen.Provider, { value: openArtifact }, createElement(SidebarDiff.Provider, { value: openDiff }, createElement(ConfiguredRunCenter, { form: heliosConfigForm, sessionId: typed.sessionId, driver: runCenterDriver, store: runCenterStore, renderFactorySlot: typed.renderFactorySlot, t: typed.t })))
   }))
   ctx.effect(() => ctx.configForms.whileServed(['helios'], () => ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
@@ -305,5 +324,5 @@ export function apply(ctx: Context): void {
     order: 50,
     locale: HELIOS_LOCALE,
     label: () => t('nav.settings'),
-  }, (props: PropsRuntime<'settings.section'> & { t: HeliosTranslate }) => createElement(HeliosSettings, { form: ctx.configForms.get<HeliosSettingsValue>('helios'), t: props.t, pickDirectory, discoverRepositories })))), 'helios: settings')
+  }, (props: PropsRuntime<'settings.section'> & { t: HeliosTranslate }) => createElement(HeliosSettings, { form: heliosConfigForm, t: props.t, pickDirectory, discoverRepositories })))), 'helios: settings')
 }

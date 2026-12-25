@@ -119,6 +119,28 @@ export function conciseTaskLabel(task: string, limit = 80): string {
   return `${label.trimEnd()}…`
 }
 
+export function runCenterTitle(run: Pick<RunCenterItem, 'task' | 'title'>, limit?: number): string {
+  return conciseTaskLabel(run.title?.trim() || run.task, limit)
+}
+
+export function workspaceDisplayLabels(workspaces: readonly string[]): ReadonlyMap<string, string> {
+  const items = [...new Set(workspaces.filter(Boolean))].map(value => {
+    const parts = value.split(/[\\/]+/).filter(Boolean)
+    return { value, parts: parts.length ? parts : [value] }
+  })
+  const labels = new Map<string, string>()
+  for (const item of items) {
+    const siblings = items.filter(other => other !== item && other.parts.at(-1)!.toLowerCase() === item.parts.at(-1)!.toLowerCase())
+    for (let length = 1; length <= item.parts.length; length += 1) {
+      const candidate = item.parts.slice(-length).join('/')
+      if (siblings.some(other => other.parts.slice(-length).join('/').toLowerCase() === candidate.toLowerCase())) continue
+      labels.set(item.value, candidate)
+      break
+    }
+  }
+  return labels
+}
+
 export function shouldNotifyRunTransition(
   run: RunCenterState,
   previous: string | undefined,

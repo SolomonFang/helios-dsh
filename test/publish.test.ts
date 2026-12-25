@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { interfaceEndpointSchema, publishConfigSchema } from '../src/domain.js'
-import { PUBLISH_MARKER, hashInterfaces, publishInterfaces, renderInterfaces } from '../src/publish.js'
+import { PUBLISH_MARKER, hashInterfaces, hashPublishContent, publishInterfaces, recoverPublishIntent, renderInterfaces } from '../src/publish.js'
 
 const endpoint = interfaceEndpointSchema.parse({
   name: '查询待交票设置',
@@ -86,6 +86,17 @@ describe('publishing', () => {
   })
 
   const input = (mode: 'preview' | 'append' | 'update' | 'off') => ({ endpoints: [endpoint], target: 'https://x.feishu.cn/docx/iface', settings: settings(mode), language: 'zh' as const })
+  const intent = (beforeContent: string) => {
+    const markdown = renderInterfaces([endpoint], undefined, hashInterfaces([endpoint]), 'zh', '2026-12-01T00:00:00.000Z')
+    return {
+      status: 'publishing' as const,
+      operationId: '00000000-0000-4000-8000-000000000099',
+      target: 'https://x.feishu.cn/docx/iface',
+      beforeContentHash: hashPublishContent(beforeContent),
+      revisionBefore: '1', revisionAfter: '', hash: hashInterfaces([endpoint]), endpoints: 1,
+      markdown, previous: '', replaced: false, reason: '', checkedAt: '2026-12-01T00:00:00.000Z',
+    }
+  }
 
   it.skipIf(process.platform === 'win32')('previews without touching the document', async () => {
     const result = await publishInterfaces(input('preview'))
@@ -102,6 +113,20 @@ describe('publishing', () => {
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(state.content).toContain(PUBLISH_MARKER)
     expect(state.content).toContain('/api/invoice/settlement/push')
+  })
+
+  it.skipIf(process.platform === 'win32')('persists the complete operation intent before the external write', async () => {
+    const operationId = '00000000-0000-4000-8000-000000000098'
+    const intents: unknown[] = []
+    const result = await publishInterfaces({ ...input('append'), operationId, onIntent: value => { intents.push(value) } })
+    expect(result.status).toBe('written')
+    expect(result.operationId).toBe(operationId)
+    expect(result.beforeContentHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(intents).toHaveLength(1)
+    expect(intents[0]).toMatchObject({
+      operationId, previous: '', replaced: false, revisionBefore: '1',
+      beforeContentHash: result.beforeContentHash, markdown: result.markdown,
+    })
   })
 
   it.skipIf(process.platform === 'win32')('refuses to write twice', async () => {
@@ -197,6 +222,33 @@ describe('publishing', () => {
     const result = await publishInterfaces(input('update'))
     expect(result.status).toBe('failed')
     expect(JSON.parse(readFileSync(statePath, 'utf8')).content).toBe(original)
+  })
+
+  it.skipIf(process.platform === 'win32')('reuses a verified write after an interrupted publish without writing twice', async () => {
+    const before = '# 接口设计\n\n模板'
+    const pending = intent(before)
+    writeFileSync(statePath, JSON.stringify({ content: `${before}\n${pending.markdown}`, revision: 2, updateFails: false, fetchFails: false }))
+    const result = await recoverPublishIntent(pending, settings('append'), 'zh')
+    expect(result).toMatchObject({ status: 'already-written', operationId: pending.operationId, revisionAfter: '2' })
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).revision).toBe(2)
+  })
+
+  it.skipIf(process.platform === 'win32')('allows a human retry only when read-back proves no write occurred', async () => {
+    const before = '# 接口设计\n\n模板'
+    const result = await recoverPublishIntent(intent(before), settings('append'), 'zh')
+    expect(result.status).toBe('failed')
+    expect(result.reason).toContain('尚未写入')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).revision).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('blocks changed or unreadable documents without retry or rollback', async () => {
+    const before = '# 接口设计\n\n模板'
+    writeFileSync(statePath, JSON.stringify({ content: '# third-party edit', revision: 9, updateFails: false, fetchFails: false }))
+    expect((await recoverPublishIntent(intent(before), settings('append'), 'zh')).reason).toContain('未自动重试、覆盖或回滚')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).revision).toBe(9)
+    writeFileSync(statePath, JSON.stringify({ content: before, revision: 1, updateFails: false, fetchFails: true }))
+    expect((await recoverPublishIntent(intent(before), settings('append'), 'zh')).reason).toContain('无法读回目标文档')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).revision).toBe(1)
   })
 
   it('skips when disabled or when there is nothing to publish', async () => {

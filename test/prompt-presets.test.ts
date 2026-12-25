@@ -66,6 +66,24 @@ describe('built-in stage prompt presets', () => {
 describe('stage prompt assembly', () => {
   const target = { sourcePath: '/repo', path: '/repo', isolated: false } as RepositoryTarget
 
+  it('treats requirement and iteration ids as optional naming metadata', () => {
+    const run = makeRun({
+      identity: {
+        requirementId: 'er-210985',
+        iterationId: '270115',
+        title: '发票抵扣说明样式调整',
+        baselineCandidates: [],
+        warnings: [],
+      },
+    })
+    for (const language of ['zh', 'en'] as const) {
+      const prompt = buildStagePrompt(run, 'review', run.agents.review!, target, language)
+      expect(prompt).toContain(language === 'zh' ? '不是验收条件' : 'not acceptance requirements')
+      expect(prompt).toContain(language === 'zh' ? '不得仅因产物、提交说明或接口文档标题缺少任一编号' : 'merely because an artifact, commit message, or interface-document title omits either id')
+      expect(prompt).not.toContain(language === 'zh' ? '都必须保留这两个号' : 'Keep both ids in artifacts')
+    }
+  })
+
   it('puts the stage playbook before the checklist and elevates current feedback', () => {
     const base = makeRun()
     const run = makeRun({

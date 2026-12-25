@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canDeleteRun, claimRunNotification, clearRunNotificationLedger, conciseTaskLabel, groupRuns, nextActionFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, sameRunCenterItems, shouldPollRunCenter, shouldNotifyRunTransition } from '../src/client/run-center-logic.js'
+import { canDeleteRun, claimRunNotification, clearRunNotificationLedger, conciseTaskLabel, groupRuns, nextActionFor, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, runCenterTitle, sameRunCenterItems, shouldPollRunCenter, shouldNotifyRunTransition, workspaceDisplayLabels } from '../src/client/run-center-logic.js'
 import { makeRun } from './helpers.js'
 import { runCenterItem } from '../src/format.js'
 
@@ -77,6 +77,17 @@ describe('run center logic', () => {
     expect([...label]).toHaveLength(81)
     expect(label.endsWith('…')).toBe(true)
     expect(conciseTaskLabel(`${'😀'.repeat(80)}x`)).toBe(`${'😀'.repeat(80)}…`)
+  })
+
+  it('prefers structured titles and disambiguates workspaces without exposing full paths in the list', () => {
+    const run = makeRun({ task: 'Raw task with a much longer description', identity: { requirementId: 'er-1', iterationId: '260100', title: 'Invoice display', baselineCandidates: [], warnings: [] } })
+    expect(runCenterTitle(runCenterItem(run))).toBe('Invoice display')
+    expect(runCenterTitle({ task: '  Raw\ntask  ' })).toBe('Raw task')
+    const labels = workspaceDisplayLabels(['/one/team/app', '/two/team/app', '/two/team/app', '/other/docs', 'C:\\work\\app', 'C:\\work\\app'])
+    expect(labels.get('/one/team/app')).toBe('one/team/app')
+    expect(labels.get('/two/team/app')).toBe('two/team/app')
+    expect(labels.get('/other/docs')).toBe('docs')
+    expect(labels.get('C:\\work\\app')).toBe('work/app')
   })
 
   it('allows deletion only after execution and isolated delivery are settled', () => {

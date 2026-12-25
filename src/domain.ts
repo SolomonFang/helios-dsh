@@ -443,7 +443,9 @@ export const interfaceEndpointSchema = z.object({
 
 export const publishRecordSchema = z.object({
   status: z.enum(['preview', 'publishing', 'written', 'already-written', 'failed', 'skipped']),
+  operationId: z.string().uuid().optional(),
   target: z.string().max(2000).default(''),
+  beforeContentHash: z.string().max(64).default(''),
   revisionBefore: z.string().max(100).default(''),
   revisionAfter: z.string().max(100).default(''),
   hash: z.string().max(100).default(''),

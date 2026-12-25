@@ -31,8 +31,8 @@ export function roleLabel(role: UserRole, language: HeliosLanguage = 'zh'): stri
 
 const SCOPE: Record<UserRole, Record<HeliosLanguage, { heading: string; scope: string; focusLabel: string }>> = {
   frontend: {
-    zh: { heading: '当前用户角色：前端。', scope: '角色范围：本次运行按前端职责交付，重点完成页面、交互、客户端状态、接口消费与前端验证；后端业务实现、数据库结构与消息消费等属于外部依赖，不作为本次代码交付，但必须写清所需接口、字段、错误语义和联调验收条件。', focusLabel: '本阶段任务重点：' },
-    en: { heading: 'Current user role: Frontend.', scope: 'Role scope: This run delivers frontend work covering pages, interactions, client state, API consumption and frontend verification. Backend business logic, database schemas and message consumers are external dependencies rather than code to deliver in this run, but the required APIs, fields, error semantics and integration acceptance conditions must be stated explicitly.', focusLabel: 'Focus for this stage: ' },
+    zh: { heading: '当前用户角色：前端。', scope: '角色范围：本次运行只按前端职责交付，重点完成页面、交互、客户端状态、接口消费与前端验证；后端业务实现、数据库结构与消息消费不属于本次分析或交付。需求或接口文档已经提供 Mock／示例时，它就是本次前端消费契约：只分析页面如何调用、展示和处理异常，不读取后端仓库或提供方实现，不要求后端冻结、实现或真实联调后才继续，也不因文档标有“占位／待确认”而额外澄清。只有 Mock 缺少完成前端行为所必需的信息时才提问。以上角色边界优先于通用步骤中的仓库、跨端、接口与联调要求。', focusLabel: '本阶段任务重点：' },
+    en: { heading: 'Current user role: Frontend.', scope: 'Role scope: This run delivers only frontend work: pages, interactions, client state, API consumption and frontend verification. Backend business logic, database schemas and message consumers are outside both analysis and delivery. When the requirement or interface document provides a mock/example, treat it as the frontend consumption contract for this run: analyze only how the page calls, renders and handles errors. Do not inspect backend repositories or provider implementations, wait for backend finalization, implementation or live integration, or ask for clarification merely because the document says placeholder or to be confirmed. Ask only when the mock lacks information required for the frontend behavior. These role boundaries take precedence over generic repository, cross-platform, interface and integration instructions.', focusLabel: 'Focus for this stage: ' },
   },
   backend: {
     zh: { heading: '当前用户角色：后端。', scope: '角色范围：本次运行按后端职责交付，重点完成服务端业务逻辑、接口、数据模型与迁移、配置、权限、消息和外部集成；前端页面与客户端交互属于外部依赖，不作为本次代码交付，但必须写清接口契约、消费约束和联调验收条件。', focusLabel: '本阶段任务重点：' },
@@ -47,24 +47,24 @@ const SCOPE: Record<UserRole, Record<HeliosLanguage, { heading: string; scope: s
 const FOCUS: Record<UserRole, Record<RoleStage, { zh: string; en: string }>> = {
   frontend: {
     requirements: {
-      zh: '需求阶段重点梳理页面入口、交互流程、展示与状态分支、请求与响应消费、空态、错误、权限、多语言、埋点和兼容性；把后端需提供的接口、字段和错误语义以及联调验收写成可验证标准。',
-      en: 'Requirements should cover page entry points, interaction flows, display and state branches, request/response consumption, empty states, errors, permissions, i18n, telemetry and compatibility. Turn the APIs, fields, error semantics and integration checks the backend must provide into verifiable acceptance criteria.',
+      zh: '需求阶段重点梳理页面入口、交互流程、展示与状态分支、请求与响应消费、空态、错误、权限、多语言、埋点和兼容性；已给 Mock 时直接转为前端调用与展示验收，不新增后端冻结、提供方仓库检查或真实联调等前置条件。',
+      en: 'Requirements should cover page entry points, interaction flows, display and state branches, request/response consumption, empty states, errors, permissions, i18n, telemetry and compatibility. With a provided mock, define frontend consumption and rendering acceptance directly; do not add backend finalization, provider-repository inspection or live integration as prerequisites.',
     },
     design: {
-      zh: '设计阶段聚焦组件、路由、状态管理、接口调用层、mock 与降级、兼容性和前端影响面；后端只设计接口消费边界与依赖约定，不展开后端内部实现。',
-      en: 'Design should focus on components, routing, state management, the API client layer, mocks and fallbacks, compatibility and the frontend impact map. For the backend, define only the API consumption boundary and dependency contract rather than its internal implementation.',
+      zh: '设计阶段聚焦组件、路由、状态管理、接口调用层、Mock 与降级、兼容性和前端影响面；已给 Mock 时只依据 Mock 设计消费边界，未给 Mock 时明确前端所需接口契约和必要澄清，不展开后端内部实现。',
+      en: 'Design should focus on components, routing, state management, the API client layer, mocks and fallbacks, compatibility and the frontend impact map. With a provided mock, design the consumption boundary solely from it; without one, define the contract required by the frontend and clarify only what is necessary, without expanding backend internals.',
     },
     development: {
-      zh: '开发阶段只实现前端代码和前端测试，不修改后端、DDL 或服务端配置；接口未就绪时使用与冻结契约一致的 mock 或降级，并在产物中记录外部依赖、尚未完成的联调和风险。',
-      en: 'Development implements only frontend code and frontend tests; do not modify backend code, DDL or server configuration. When an API is not ready, use mocks or fallbacks consistent with the frozen contract and record external dependencies, unfinished integration checks and risks in the artifact.',
+      zh: '开发阶段只实现前端代码和前端测试，不修改后端、DDL 或服务端配置；已给 Mock 时直接按 Mock 实现调用与降级，未给 Mock 且接口未就绪时记录前端所需契约和外部依赖，不把真实联调作为本次完成前提。',
+      en: 'Development implements only frontend code and frontend tests; do not modify backend code, DDL or server configuration. With a provided mock, implement calls and fallbacks directly against it; without one and when the API is unavailable, record the contract required by the frontend and external dependencies. Live integration is not a completion prerequisite for this run.',
     },
     review: {
-      zh: '评审阶段重点检查交互与状态流转、接口字段和错误码的消费、空态与异常、权限、兼容性、可访问性和前端测试；后端尚未落地的部分要标为外部依赖或未验证，不能当作已通过联调。',
-      en: 'Review should focus on interactions and state transitions, consumption of API fields and error codes, empty and error states, permissions, compatibility, accessibility and frontend tests. Mark backend work that is not available as an external dependency or unverified; never report integration as verified.',
+      zh: '评审阶段重点检查交互与状态流转、接口字段和错误示例的消费、空态与异常、权限、兼容性、可访问性和前端测试；已给 Mock 时以 Mock 为准，未给 Mock 时只核对前端消费契约，不评价后端实现或落地进度，也不要求真实联调证据。',
+      en: 'Review should focus on interactions and state transitions, consumption of interface fields and error examples, empty and error states, permissions, compatibility, accessibility and frontend tests. Use the provided mock when available; otherwise check only the frontend consumption contract. Do not assess backend implementation or readiness, and do not require live integration evidence.',
     },
     testing: {
-      zh: '测试阶段优先执行前端单元测试、组件测试和构建检查；需要真实后端、设备或浏览器的联调在当前环境无法执行时，如实标记 deferred 并写清人工验收步骤。',
-      en: 'Testing should run frontend unit tests, component tests and build checks where available. When integration needs a real backend, device or browser that this environment lacks, mark the criterion deferred and document the manual acceptance steps.',
+      zh: '测试阶段执行前端单元测试、组件测试和构建检查；已给 Mock 时按其覆盖页面正常与异常分支，未给 Mock 时使用与前端消费契约一致的测试替身。真实后端联调不属于本次前端验收，不得因未联调而阻塞或改用 deferred。',
+      en: 'Testing should run frontend unit tests, component tests and build checks. Use the provided mock for normal and error branches when available; otherwise use test doubles consistent with the frontend consumption contract. Live backend integration is outside this frontend acceptance; do not block or mark criteria deferred merely because it was not run.',
     },
     conflict: {
       zh: '解决冲突时先保证前端交互、客户端状态和接口消费契约正确；不得借冲突修复扩展后端实现。',

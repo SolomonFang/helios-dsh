@@ -11,6 +11,24 @@ export const runCardStyles = `
   min-width: 0;
 }
 .helios-run-details nav button { min-height: 32px; }
+.helios-run-workspace {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  padding-bottom: 10px;
+}
+.helios-run-workspace button {
+  border: 1px solid var(--dsw-alias-border-l2) !important;
+  border-radius: var(--dsw-radius-sm) !important;
+  padding: 4px 10px !important;
+  background: var(--dsw-alias-bg-layer-1) !important;
+}
+.helios-run-workspace button[aria-pressed='true'] {
+  border-color: var(--dsw-alias-state-business-primary) !important;
+  background: var(--dsw-alias-interactive-bg-hover-solid) !important;
+  color: var(--dsw-alias-label-primary) !important;
+}
 .helios-decision {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -196,13 +214,6 @@ export const runCardStyles = `
   padding: 7px 0 5px;
   color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
   font-size: 11px;
-}
-.helios-decision-quicklinks { gap: 6px; }
-.helios-decision-quicklinks button {
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 70%, transparent) !important;
-  border-radius: 7px !important;
-  padding: 4px 8px !important;
-  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 64%, transparent) !important;
 }
 .helios-decision-after {
   border: 1px solid color-mix(in srgb, var(--helios-business-text, var(--dsw-alias-state-business-primary)) 18%, transparent);

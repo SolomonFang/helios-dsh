@@ -60,6 +60,7 @@ export function runCenterItem(run: RunSnapshot) {
     id: run.id,
     sessionId: run.sessionId,
     task: run.task,
+    ...(run.identity?.title?.trim() ? { title: run.identity.title } : {}),
     status: run.status,
     currentStage: run.currentStage,
     currentStageKind: runStageKind(run, run.currentStage) ?? null,

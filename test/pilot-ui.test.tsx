@@ -174,6 +174,7 @@ it('does not reload inactive reports on writes and drops stale estimates on retu
   expect(panel().textContent).toContain('$60.00 each')
   await view('center.filters.all')
   await act(async () => container.querySelector<HTMLButtonElement>('.helios-run-center-card-title')!.click())
+  await act(async () => container.querySelector<HTMLButtonElement>('.helios-pilot-records button')?.click())
   const section = container.querySelector<HTMLElement>(`section[aria-label="${en['quality.title']}"]`)!
   const review = (key: HeliosKey) => act(async () => [...section.querySelectorAll('button')].find(b => b.textContent === en[key])!.click())
   await review('quality.title')
