@@ -9,6 +9,7 @@ import {
   agentDefinitionSchema,
   identityConfigSchema,
   checksConfigSchema,
+  environmentConfigSchema,
   contextConfigSchema,
   batchesConfigSchema,
   principlesConfigSchema,
@@ -156,7 +157,7 @@ const defaultWorkflow: WorkflowDefinition = {
     design: defaultStage('design', ['completed', 'needs_clarification'], { completed: 'development', needs_clarification: '@pause' }, { approval: true, approvalOn: ['completed'], rejectTo: 'design', skipTo: 'development' }),
     development: defaultStage('development', ['completed', 'needs_clarification'], { completed: 'review', needs_clarification: '@pause' }, { maxVisits: 5, skipTo: 'review' }),
     review: defaultStage('review', ['approved', 'changes_requested'], { approved: 'testing', changes_requested: 'development' }, { maxVisits: 4, skipTo: 'testing' }),
-    testing: defaultStage('testing', ['passed', 'failed'], { passed: '@complete', failed: 'development' }, { enabled: true, approval: true, approvalOn: ['passed'], rejectTo: 'development', finalCheck: true, freshStages: ['review'], maxVisits: 4, skipTo: '@complete' }),
+    testing: defaultStage('testing', ['passed', 'failed', 'blocked'], { passed: '@complete', failed: 'development', blocked: '@pause' }, { enabled: true, approval: true, approvalOn: ['passed'], rejectTo: 'development', finalCheck: true, freshStages: ['review'], maxVisits: 4, skipTo: '@complete' }),
   },
 }
 
@@ -199,6 +200,11 @@ function mergeConfig(base: ResolvedConfig, override: UserConfig & { sources?: st
       checklist: { ...policyBase.checks.checklist, ...(override.checks?.checklist ?? {}) },
     }),
     batches: batchesConfigSchema.parse({ ...base.batches, ...(override.batches ?? {}) }),
+    environment: environmentConfigSchema.parse({
+      ...policyBase.environment,
+      ...(override.environment ?? {}),
+      checks: override.environment?.checks ?? policyBase.environment.checks,
+    }),
     principles: principlesConfigSchema.parse({
       ...base.principles,
       ...(override.principles ?? {}),
@@ -239,7 +245,7 @@ export function readConfig(path: string): UserConfig & { sources: string[] } {
 }
 
 function initialConfig(language: HeliosLanguage): ResolvedConfig {
-  return { checks: checksConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, conflictFixOverrides: [], workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
+  return { checks: checksConfigSchema.parse({}), principles: principlesConfigSchema.parse({}), batches: batchesConfigSchema.parse({}), environment: environmentConfigSchema.parse({}), publish: publishConfigSchema.parse({}), spec: specConfigSchema.parse({}), context: contextConfigSchema.parse({}), identity: identityConfigSchema.parse({}), repositoryRoots: [], agents: language === 'en' ? defaultAgentsEn : defaultAgents, conflictFixOverrides: [], workflows: { default: defaultWorkflow }, sources: ['built-in'], untrusted: [], promptOverrides: [] }
 }
 
 const resolvedCache = new Map<string, ResolvedConfig>()
@@ -307,6 +313,9 @@ function applyProjectTrust(config: ResolvedConfig, projectRoot: string, declared
         break
       case 'publish.cli':
         next = { ...next, publish: { ...next.publish, mode: 'off', cli: 'lark-cli' } }
+        break
+      case 'environment.checks':
+        next = { ...next, environment: { ...next.environment, enabled: false, checks: [] } }
         break
       case 'repositoryRoots':
         // Untrusted project roots are removed from the merge before this step;

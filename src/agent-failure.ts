@@ -1,6 +1,5 @@
 export interface AgentFailureEvidence {
   failureDetail(): string | undefined
-  structuredOutputFailure(): string | undefined
 }
 
 export interface AgentStopResult {
@@ -35,13 +34,11 @@ export function agentStopDetail(result: AgentStopResult, evidence: AgentFailureE
   }
   const failure = evidence.failureDetail()
   if (failure) return failure
-  const outputFailure = evidence.structuredOutputFailure()
-  if (outputFailure) return outputFailure
   if (result.stopReason === 'completed') {
-    return 'the turn completed without a successful structured_output tool call; the model may have replied with plain text or its tool arguments were rejected'
+    return 'the turn completed without a final structured JSON reply; the model should end with only the JSON object requested in the prompt'
   }
   if (result.stopReason === 'error') {
     return 'the model request or transport failed, but DSH emitted no provider diagnostic; retry the agent and inspect the child session if it recurs'
   }
-  return `the backend returned stop reason "${result.stopReason}" without structured output or a diagnostic`
+  return `the backend returned stop reason "${result.stopReason}" without a final result or a diagnostic`
 }

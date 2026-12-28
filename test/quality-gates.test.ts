@@ -5,6 +5,7 @@ import {
   checksConfigSchema,
   changeListSchema,
   contextConfigSchema,
+  environmentConfigSchema,
   identityConfigSchema,
   batchesConfigSchema,
   principleRuleSchema,
@@ -16,7 +17,8 @@ import {
   type ResolvedConfig,
   type RunSnapshot,
 } from '../src/domain.js'
-import { enforceDesignConsistency, enforcePrinciples, enforceRequirementsChecklist, enforceReviewGaps } from '../src/stage-gates.js'
+import { enforceDesignConsistency, enforceDesignGates, enforcePrinciples, enforceRequirementsChecklist, enforceReviewGaps } from '../src/stage-gates.js'
+import { REQUIRED_ENDS } from '../src/coverage.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 const agent = {} as Agent
@@ -37,6 +39,7 @@ function baseConfig(
     identity: identityConfigSchema.parse({}),
     spec: specConfigSchema.parse({}),
     context: contextConfigSchema.parse({}),
+    environment: environmentConfigSchema.parse({}),
     publish: publishConfigSchema.parse({}),
     principles: principlesConfigSchema.parse({ ...principles }),
     batches: batchesConfigSchema.parse({}),
@@ -176,6 +179,21 @@ describe('design consistency gate', () => {
       strict,
       context(baseConfig({ consistency: { enabled: true, onFinding: 'block', requireTasks: true } })),
     )).toThrow(/任务分解/)
+  })
+})
+
+describe('design coverage gate without a PRD package', () => {
+  it('validates and keeps a coverage matrix the design actually returned', async () => {
+    const run = makeRun()
+    expect(run.spec).toBeUndefined()
+    const output = aggregated({
+      coverage: { cells: REQUIRED_ENDS.map(end => ({ end, decision: end === 'frontend' ? 'change' : 'no-change', reason: '依据' })) },
+    })
+    await enforceDesignGates(agent, run, true, output, context(baseConfig()))
+    expect(run.coverage?.cells).toHaveLength(REQUIRED_ENDS.length)
+    const incomplete = aggregated({ coverage: { cells: [{ end: 'frontend', decision: 'change', reason: '只写了前端' }] } })
+    await expect(enforceDesignGates(agent, makeRun(), true, incomplete, context(baseConfig())))
+      .rejects.toThrow(/missing required ends/)
   })
 })
 

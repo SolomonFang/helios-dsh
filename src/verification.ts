@@ -57,7 +57,7 @@ export function verificationPlan(run: RunSnapshot) {
   return { testing: describe(outcomes.testing), finalApproval: describe(outcomes.finalApproval) }
 }
 
-export type TestingResult = 'not_run' | 'running' | 'passed' | 'failed' | 'stale' | 'skipped' | 'inconclusive'
+export type TestingResult = 'not_run' | 'running' | 'passed' | 'failed' | 'blocked' | 'stale' | 'skipped' | 'inconclusive'
 
 /** Compare by repository, never by a single SHA shared by unrelated targets. */
 export function revisionProblem(run: RunSnapshot, revisions: Record<string, string>): 'stale' | 'inconclusive' | undefined {
@@ -92,7 +92,7 @@ function testingAttemptResult(run: RunSnapshot, attempt: StageExecution | undefi
   if (problem) return problem
   const outcome = attempt.output?.outcome
   if (attempt.output && outcome === 'passed' && missingRiskChecks(run.risk, attempt.output.checks).length) return 'inconclusive'
-  return outcome === 'passed' || outcome === 'failed' ? outcome : 'inconclusive'
+  return outcome === 'passed' || outcome === 'failed' || outcome === 'blocked' ? outcome : 'inconclusive'
 }
 
 function latestDevelopmentExecution(run: RunSnapshot): StageExecution | undefined {
@@ -200,7 +200,8 @@ export function verificationBlock(run: RunSnapshot) {
     if (kind === 'testing' && missingRiskChecks(run.risk, execution.output.checks).length) return 'verificationRequired'
     const definition = run.workflow.stages[id]!
     const deferred = execution.output.acceptanceCriteria.some(item => item.status === 'deferred')
-    if (approvalGateApplies(definition, expected) || deferred) {
+    const protectedScope = kind === 'review' && (run.protectedChanges?.length ?? 0) > 0
+    if (approvalGateApplies(definition, expected) || deferred || protectedScope) {
       const decision = run.approvalHistory.findLast(item => item.stage === id)
       if (decision?.action !== 'approved' || decision.attempt !== execution.attempt
         || decision.outcome !== expected || revisionProblem(run, decision.repositoryRevisions)) return 'verificationRequired'

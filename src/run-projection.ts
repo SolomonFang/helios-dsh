@@ -36,7 +36,7 @@ const tombstoneOptionalFields = [
   'feedback', 'error', 'baseRevision', 'initiallyDirty', 'repositoryDiscovery', 'isolationEnabled',
   'isolationRequired', 'isolationBlockId', 'isolationBlockedPaths', 'originalWorkspaceConsent',
   'baselineBlock', 'baselineDecisions',
-  'changes', 'integration', 'preflight',
+  'changes', 'protectedChanges', 'integration', 'preflight',
 ] as const
 
 /** Preserve identity for stale-writer rejection, not the run's evidence. */

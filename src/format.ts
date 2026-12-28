@@ -148,7 +148,7 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
         : L('隔离变更待应用', 'isolated changes await apply')
   const status = {
     not_run: L('未执行', 'not run'), running: L('执行中', 'running'), passed: L('已通过', 'passed'),
-    failed: L('未通过', 'failed'), stale: L('已过期', 'stale'), skipped: L('已跳过', 'skipped'),
+    failed: L('未通过', 'failed'), blocked: L('环境阻塞', 'blocked'), stale: L('已过期', 'stale'), skipped: L('已跳过', 'skipped'),
     inconclusive: L('证据不足', 'inconclusive'), performed: L('已执行', 'performed'),
   }
   const gaps = acceptanceGaps(run).map(gap => L(
@@ -317,6 +317,8 @@ export function buildDeliverySummary(run: RunSnapshot, language: HeliosLanguage 
         L(`- 执行次数：第 ${decision.attempt} 次`, `- Attempt: ${decision.attempt}`),
         L(`- 结果与去向：${decision.outcome} → ${decision.target}`, `- Outcome and target: ${decision.outcome} → ${decision.target}`),
         ...(decision.riskAcknowledgements?.length ? [`- ${L('已确认风险', 'Risks confirmed')}: ${decision.riskAcknowledgements.map(key => riskReasonText(key, language)).join('; ')}`] : []),
+        ...(decision.deferredCriteria?.length ? [`- ${L('已确认待人工验收', 'Deferred criteria confirmed')}: ${decision.deferredCriteria.join(', ')}`] : []),
+        ...(decision.scopeChanges?.length ? [`- ${L('已确认受保护基础设施改动', 'Protected infrastructure changes confirmed')}: ${decision.scopeChanges.map(item => `${item.repository}:${item.path}`).join('; ')}`] : []),
         ...(decision.revision ? [L(`- 代码版本：${decision.revision}`, `- Code revision: ${decision.revision}`)] : []),
         ...(decision.feedback ? [L(`- 意见：${decision.feedback}`, `- Feedback: ${decision.feedback}`)] : []),
       )

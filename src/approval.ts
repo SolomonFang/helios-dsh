@@ -41,6 +41,13 @@ async function decisionRevisions(context: ApprovalContext, execution: StageExecu
   return { repositoryRevisions, revision }
 }
 
+function copyScopeChanges(run: RunSnapshot): RunSnapshot['protectedChanges'] {
+  if (!run.protectedChanges?.length) return undefined
+  const copies: NonNullable<RunSnapshot['protectedChanges']> = []
+  for (const item of run.protectedChanges) copies.push({ path: item.path, repository: item.repository })
+  return copies
+}
+
 export async function rejectApproval(context: ApprovalContext, feedback: string, expectedToken: string): Promise<RunSnapshot> {
   const { run } = context
   if (run.status !== 'waiting_approval') throw new Error(`Cannot reject a ${run.status} run.`)
@@ -53,6 +60,10 @@ export async function rejectApproval(context: ApprovalContext, feedback: string,
   if (!target) throw new Error('This stage has no rejection target.')
   const decisionFeedback = normalizeFeedback(feedback) ?? run.feedback ?? 'User requested changes.'
   const { repositoryRevisions, revision } = await decisionRevisions(context, execution)
+  const deferredCriteria = execution.output.acceptanceCriteria
+    .filter(criterion => criterion.status === 'deferred')
+    .map(criterion => criterion.id)
+  const scopeChanges = copyScopeChanges(run)
   stage.status = 'completed'
   run.approvalHistory.push({
     stage: run.currentStage,
@@ -64,6 +75,8 @@ export async function rejectApproval(context: ApprovalContext, feedback: string,
     feedback: decisionFeedback,
     ...(revision ? { revision } : {}),
     repositoryRevisions,
+    ...(deferredCriteria.length ? { deferredCriteria } : {}),
+    ...(scopeChanges ? { scopeChanges } : {}),
     checklistUnchecked: [],
     decidedAt: new Date().toISOString(),
   })
@@ -294,6 +307,10 @@ export async function approveApproval(context: ApprovalContext, feedback: string
     run.contractFreeze = buildFreeze(output.interfaces, run.publish?.revisionAfter ?? '')
   }
   const { repositoryRevisions, revision } = await decisionRevisions(context, execution)
+  const deferredCriteria = output.acceptanceCriteria
+    .filter(criterion => criterion.status === 'deferred')
+    .map(criterion => criterion.id)
+  const scopeChanges = copyScopeChanges(run)
   stage.status = 'completed'
   const target = transition(run, output.outcome)
   run.approvalHistory.push({
@@ -307,6 +324,8 @@ export async function approveApproval(context: ApprovalContext, feedback: string
     ...(decisionFeedback ? { feedback: decisionFeedback } : {}),
     ...(revision ? { revision } : {}),
     repositoryRevisions,
+    ...(deferredCriteria.length ? { deferredCriteria } : {}),
+    ...(scopeChanges ? { scopeChanges } : {}),
     // Recorded, not enforced: the human is allowed to approve with open items,
     // but the audit trail then shows exactly which ones were still open.
     checklistUnchecked: openChecklistIds(run.qualityChecklist),

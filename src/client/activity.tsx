@@ -51,7 +51,7 @@ function Metrics({ metrics, t }: { metrics: ActivityMetrics; t: HeliosTranslate 
 // Custom workflows may supply their own outcomes and stage IDs.
 const outcomes = new Map<string, HeliosKey>([
   ['completed', 'card.outcome.completed'], ['approved', 'card.outcome.approved'], ['passed', 'card.outcome.passed'],
-  ['failed', 'card.outcome.failed'], ['skipped', 'card.outcome.skipped'], ['changes_requested', 'card.outcome.changesRequested'],
+  ['failed', 'card.outcome.failed'], ['blocked', 'card.outcome.blocked'], ['skipped', 'card.outcome.skipped'], ['changes_requested', 'card.outcome.changesRequested'],
   ['needs_clarification', 'card.outcome.needsClarification'],
 ])
 const targets = new Map<string, HeliosKey>([['@complete', 'card.target.complete'], ['@pause', 'card.target.pause'], ['@fail', 'card.target.fail']])
@@ -95,6 +95,8 @@ function eventDetails(t: HeliosTranslate, fact: Fact) {
       return <>
         <div>{verdict(t, fact.outcome)} → {target ? t(target) : stageLabel(t, fact.target)}</div>
         {fact.riskAcknowledgements?.length ? <div>{t('activity.riskConfirmed')}: {riskReasons(t, fact.riskAcknowledgements)}</div> : null}
+        {fact.deferredCriteria?.length ? <div>{t('activity.deferredConfirmed')}: {fact.deferredCriteria.join(t('card.listSeparator'))}</div> : null}
+        {fact.scopeChanges?.length ? <div>{t('activity.scopeConfirmed')}: {fact.scopeChanges.map(item => item.path).join(t('card.listSeparator'))}</div> : null}
         {fact.feedback && <div className="helios-decision-feedback">{fact.feedback}</div>}
         {fact.approvalBasis && <div>{t('activity.approvalBasis')} · <code>{fact.approvalBasis}</code></div>}
       </>

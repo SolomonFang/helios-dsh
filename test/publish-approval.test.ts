@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { REQUIRED_ENDS } from '../src/coverage.js'
 import { hashInterfaces, hashPublishContent, renderInterfaces } from '../src/publish.js'
 import { HeliosService } from '../src/runner.js'
-import { approveProjectConfig, startTestRun } from './helpers.js'
+import { approveProjectConfig, stageReply, startTestRun } from './helpers.js'
 
 const criterion = { id: 'AC-001', text: 'the interface works', status: 'pending', evidence: [] }
 const endpoint = {
@@ -87,7 +87,7 @@ describe('design approval publishing', () => {
       rootOf: () => agent,
       startActivation: async (options: { label: string }) => {
         const stage = options.label.split(':')[0]
-        const structured = stage === 'requirements'
+        const reply = stage === 'requirements'
           ? { outcome: 'completed', summary: 'requirements', artifact: '# requirements', acceptanceCriteria: [criterion] }
           : stage === 'design'
             ? {
@@ -96,7 +96,7 @@ describe('design approval publishing', () => {
                 interfaces: [endpoint],
               }
             : { outcome: 'needs_clarification', summary: 'pause', artifact: 'pause after approval', acceptanceCriteria: [criterion] }
-        return { childId: `child-${stage}`, result: Promise.resolve({ stopReason: 'completed', structured }), dispose: async () => {} }
+        return { childId: `child-${stage}`, result: Promise.resolve({ stopReason: 'completed', output: stageReply(reply) }), dispose: async () => {} }
       },
     } as unknown as Context['subagents'])
     service = new HeliosService(ctx, { isolationEnabled: () => false })

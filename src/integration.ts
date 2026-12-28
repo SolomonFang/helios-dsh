@@ -56,7 +56,6 @@ const MESSAGE_LIMIT = 12000
 export interface FixActivationResult {
   stopReason: string
   diagnostic?: string
-  structured?: unknown
 }
 
 export interface FixRunnerResult {
@@ -921,7 +920,7 @@ export async function resolveConflictWithAgent(
         return {
           status: 'failed',
           stopReason: result.stopReason,
-          error: `The conflict-fix agent stopped with ${result.stopReason}: ${agentStopDetail(result, { failureDetail: () => undefined, structuredOutputFailure: () => undefined })}.`,
+          error: `The conflict-fix agent stopped with ${result.stopReason}: ${agentStopDetail(result, { failureDetail: () => undefined })}.`,
           ...(activation.childId ? { childSessionId: activation.childId } : {}),
           ...(model ? { model } : {}),
         }

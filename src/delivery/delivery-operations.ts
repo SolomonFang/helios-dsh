@@ -143,7 +143,6 @@ export class DeliveryOperations {
         return {
           result: {
             stopReason: result.stopReason,
-            ...(result.structured === undefined ? {} : { structured: result.structured }),
             ...(diagnostic ? { diagnostic } : {}),
           },
           dispose: () => activation.dispose(),

@@ -14,6 +14,7 @@ const OUTCOME_KEYS: Record<string, HeliosKey> = {
   changes_requested: 'card.outcome.changesRequested',
   passed: 'card.outcome.passed',
   failed: 'card.outcome.failed',
+  blocked: 'card.outcome.blocked',
   skipped: 'card.outcome.skipped',
 }
 

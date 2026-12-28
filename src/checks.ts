@@ -19,6 +19,81 @@ export const DEFAULT_END_PATTERNS: Record<string, string[]> = {
   openapi: ['**/openapi/**', '**/swagger/**'],
 }
 
+/**
+ * Shared test, build and CI plumbing. These files normally affect every future
+ * change, so an edit made to unblock a single task deserves an explicit human
+ * decision instead of riding along as an ordinary product diff.
+ */
+export const DEFAULT_PROTECTED_PATTERNS = [
+  '**/test-setup.*',
+  '**/setupTests.*',
+  '**/jest.setup.*',
+  '**/vitest.setup.*',
+  '**/.mocharc.*',
+  '**/jest.config.*',
+  '**/vitest.config.*',
+  '**/karma.conf.*',
+  '**/playwright.config.*',
+  '**/cypress.config.*',
+  '**/webpack.config.*',
+  '**/rspack.config.*',
+  '**/vite.config.*',
+  '**/tsconfig*.json',
+  '**/.babelrc*',
+  '**/babel.config.*',
+  '**/package.json',
+  '**/package-lock.json',
+  '**/pnpm-lock.yaml',
+  '**/yarn.lock',
+  '**/.github/**',
+  '**/.gitlab-ci.yml',
+  '**/Jenkinsfile',
+]
+
+export interface ProtectedChange {
+  path: string
+  repository: string
+}
+
+/** Changed files matching shared infrastructure patterns, stable by repository and path. */
+export function findProtectedChanges(changes: ChangeList | undefined, extraPatterns: string[] = []): ProtectedChange[] {
+  const patterns = [...DEFAULT_PROTECTED_PATTERNS, ...extraPatterns]
+  const seen = new Set<string>()
+  const found: ProtectedChange[] = []
+  for (const set of changes?.sets ?? []) {
+    if (set.error || set.truncated) continue
+    for (const file of set.files) {
+      if (!matchesAny(file.path, patterns)) continue
+      const key = `${set.sourcePath}\u0000${file.path}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      found.push({ path: file.path, repository: set.sourcePath })
+    }
+  }
+  return found
+}
+
+export function protectedChangeFindings(
+  changes: ChangeList | undefined,
+  extraPatterns: string[],
+  language: HeliosLanguage = 'zh',
+): CheckFinding[] {
+  const changesByRepository = new Map<string, string[]>()
+  for (const change of findProtectedChanges(changes, extraPatterns)) {
+    const paths = changesByRepository.get(change.repository) ?? []
+    paths.push(change.path)
+    changesByRepository.set(change.repository, paths)
+  }
+  return [...changesByRepository].map(([repository, paths]) => ({
+    severity: 'medium',
+    file: findingFile(paths[0], 'checks.protectedPaths'),
+    code: findingSource({ paths, repository }),
+    message: language === 'zh'
+      ? `改动触及受保护的基础设施文件（${repository}）：${paths.slice(0, 5).join('、')}${paths.length > 5 ? ` 等 ${paths.length} 个文件` : ''}。这类改动可能影响后续全部交付，需要人工确认是否属于当前需求范围。`
+      : `The delivery touches protected infrastructure files (${repository}): ${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length} files` : ''}. Such changes can affect every later delivery and need explicit human confirmation that they belong to this requirement.`,
+  }))
+}
+
 export interface CheckFinding {
   severity: 'high' | 'medium' | 'low'
   message: string

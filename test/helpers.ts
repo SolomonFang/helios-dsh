@@ -18,6 +18,11 @@ export function approveProjectConfig(projectRoot: string): void {
 
 export const RUN_ID = '00000000-0000-4000-8000-000000000001'
 
+/** A DSH 0.4 subagent result is the child's final assistant message. */
+export function stageReply(value: unknown): Array<{ type: 'text'; text: string }> {
+  return [{ type: 'text', text: JSON.stringify(value) }]
+}
+
 export function startTestRun(
   service: Pick<HeliosService, 'start'>,
   agent: Agent,

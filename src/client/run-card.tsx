@@ -183,6 +183,7 @@ const outcomeKeys: Record<string, CardKey> = {
   changes_requested: 'card.outcome.changesRequested',
   passed: 'card.outcome.passed',
   failed: 'card.outcome.failed',
+  blocked: 'card.outcome.blocked',
   running: 'card.outcome.running',
 }
 
@@ -443,6 +444,8 @@ const ApprovalHistory = memo(function ApprovalHistory({ run, t }: { run: RunSnap
                 {formatDateTime(t, decision.decidedAt)}{decision.revision ? ` · ${t('card.approvalHistory.revision', { revision: decision.revision.slice(0, 12) })}` : ''}
               </div>
               {decision.riskAcknowledgements?.length ? <div>{t('activity.riskConfirmed')}: {riskReasons(t, decision.riskAcknowledgements)}</div> : null}
+              {decision.deferredCriteria?.length ? <div>{t('activity.deferredConfirmed')}: {decision.deferredCriteria.join(t('card.listSeparator'))}</div> : null}
+              {decision.scopeChanges?.length ? <div>{t('activity.scopeConfirmed')}: {decision.scopeChanges.map(item => item.path).join(t('card.listSeparator'))}</div> : null}
               {decision.feedback ? <div className="helios-decision-feedback">{decision.feedback}</div> : null}
             </li>
           ))}

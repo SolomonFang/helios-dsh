@@ -3,7 +3,6 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import { createHash } from 'node:crypto'
 import { agentStopDetail, errorMessage } from '../agent-failure.js'
-import { outputJsonSchema } from '../config.js'
 import { writeStageArtifact } from '../artifacts.js'
 import { buildStagePrompt } from '../prompt.js'
 import { acceptanceBaseline, staleCodeEvidence, validateEvidence } from '../evidence.js'
@@ -11,7 +10,7 @@ import { deliveryCommitMessage } from '../delivery.js'
 import { mergeBatchOutputs, planBatches, type BatchOutput, type BatchPlan, type BatchProgress } from '../batches.js'
 import { checkpointDelivery } from '../isolation.js'
 import { captureRevision } from '../revision.js'
-import { parseOutput } from '../stage-output.js'
+import { parseOutputText } from '../stage-output.js'
 import { bindPassedChecksToHost } from '../execution-evidence.js'
 import { captureChildEvents, type ChildEventCapture } from '../child-events.js'
 import { childMeter } from '../child-usage.js'
@@ -403,7 +402,6 @@ export class StageExecutor {
         // agentPreset (capabilities.agentPreset === false).
         ...(profile.backend === 'fork' ? {} : { agentPreset: profile.preset }),
         agentOptions,
-        outputSchema: outputJsonSchema(definition.outcomes, outputScope),
         maxDepth: 1,
         delivery: 'caller',
         signal: entry.controller.signal,
@@ -459,22 +457,29 @@ export class StageExecutor {
         throw error
       }
       await capture?.ready()
-      // An abort can race an already committed output-tool result. Keep that
-      // valid output so the outer loop can pause cleanly, but never let a
-      // structured field hide a provider error or another abnormal stop.
+      const text = assistantText(result.output) || childCapture?.salvageText() || ''
+      // An abort can race a completed reply. Keep that valid output so the
+      // outer loop can pause cleanly, but never let a successful parse hide a
+      // provider error or another abnormal stop.
       const completed = result.stopReason === 'completed'
         || (result.stopReason === 'aborted' && entry.controller.signal.aborted)
-      if (!completed || result.structured === undefined) {
-        const text = assistantText(result.output) || childCapture?.salvageText() || ''
+      if (!completed) {
         const saved = text ? await writeStageArtifact(run.id, stageId, execution.attempt, text, '-text-only') : undefined
         throw new Error(
           `Agent stopped with ${result.stopReason}: ${agentStopDetail(result, {
             failureDetail: () => childCapture?.failureDetail(),
-            structuredOutputFailure: () => childCapture?.structuredOutputFailure(),
           })}${saved ? `; its text reply was saved to ${saved}` : ''}`,
         )
       }
-      const output = parseOutput(result.structured, definition.outcomes, outputScope)
+      let output: StageOutput
+      try {
+        output = parseOutputText(text, definition.outcomes, outputScope)
+      } catch (error) {
+        const saved = text ? await writeStageArtifact(run.id, stageId, execution.attempt, text, '-text-only') : undefined
+        throw new Error(
+          `Agent stopped with ${result.stopReason}: ${errorMessage(error)}${saved ? `; its text reply was saved to ${saved}` : ''}`,
+        )
+      }
       if (isTestingStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind) && output.outcome === 'passed') {
         bindPassedChecksToHost(output, childCapture?.events() ?? [])
       }

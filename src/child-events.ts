@@ -40,8 +40,6 @@ export interface ChildEventCapture {
   events(): readonly CapturedChildEvent[]
   /** Latest provider error, including an `agent/error` without a committed turn end. */
   failureDetail(): string | undefined
-  /** Last failed structured-output call, including its validation feedback. */
-  structuredOutputFailure(): string | undefined
   /** Salvageable assistant text: newest attempt stream, else newest message. */
   salvageText(): string | undefined
   /** Wait for the public asynchronous fork/early-event backfill. */
@@ -222,24 +220,6 @@ export function failureDetailOf(events: readonly CapturedChildEvent[]): string |
   return undefined
 }
 
-export function structuredOutputFailureOf(events: readonly CapturedChildEvent[]): string | undefined {
-  const calls = new Map<string, string>()
-  let failure: string | undefined
-  for (const event of events) {
-    if (event.type === 'tool/call') {
-      const data = event.data as { callId?: unknown; name?: unknown }
-      if (typeof data.callId === 'string' && typeof data.name === 'string') calls.set(data.callId, data.name)
-    } else if (event.type === 'tool/result') {
-      const message = (event.data as { message?: { toolCallId?: unknown; isError?: unknown; content?: unknown } }).message
-      const callId = typeof message?.toolCallId === 'string' ? message.toolCallId : ''
-      if (message?.isError !== true || calls.get(callId) !== 'structured_output') continue
-      const content = typeof message.content === 'string' ? message.content.trim().replace(/^Error:\s*/, '') : ''
-      failure = `structured_output tool call failed${content ? `: ${content}` : '; its arguments were rejected or the tool execution was interrupted'}`
-    }
-  }
-  return failure
-}
-
 /** Newest attempt stream text wins; otherwise the newest committed message. */
 export function salvageTextOf(texts: CapturedTexts): string | undefined {
   const attempt = [...texts.attempts].reverse().find(text => text.trim())
@@ -378,7 +358,6 @@ export function captureChildEvents(ctx: Context, childId: string | number, meter
     childId: id,
     events: () => events,
     failureDetail: () => failureDetailOf(events),
-    structuredOutputFailure: () => structuredOutputFailureOf(events),
     salvageText: () => salvageTextOf({ attempts, messages }),
     ready: () => ready,
     dispose: () => {

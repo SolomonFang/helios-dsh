@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HeliosService } from '../src/runner.js'
-import { startTestRun } from './helpers.js'
+import { stageReply, startTestRun } from './helpers.js'
 
 type Hooks = Record<string, unknown[]>
 
@@ -18,7 +18,7 @@ function hookCount(ctx: Context): number {
 interface ActivationScript {
   /** Final assistant output; empty means the child produced no committed text. */
   output?: ReadonlyArray<Record<string, unknown>>
-  structured?: unknown
+  reply?: unknown
   stopReason?: string
   diagnostic?: string
   /** Events the child emits while alive, dispatched before the result settles. */
@@ -72,8 +72,7 @@ describe('stage failure reporting', () => {
               }
               resolve({
                 stopReason: script.stopReason ?? 'error',
-                output: script.output ?? [],
-                ...(script.structured === undefined ? {} : { structured: script.structured }),
+                output: script.output ?? (script.reply === undefined ? [] : stageReply(script.reply)),
                 ...(script.diagnostic === undefined ? {} : { diagnostic: script.diagnostic }),
               })
             }, 0)
@@ -116,13 +115,13 @@ describe('stage failure reporting', () => {
     vi.restoreAllMocks()
   })
 
-  it('explains a text-only reply and keeps the text', async () => {
+  it('explains a final reply that is not JSON and keeps the text', async () => {
     const agent = setup({ stopReason: 'completed', output: [{ type: 'text', text: '# 需求规格\n\n完整产物正文' }] })
     const run = await startTestRun(service!, agent, 'er-1001【260100】【中控】城市显示错误')
     const paused = await waitForPaused(agent, run.id)
     expect(paused?.status).toBe('paused')
     expect(paused?.stages.requirements?.status).toBe('pending')
-    expect(paused?.error).toContain('without a successful structured_output tool call')
+    expect(paused?.error).toContain('Agent stopped with completed: Agent returned invalid JSON')
     const saved = join(root, 'home', 'helios-artifacts', run.id, 'requirements-1-text-only.md')
     expect(paused?.error).toContain(saved)
     expect(existsSync(saved)).toBe(true)
@@ -153,7 +152,7 @@ describe('stage failure reporting', () => {
     expect(paused?.error).toBe('Agent stopped with error: MALFORMED_RESPONSE: DeepSeek Messages stream: tool input is invalid JSON')
     const execution = paused!.stages.requirements!.history[0]!
     expect(execution.repositoryExecutions[0]?.error).toBe(paused!.error)
-    expect(paused?.error).not.toContain('without calling the structured output tool')
+    expect(paused?.error).not.toContain('final structured JSON reply')
     expect(existsSync(join(root, 'home', 'helios-artifacts', run.id, 'requirements-1-text-only.md'))).toBe(false)
   })
 
@@ -224,23 +223,14 @@ describe('stage failure reporting', () => {
     expect(paused?.error).toBe('Agent stopped with error: TRANSPORT: connection reset (HTTP 503, request req-stage)')
   })
 
-  it('explains structured-output validation feedback', async () => {
-    const agent = setup({
-      stopReason: 'completed',
-      dispatch: (context, childId) => {
-        context.emit('session/event', { id: childId } as never, {
-          type: 'tool/call', seq: 1,
-          data: { callId: 'output-1', name: 'structured_output', arguments: '{}' },
-        } as never)
-        context.emit('session/event', { id: childId } as never, {
-          type: 'tool/result', seq: 2,
-          data: { message: { toolCallId: 'output-1', isError: true, content: [{ type: 'text', text: 'Error: invalid arguments: outcome is required' }] } },
-        } as never)
-      },
-    })
+  it('reports schema validation problems from the final JSON reply', async () => {
+    const agent = setup({ stopReason: 'completed', reply: { outcome: 'completed' } })
     const run = await startTestRun(service!, agent, 'invalid output')
     const paused = await waitForPaused(agent, run.id)
-    expect(paused?.error).toBe('Agent stopped with completed: structured_output tool call failed: invalid arguments: outcome is required')
+    expect(paused?.error).toContain('Agent stopped with completed: Agent returned invalid output:')
+    expect(paused?.error).toContain('summary')
+    const saved = join(root, 'home', 'helios-artifacts', run.id, 'requirements-1-text-only.md')
+    expect(existsSync(saved)).toBe(true)
   })
 
   it('distinguishes token limits and interruptions', async () => {
@@ -258,10 +248,10 @@ describe('stage failure reporting', () => {
     expect(aborted?.error).toContain('pause, cancellation, timeout, or disposal')
   })
 
-  it('does not let a structured field hide a provider failure', async () => {
+  it('does not let a final JSON reply hide a provider failure', async () => {
     const agent = setup({
       stopReason: 'error',
-      structured: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' },
+      reply: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' },
     })
     const run = await startTestRun(service!, agent, 'failed result')
     const paused = await waitForPaused(agent, run.id)
@@ -273,7 +263,7 @@ describe('stage failure reporting', () => {
     let runId = ''
     const agent = setup({
       stopReason: 'aborted',
-      structured: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' },
+      reply: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' },
       dispatch: async () => { await service!.pause(agent, runId) },
     })
     const run = await startTestRun(service!, agent, 'pause race')
@@ -317,11 +307,12 @@ describe('stage failure reporting', () => {
     expect(hookCount(ctx)).toBe(0)
   })
 
-  it('asks every stage to submit through the structured output tool', async () => {
-    const agent = setup({ structured: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' } })
+  it('asks every stage to submit one JSON object matching its schema', async () => {
+    const agent = setup({ reply: { outcome: 'needs_clarification', summary: 'need info', artifact: '# need info' } })
     const run = await startTestRun(service!, agent, 'er-1001【260100】【中控】城市显示错误')
     await waitForPaused(agent, run.id)
     expect(prompts[0]).toContain('提交方式')
-    expect(prompts[0]).toContain('结构化输出工具')
+    expect(prompts[0]).toContain('当前阶段的 JSON Schema')
+    expect(prompts[0]).toContain('"outcome"')
   })
 })

@@ -261,6 +261,8 @@ export const userConfigSchema = z.object({
     enabled: z.boolean().optional(),
     onMismatch: z.enum(['warn', 'block']).optional(),
     endPatterns: z.record(z.string().max(100), z.array(z.string().max(300)).max(50)).optional(),
+    onProtectedChange: z.enum(['warn', 'gate', 'block']).optional(),
+    protectedPaths: z.array(z.string().min(1).max(300)).max(100).optional(),
     consistency: z.object({
       enabled: z.boolean().optional(),
       onFinding: z.enum(['warn', 'block']).optional(),
@@ -280,6 +282,16 @@ export const userConfigSchema = z.object({
     enabled: z.boolean().optional(),
     maxTasks: z.number().int().min(1).max(50).optional(),
     maxBatches: z.number().int().min(1).max(50).optional(),
+  }).optional(),
+  environment: z.object({
+    enabled: z.boolean().optional(),
+    onFailure: z.enum(['warn', 'block']).optional(),
+    checks: z.array(z.object({
+      name: z.string().min(1).max(100),
+      command: z.array(z.string().min(1).max(500)).min(1).max(50),
+      timeoutMs: z.number().int().min(1000).max(600000).optional(),
+      env: z.record(z.string().max(200), z.string().max(2000)).optional(),
+    })).max(20).optional(),
   }).optional(),
   publish: z.object({
     mode: z.enum(['off', 'preview', 'append', 'update']).optional(),
@@ -508,6 +520,15 @@ export const checksConfigSchema = z.object({
   enabled: z.boolean().default(true),
   onMismatch: z.enum(['warn', 'block']).default('warn'),
   endPatterns: z.record(z.string().max(100), z.array(z.string().max(300)).max(50)).default({}),
+  /**
+   * Changed files that match these globs are shared test/build infrastructure.
+   * `warn` only records findings, `gate` forces a human confirmation of the
+   * review result, and `block` fails the review stage until the change is
+   * removed or the policy is relaxed.
+   */
+  onProtectedChange: z.enum(['warn', 'gate', 'block']).default('gate'),
+  /** Additional project-specific protected-path globs. */
+  protectedPaths: z.array(z.string().min(1).max(300)).max(100).default([]),
   /** Cross-artifact check between the requirements baseline and the design. */
   consistency: z.object({
     enabled: z.boolean().default(true),
@@ -521,6 +542,26 @@ export const checksConfigSchema = z.object({
     enabled: z.boolean().default(true),
     maxItems: z.number().int().min(1).max(50).default(20),
   }).default({ enabled: true, maxItems: 20 }),
+})
+
+/** A project-declared precondition checked before development and testing. */
+export const environmentCheckSchema = z.object({
+  name: z.string().min(1).max(100),
+  /** argv, never a shell string: a repository cannot inject shell syntax. */
+  command: z.array(z.string().min(1).max(500)).min(1).max(50),
+  timeoutMs: z.number().int().min(1000).max(600000).default(60000),
+  env: z.record(z.string().max(200), z.string().max(2000)).optional(),
+})
+
+/**
+ * Cheap host-side environment checks. A mismatch pauses development/testing
+ * before a child is spawned instead of burning a rework visit on a missing
+ * toolchain, dependency or submodule.
+ */
+export const environmentConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  onFailure: z.enum(['warn', 'block']).default('block'),
+  checks: z.array(environmentCheckSchema).max(20).default([]),
 })
 /** A repository inspected or known but deliberately excluded from change targets (baseline, counterpart or irrelevant), and why. */
 export const repositoryExclusionSchema = z.object({
@@ -662,6 +703,13 @@ export const approvalDecisionSchema = z.object({
   /** The exact host-verified artifact and clarification basis; skips have no approval target. */
   approvalBasis: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   riskAcknowledgements: z.array(z.string()).optional(),
+  /** Acceptance criteria the stage left to human verification when this decision was made. */
+  deferredCriteria: z.array(z.string().max(OUTPUT_LIMITS.criterionId)).max(50).optional(),
+  /** Protected test/build/CI files present in the reviewed delivery, when the scope gate applied. */
+  scopeChanges: z.array(z.object({
+    path: z.string().min(1).max(4000),
+    repository: z.string().min(1).max(4000),
+  })).max(200).optional(),
   outcome: z.string().min(1),
   target: targetSchema,
   feedback: z.string().max(200000).optional(),
@@ -1001,6 +1049,14 @@ export const runSnapshotSchema = z.object({
   })).optional(),
   deliveryState: z.enum(['pending', 'applied', 'discarded']).optional(),
   changes: changeListSchema.optional(),
+  /**
+   * Protected infrastructure files requiring explicit review confirmation for
+   * the current delivery. Set by the review gate only while the gate applies.
+   */
+  protectedChanges: z.array(z.object({
+    path: z.string().min(1).max(4000),
+    repository: z.string().min(1).max(4000),
+  })).max(200).optional(),
   integration: integrationStateSchema.optional(),
   preflight: runPreflightSchema.optional(),
   approvalHistory: z.array(approvalDecisionSchema).default([]),
@@ -1069,6 +1125,8 @@ export type ContractFreeze = z.infer<typeof contractFreezeSchema>
 export type Lane = z.infer<typeof laneSchema>
 export type LanePlan = z.infer<typeof lanePlanSchema>
 export type ChecksConfig = z.infer<typeof checksConfigSchema>
+export type EnvironmentCheck = z.infer<typeof environmentCheckSchema>
+export type EnvironmentConfig = z.infer<typeof environmentConfigSchema>
 export type PrincipleRule = z.infer<typeof principleRuleSchema>
 export type PrinciplesConfig = z.infer<typeof principlesConfigSchema>
 export type BatchesConfig = z.infer<typeof batchesConfigSchema>
@@ -1093,6 +1151,7 @@ export interface ResolvedConfig {
   identity: IdentityConfig
   spec: SpecConfig
   context: ContextConfig
+  environment: EnvironmentConfig
   publish: PublishConfig
   checks: ChecksConfig
   principles: PrinciplesConfig

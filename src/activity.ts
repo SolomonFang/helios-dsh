@@ -29,6 +29,8 @@ const fact = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('decision'), ...stage, ...preview, action: z.enum(['approved', 'rejected', 'skipped']),
     riskAcknowledgements: z.array(z.string()).optional(),
+    deferredCriteria: z.array(z.string()).optional(),
+    scopeChanges: z.array(z.object({ path: z.string(), repository: z.string() })).optional(),
     outcome: z.string(), feedback: z.string().optional(), target: z.string(), approvalBasis: z.string().optional(), revisions,
   }),
   z.object({ kind: z.literal('baseline'), at, sourcePath: z.string(), requested: z.string(), branch: z.string(), head: z.string() }),

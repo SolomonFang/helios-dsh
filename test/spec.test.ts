@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { specConfigSchema } from '../src/domain.js'
-import { approveProjectConfig, startTestRun } from './helpers.js'
+import { approveProjectConfig, stageReply, startTestRun } from './helpers.js'
 import { collectSpec, countDecisionTables, extractRequirementLinks, looksEmptyInterfaceDocument, parseDocument } from '../src/spec.js'
 
 const PRD = [
@@ -158,7 +158,7 @@ describe('spec prompt injection', () => {
         prompts.push(options.prompt.map(part => part.text).join('\n'))
         return {
           childId: 'child-spec',
-          result: Promise.resolve({ stopReason: 'completed', structured: { outcome: 'needs_clarification', summary: 'confirm', artifact: 'confirm' } }),
+          result: Promise.resolve({ stopReason: 'completed', output: stageReply({ outcome: 'needs_clarification', summary: 'confirm', artifact: 'confirm' }) }),
           dispose: async () => {},
         }
       },

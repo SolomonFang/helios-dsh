@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { contextConfigSchema, type RunSnapshot } from '../src/domain.js'
 import { fetchExternalContext, renderExternalContext } from '../src/external-context.js'
 import { HeliosService } from '../src/runner.js'
-import { approveProjectConfig, startTestRun } from './helpers.js'
+import { approveProjectConfig, stageReply, startTestRun } from './helpers.js'
 
 const payload = {
   ok: true,
@@ -166,7 +166,7 @@ describe('external context in a run', () => {
           childId: 'child-1',
           result: Promise.resolve({
             stopReason: 'completed',
-            structured: { outcome: 'needs_clarification', summary: 'need details', artifact: '# need details' },
+            output: stageReply({ outcome: 'needs_clarification', summary: 'need details', artifact: '# need details' }),
           }),
           dispose: async () => {},
         }

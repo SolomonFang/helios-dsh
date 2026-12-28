@@ -8,7 +8,7 @@ import type { AggregatedStageOutput } from '../src/aggregate.js'
 import { runGatePipeline, type GateContext, type PolicyGate } from '../src/core/gate-pipeline.js'
 import type { AgentDefinition, RunSnapshot } from '../src/domain.js'
 import { defaultDeliveryGates, HeliosService } from '../src/runner.js'
-import { approveProjectConfig, makeRun, startTestRun } from './helpers.js'
+import { approveProjectConfig, makeRun, stageReply, startTestRun } from './helpers.js'
 
 const profile: AgentDefinition = {
   description: 'custom',
@@ -134,12 +134,12 @@ workflows:
       rootOf: () => agent,
       startActivation: async (options: { label: string }) => {
         labels.push(options.label)
-        const structured = options.label.startsWith('intake')
+        const reply = options.label.startsWith('intake')
           ? { outcome: 'completed', summary: 'intake done', artifact: '# intake', acceptanceCriteria: [{ id: 'AC-1', text: 'works', status: 'pending', evidence: [] }], repositoryPaths: [] }
           : { outcome: 'completed', summary: 'build done', artifact: '# build', acceptanceCriteria: [{ id: 'AC-1', text: 'works', status: 'met', evidence: [{ kind: 'code', detail: 'ok', reference: 'feature.ts' }] }] }
         return {
           childId: `child-${labels.length}`,
-          result: Promise.resolve({ stopReason: 'completed', output: [], structured }),
+          result: Promise.resolve({ stopReason: 'completed', output: stageReply(reply) }),
           dispose: async () => {},
         }
       },

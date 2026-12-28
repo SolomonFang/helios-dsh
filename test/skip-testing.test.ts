@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunSnapshot } from '../src/domain.js'
 import { HeliosService } from '../src/runner.js'
 import { buildDeliverySummary, publicRun, renderRun } from '../src/format.js'
-import { startTestRun } from './helpers.js'
+import { stageReply, startTestRun } from './helpers.js'
 
 type Script = {
-  structured?: unknown
+  reply?: unknown
   startError?: Error
 }
 
@@ -104,7 +104,7 @@ describe('manual testing skip', () => {
         if (script.startError) throw script.startError
         return {
           childId: `child-${id}-${attempt}`,
-          result: Promise.resolve({ stopReason: 'completed', output: [], structured: script.structured }),
+          result: Promise.resolve({ stopReason: 'completed', output: script.reply === undefined ? [] : stageReply(script.reply) }),
           dispose: async () => {},
         }
       },
@@ -143,7 +143,7 @@ describe('manual testing skip', () => {
 
   it('finishes a run whose testing stage exhausted maxVisits and records the decision', async () => {
     writeFileSync(join(workspace, '.helios.yml'), LOOP_WORKFLOW)
-    setup({ requirements: [{ structured: output('completed') }], testing: [{ structured: failedOutput() }] })
+    setup({ requirements: [{ reply: output('completed') }], testing: [{ reply: failedOutput() }] })
     const started = await startTestRun(service!, agent, 'skip a looping test', 'loop')
     const failed = await waitFor(started.id, run => run.status === 'failed')
     expect(failed.currentStage).toBe('testing')
@@ -178,7 +178,7 @@ describe('manual testing skip', () => {
 
   it('skips testing after its agent crashes and keeps the failed attempt as evidence', async () => {
     writeFileSync(join(workspace, '.helios.yml'), LOOP_WORKFLOW)
-    setup({ requirements: [{ structured: output('completed') }], testing: [{ startError: new Error('provider exploded') }] })
+    setup({ requirements: [{ reply: output('completed') }], testing: [{ startError: new Error('provider exploded') }] })
     const started = await startTestRun(service!, agent, 'crashed testing agent', 'loop')
     const paused = await waitFor(started.id, run => run.status === 'paused')
     expect(paused.currentStage).toBe('testing')
@@ -199,7 +199,7 @@ describe('manual testing skip', () => {
 
   it('rejects a direct retry after the hard attempt limit', async () => {
     writeFileSync(join(workspace, '.helios.yml'), LOOP_WORKFLOW)
-    setup({ requirements: [{ structured: output('completed') }], testing: [{ structured: failedOutput() }] })
+    setup({ requirements: [{ reply: output('completed') }], testing: [{ reply: failedOutput() }] })
     const started = await startTestRun(service!, agent, 'exhausted test retries', 'loop')
     const failed = await waitFor(started.id, run => run.status === 'failed')
     failed.stages.testing!.visits = 100
@@ -211,7 +211,7 @@ describe('manual testing skip', () => {
 
   it('refuses to skip a gate that is waiting for a decision', async () => {
     writeFileSync(join(workspace, '.helios.yml'), GATED_TESTING_WORKFLOW)
-    setup({ requirements: [{ structured: output('completed') }], testing: [{ structured: failedOutput() }] })
+    setup({ requirements: [{ reply: output('completed') }], testing: [{ reply: failedOutput() }] })
     const started = await startTestRun(service!, agent, 'gated failing test', 'gated')
     const waiting = await waitFor(started.id, run => run.status === 'waiting_approval')
     expect(waiting.currentStage).toBe('testing')
@@ -221,7 +221,7 @@ describe('manual testing skip', () => {
 
   it('refuses to skip a stage that is not testing', async () => {
     writeFileSync(join(workspace, '.helios.yml'), DESIGN_GATE_WORKFLOW)
-    setup({ requirements: [{ structured: output('completed') }], design: [{ structured: output('completed') }] })
+    setup({ requirements: [{ reply: output('completed') }], design: [{ reply: output('completed') }] })
     const started = await startTestRun(service!, agent, 'design gate is not testing', 'gated-design')
     const waiting = await waitFor(started.id, run => run.status === 'waiting_approval')
     expect(waiting.currentStage).toBe('design')

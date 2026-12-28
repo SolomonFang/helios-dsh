@@ -11,7 +11,7 @@ import { approvalTokenFor } from '../src/approval-token.js'
 import { deliveryTokenFor } from '../src/delivery-confirmation.js'
 import { verificationBlock, verificationResult } from '../src/verification.js'
 import * as repository from '../src/repository.js'
-import { approveProjectConfig, makeRun, startTestRun } from './helpers.js'
+import { approveProjectConfig, makeRun, stageReply, startTestRun } from './helpers.js'
 
 type AgentId = 'requirements' | 'design' | 'development' | 'review' | 'testing'
 type Response = Record<string, unknown>
@@ -164,8 +164,8 @@ describe('HeliosService workflow contracts', () => {
         const attempt = (attempts.get(id) ?? 0) + 1
         attempts.set(id, attempt)
         if (isolated && id === 'development') writeFileSync(join(String(options.cwd), 'feature'), String(attempt))
-        const structured = responses[id]?.[attempt - 1]
-        if (!structured) throw new Error(`No fake response for ${id} attempt ${attempt}`)
+        const reply = responses[id]?.[attempt - 1]
+        if (!reply) throw new Error(`No fake response for ${id} attempt ${attempt}`)
         // Concurrent repositories share the stage attempt, so the serial suffix
         // keeps every child identity unique and therefore isolatable.
         const childId = `child-${id}-${attempt}-${++activationSeq}`
@@ -181,7 +181,7 @@ describe('HeliosService workflow contracts', () => {
               for (const event of scripted.events ?? []) {
                 ctx.emit('session/event', { id: childId } as never, event as never)
               }
-              resolve({ stopReason: scripted.stopReason ?? 'completed', output: [], structured })
+              resolve({ stopReason: scripted.stopReason ?? 'completed', output: stageReply(reply) })
             }, 0)
           }),
           dispose: async () => {},
@@ -1243,6 +1243,9 @@ describe('HeliosService workflow contracts', () => {
     expect(paused.stages.review?.status).toBe('waiting_approval')
     const approved = await approveCurrent(paused.id)
     expect(approved.status).toBe('completed')
+    expect(approved.approvalHistory.at(-1)).toMatchObject({
+      stage: 'review', action: 'approved', deferredCriteria: ['AC-002'],
+    })
   })
 
   it('routes a rejection at a deferred gate to the stage rework branch', async () => {
@@ -1274,6 +1277,73 @@ describe('HeliosService workflow contracts', () => {
     expect(rejected.currentStage).toBe('development')
     expect(rejected.approvalHistory.at(-1)).toMatchObject({ stage: 'review', action: 'rejected', target: 'development' })
     await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
+  })
+
+  it('pauses on a failed environment preflight before spawning development', async () => {
+    writeProjectConfig('environment:\n  checks:\n    - name: broken-toolchain\n      command: [node, -e, "process.exit(1)"]\n')
+    initRepository()
+    setup(successfulResponses())
+    const started = await startTestRun(service!, agent, 'environment preflight pause')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await approveCurrent(design.id)
+    const paused = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'development')
+    expect(paused.error).toContain('环境预检失败')
+    expect(paused.error).toContain('broken-toolchain')
+    expect(paused.error).toContain(`/helios resume --run ${started.id}`)
+    expect(paused.stages.development?.history.at(-1)?.status).toBe('failed')
+    expect(calls).toEqual(['requirements', 'design'])
+  })
+
+  it('pauses a blocked testing result for a human instead of routing it to development', async () => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.testing = [
+      {
+        outcome: 'blocked', summary: 'archive source is missing', artifact: '# blocked',
+        acceptanceCriteria: [criterion('pending')],
+      },
+      responses.testing![0]!,
+    ]
+    setup(responses, true)
+    const started = await startTestRun(service!, agent, 'blocked testing')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await approveCurrent(design.id)
+    const blocked = await waitFor(started.id, run => run.status === 'paused' && run.currentStage === 'testing')
+    expect(verificationResult(blocked).testing).toBe('blocked')
+    expect(blocked.stages.testing?.visits).toBe(1)
+    expect(blocked.stages.development?.visits).toBe(2)
+    expect(calls.filter(item => item === 'development')).toHaveLength(2)
+    expect(blocked.stages.testing?.history.at(-1)?.output?.outcome).toBe('blocked')
+    await service!.resume(agent, 'environment repaired', started.id)
+    const accepted = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
+    expect(accepted.stages.testing?.visits).toBe(2)
+    expect(accepted.stages.development?.visits).toBe(2)
+    expect(verificationResult(accepted).testing).toBe('passed')
+  })
+
+  it('requires explicit review confirmation when a protected infrastructure file changes', async () => {
+    initRepository()
+    const responses = successfulResponses()
+    responses.review = [responses.review![1]!]
+    responses.development = [responses.development![0]!]
+    setup(responses, true, {}, false, input => {
+      if (input.id === 'development') writeFileSync(join(input.cwd, 'test-setup.js'), '// changed test runtime\n')
+      return defaultChildScript(input)
+    })
+    const started = await startTestRun(service!, agent, 'protected test setup change')
+    const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
+    await approveCurrent(design.id)
+    const waiting = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'review')
+    expect(waiting.protectedChanges).toContainEqual(expect.objectContaining({ path: 'test-setup.js' }))
+    expect(waiting.stages.review?.history.at(-1)?.output?.findings).toContainEqual(expect.objectContaining({
+      severity: 'medium', message: expect.stringContaining('test-setup.js'),
+    }))
+    await approveCurrent(waiting.id)
+    const accepted = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'testing')
+    expect(accepted.approvalHistory.at(-1)).toMatchObject({
+      stage: 'review', action: 'approved',
+      scopeChanges: [expect.objectContaining({ path: 'test-setup.js' })],
+    })
   })
 
   it('pauses conflicting custom outcomes and reruns both repositories with feedback', async () => {

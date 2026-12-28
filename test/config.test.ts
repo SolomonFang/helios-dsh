@@ -143,6 +143,28 @@ describe('loadResolvedConfig', () => {
     expect(loadResolvedConfig(project).checks.onMismatch).toBe('block')
   })
 
+  it('requires approval for project environment checks and disables them while untrusted', () => {
+    writeFileSync(join(project, '.helios.yml'), [
+      'environment:',
+      '  checks:',
+      '    - name: node-runtime',
+      '      command: [node, --version]',
+      '',
+    ].join('\n'))
+    const declared = projectExecution(readConfig(join(project, '.helios.yml')))
+    expect(declared.map(item => item.surface)).toEqual(['environment.checks'])
+    const blocked = loadResolvedConfig(project)
+    expect(blocked.environment.enabled).toBe(false)
+    expect(blocked.environment.checks).toEqual([])
+    expect(blocked.untrusted.map(item => item.surface)).toEqual(['environment.checks'])
+    approveExecution(project, declared)
+    const config = loadResolvedConfig(project)
+    expect(config.environment.enabled).toBe(true)
+    expect(config.environment.onFailure).toBe('block')
+    expect(config.environment.checks).toHaveLength(1)
+    expect(config.environment.checks[0]).toMatchObject({ name: 'node-runtime', command: ['node', '--version'] })
+  })
+
   it('merges the nested consistency and checklist settings field by field', () => {
     writeFileSync(join(project, '.helios.yml'), 'checks:\n  consistency:\n    onFinding: block\n  checklist:\n    maxItems: 5\n')
     const config = loadResolvedConfig(project)

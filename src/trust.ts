@@ -17,6 +17,7 @@ export const executionSurfaces = [
   'context.command',
   'context.cwd',
   'context.project',
+  'environment.checks',
   'identity.cardCheck.command',
   'identity.cardCheck.project',
   'spec.cli',
@@ -96,6 +97,11 @@ export function projectExecution(project: UserConfig): ProjectExecution[] {
   add('context.command', project.context?.command)
   add('context.cwd', project.context?.cwd)
   add('context.project', project.context?.project)
+  if (project.environment?.checks?.length) {
+    const value = project.environment.checks.map(check =>
+      `${check.name}\u0000${JSON.stringify(check.command)}\u0000${JSON.stringify(check.env ?? {})}\u0000${check.timeoutMs ?? 60000}`)
+    settings.push({ surface: 'environment.checks', value, hash: hashExecution('environment.checks', value) })
+  }
   add('identity.cardCheck.command', project.identity?.cardCheck?.command)
   add('identity.cardCheck.project', project.identity?.cardCheck?.project)
   // Enabling a feature that runs a built-in default CLI is itself a project

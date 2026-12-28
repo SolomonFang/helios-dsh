@@ -15,7 +15,7 @@ import { defaultBeforeStageHooks } from '../src/policy/before-stage-hooks.js'
 import { defaultIntakeHooks } from '../src/policy/intake-hooks.js'
 import { loadResolvedConfig } from '../src/config.js'
 import { HeliosService } from '../src/runner.js'
-import { approveProjectConfig, startTestRun } from './helpers.js'
+import { approveProjectConfig, stageReply, startTestRun } from './helpers.js'
 import type { RunSnapshot } from '../src/domain.js'
 
 describe('intake and before-stage hook pipelines', () => {
@@ -42,7 +42,7 @@ describe('intake and before-stage hook pipelines', () => {
       'requirement-package',
       'external-context',
     ])
-    expect(defaultBeforeStageHooks().map(hook => hook.name)).toEqual(['prd-revision-watch'])
+    expect(defaultBeforeStageHooks().map(hook => hook.name)).toEqual(['environment-preflight', 'prd-revision-watch'])
   })
 
   it('default requirement-identity hook enforces identity.require without external commands', async () => {
@@ -100,8 +100,7 @@ describe('HeliosService custom intake and before-stage hooks', () => {
           childId: `child-${labels.length}`,
           result: Promise.resolve({
             stopReason: 'completed',
-            output: [],
-            structured: { outcome: 'completed', summary: 'done', artifact: '# done', acceptanceCriteria: [{ id: 'AC-1', text: 'ok', status: 'met', evidence: [{ kind: 'code', detail: 'ok', reference: 'src/a.ts' }] }] },
+            output: stageReply({ outcome: 'completed', summary: 'done', artifact: '# done', acceptanceCriteria: [{ id: 'AC-1', text: 'ok', status: 'met', evidence: [{ kind: 'code', detail: 'ok', reference: 'src/a.ts' }] }] }),
           }),
           dispose: async () => {},
         }

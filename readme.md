@@ -23,7 +23,7 @@ cd helios-dsh && pnpm install && pnpm build
 dsh plugin --profile web add "$PWD"
 ```
 
-当前版本适配 DSH `>=0.3.0-rc.2 <0.4.0`（Cordis 4.2 / React 19）。内网或离线可 `pnpm pack` 后执行 `dsh plugin --profile web add ./helios-dsh-<version>.tgz`。
+当前版本适配 DSH `^0.4.0-rc.1`（Cordis 4.3 / React 19）。内网或离线可 `pnpm pack` 后执行 `dsh plugin --profile web add ./helios-dsh-<version>.tgz`。
 
 ## 快速开始
 
@@ -155,6 +155,7 @@ dsh plugin --profile web add "$PWD"
 
 - **五阶段流水线**：需求 → 设计 → 批准 → 开发 → 评审 → 测试 → 最终验收（测试与最终人工验收默认开启，显式节点开关优先）。
 - **人工独占控制面**：批准、驳回、暂停、恢复、重试、跳过测试、取消、应用、丢弃只能由人触发（UI 或 Slash 命令），模型没有这些工具。
+- **环境预检与阻塞分流**：`.helios.yml` 的 `environment.checks` 会在开发和测试启动子 Agent 前在仓库目标内执行 argv 检查；失败默认暂停并给出修复命令，不消耗开发返工。测试阶段若确认只是环境缺少依赖、工具链、服务、凭据或子模块，可返回 `blocked` 暂停等待人工处理，而不是把环境问题当产品失败送返开发。
 - **角色分工**：角色决定阶段任务重点——前端聚焦页面、交互、客户端状态与接口消费；后端聚焦服务端逻辑、接口、数据、权限与迁移；全栈负责端到端。角色段默认注入各阶段提示词（冲突修复提示词不注入）。
 - **隔离交付**：干净仓库从确认的基线提交切出独立 Worktree。应用时若源仓库正检出该分支则快进原分支与工作区，否则只推进所选分支引用。变基冲突可用 AI 修复。若交付提交变化，按提示核对变更并执行 `/helios revalidate`，重新进入本流程适用的评审、测试与审批；确认本身不是测试通过。旧版本的记录不会改写为新提交。
 - **多仓基线确认**：主工作区要求基线分支在本地存在。从仓缺少同名本地分支时，先暂停，再由你在卡片或运行中心选择该仓的分支和提交。选择仅用于本次运行，分支头发生变化时需重新确认。也可复制 `/helios status` 列出的命令选择或重新检查。
@@ -166,6 +167,7 @@ dsh plugin --profile web add "$PWD"
 - **开发前一致性检查与需求质量清单**：设计批准后进入开发前按需求基线核对 AC 落地、契约维度覆盖；质量清单把缺口归属为「宿主判定」或「评审者确认」，未确认项写入批准决定记录。
 - **接口契约冻结与回写**：批准设计时冻结契约 hash 与文档 revision，并按 `publish.mode` 回写接口文档；支持 `preview`（仅预览不写外部文档）、`append`、`update`，读回校验失败自动恢复写前快照并再次读回。外部写入前保存操作 ID、写前全文哈希和预期内容；若写入后进程退出，恢复时先读回，确认已写入则不重复发布，确认未写入才允许人工重试，变化或结果不明时人工处理。
 - **评审交叉核对与返工缺口台账**：拿改动面核对真实 diff；敏感文件未披露、diff 缺失或截断直接阻塞评审。评审要求修改必须列出可追溯到 AC / 任务 / 端的缺口（`GAP-001` 起），下一轮开发按缺口返工，评审通过后清空。
+- **受保护基础设施确认**：`test-setup.*`、`package.json`、锁文件、构建/测试配置与 CI 配置等共享文件被改动时，评审会记录范围 finding；默认 `checks.onProtectedChange: gate` 强制人工确认后才能进入测试。审批决定会记录 `scopeChanges`，并同时记录当次确认的 `deferredCriteria`。
 - **精简需求与技术设计**：需求分析以 2500–4000 字符、技术设计以 3500–5500 字符为目标，采用结论先行和六个章节；复杂 AC、决策表或任务可适度增加，但不写推理过程、调查流水账和重复证据。规则型需求与技术主流程配 10–20 行伪代码，完整 AC、决策表、影响面和结构化证据仍保留。
 - **结构化证据的长度与分流**：`evidence.reference` 只放文件、接口、命令或测试产物定位，最多 2000 字符；`evidence.detail` 最多 2000，`checks.output` 最多 12000。日志节选放 `checks.output`，长说明放 `artifact`，不要把整段日志塞进 reference。评审/测试的适用标准可以是 met 或 deferred，deferred 也要证据，且至少一条适用标准为 met。
 - **可读产物与问题定位**：各阶段完整 `artifact` 在会话卡片和运行中心按 Markdown 渲染，标题、列表、表格和代码块不再按纯文本展示。每条非 info 的 `finding` 必须携带 `code`（最多 4000 字符）及 `file` 定位，能确定源码行时必须给出 `line`，评审问题强制文件和行号；代码问题摘录真实源码，非代码及宿主门禁问题摘录相关配置、契约、任务、需求文档或错误输出，卡片同时展示定位和原文，旧记录缺少 `code` 时仍可查看。
@@ -210,8 +212,9 @@ dsh plugin --profile web add "$PWD"
 | `identity` | 需求号/迭代号解析（迭代号 6 位数字）、`require`、需求卡命令校验；`branchPatterns`/`baseline` 仅兼容历史快照 |
 | `spec` | 需求包读取、PRD 不可读策略（`onUnreadable`）、revision 监听 |
 | `context` | 宿主代查外部事实的 argv 模板（替换 `{reqId}`/`{project}`，输出 JSON）与失败策略 |
+| `environment` | 开发/测试前的 argv 环境预检（`checks`）与 `block`/`warn` 失败策略；项目声明需信任授权 |
 | `publish` | 接口契约回写模式 `off`/`preview`/`append`/`update` 与 CLI |
-| `checks` | 改动面与 diff 交叉核对、设计一致性检查、需求质量清单及各自的 `warn`/`block` 策略 |
+| `checks` | 改动面与 diff 交叉核对、受保护基础设施文件确认（`onProtectedChange`/`protectedPaths`）、设计一致性检查、需求质量清单及各自的 `warn`/`block` 策略 |
 | `principles` | 项目原则规则（默认空规则，`onViolation` 默认 `warn`） |
 | `batches` | 分批开发开关与阈值 |
 | `agents` / `workflows` | 自定义 Agent 模型/提示词覆盖、自定义流程与阶段 `kind` |

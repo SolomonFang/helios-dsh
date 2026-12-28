@@ -205,6 +205,8 @@ function evidenceLine({ seq, fact }: EvidenceEntry) {
     `${prefix}${fact.stage} #${fact.attempt} · ${verdict}${fact.outcome ? ` · ${fact.outcome}` : ''}`,
     ...(fact.kind === 'execution' && fact.risk ? [`  ${fact.risk.level}: ${fact.risk.reasons.join(', ')}`] : []),
     ...(fact.kind === 'decision' && fact.riskAcknowledgements ? [`  L4 ✓ ${fact.riskAcknowledgements.join(', ')}`] : []),
+    ...(fact.kind === 'decision' && fact.deferredCriteria?.length ? [`  deferred ✓ ${fact.deferredCriteria.join(', ')}`] : []),
+    ...(fact.kind === 'decision' && fact.scopeChanges?.length ? [`  scope ✓ ${fact.scopeChanges.map(item => item.path).join(', ')}`] : []),
     ...fact.revisions.map(({ repository, revision }) => `  ${repository}: ${revision}`),
     ...(note ? [`  ${note.replace(/\s+/g, ' ').slice(0, 240)}`] : []),
   ].join('\n')

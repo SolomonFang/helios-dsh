@@ -1,6 +1,12 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AggregatedStageOutput } from './aggregate.js'
-import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from './checks.js'
+import {
+  protectedChangeFindings,
+  findProtectedChanges,
+  coverageMismatchProblem,
+  crossCheckCoverage,
+  reviewChangeSetProblem,
+} from './checks.js'
 import { buildQualityChecklist, openChecklistItems } from './checklist.js'
 import { buildClarifications } from './clarify.js'
 import { checkDesignConsistency } from './consistency.js'
@@ -40,7 +46,10 @@ export async function enforceDesignGates(
   context: StageGateContext,
   repositoryExecutions: ReadonlyArray<RepositoryExecution> = [],
 ): Promise<void> {
-  if (designLike && run.spec) {
+  // When a project has no PRD package the matrix is optional, but a matrix the
+  // design did return is still real evidence: validate and keep it so review
+  // can cross-check the diff instead of silently ignoring the declared scope.
+  if (designLike && (run.spec || aggregated.output.coverage)) {
     if (!aggregated.output.coverage) {
       throw gateError('Design must return coverage.cells so every required end is accounted for.', { coverage: null })
     }
@@ -96,17 +105,18 @@ export async function enforceDesignGates(
 
 export async function enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, stageId: string, profile: AgentDefinition, aggregated: AggregatedStageOutput, context: StageGateContext): Promise<void> {
   const reviewLike = isReviewStage(stageId, profile.preset, run.workflow.stages[stageId]?.kind)
-  if (reviewLike && run.coverage) {
-    const settings = context.config(agent).checks
-    if (settings.enabled) {
-      await context.refreshChanges()
+  if (!reviewLike) return
+  const settings = context.config(agent).checks
+  if (!settings.enabled) return
+  await context.refreshChanges()
+  const files = (run.changes?.sets ?? []).flatMap(set => set.files.map(file => ({
+    path: file.path,
+    repository: set.sourcePath,
+    ...(file.diffPreview?.text ? { diff: file.diffPreview.text } : {}),
+  })))
+  if (run.coverage) {
       const problem = reviewChangeSetProblem(run.changes, context.language)
       if (problem) throw gateError(problem, run.changes ?? null)
-      const files = run.changes!.sets.flatMap(set => set.files.map(file => ({
-        path: file.path,
-        repository: set.sourcePath,
-        ...(file.diffPreview?.text ? { diff: file.diffPreview.text } : {}),
-      })))
       const mismatches = crossCheckCoverage(run.coverage, files, settings.endPatterns, context.language)
       const mismatchEvidence = mismatches.map(finding => withGateEvidence(finding, 'coverage.cells', { coverage: run.coverage, files }))
       const mismatchProblem = coverageMismatchProblem(mismatches, settings.onMismatch, context.language)
@@ -115,7 +125,28 @@ export async function enforceReviewCrossCheck(agent: Agent, run: RunSnapshot, st
         if (aggregated.output.findings.length >= 50) break
         aggregated.output.findings.push(finding)
       }
-    }
+  }
+  const scopeFindings = protectedChangeFindings(run.changes, settings.protectedPaths, context.language)
+  if (!scopeFindings.length) {
+    delete run.protectedChanges
+    return
+  }
+  const scopeEvidence = scopeFindings.map(finding => withGateEvidence(finding, 'checks.protectedPaths', { changes: run.changes }))
+  if (settings.onProtectedChange === 'gate') {
+    run.protectedChanges = findProtectedChanges(run.changes, settings.protectedPaths)
+  } else {
+    delete run.protectedChanges
+  }
+  const detail = scopeEvidence.map(item => item.message).join(context.language === 'zh' ? '；' : '; ')
+  if (settings.onProtectedChange === 'block') {
+    throw gateError(context.language === 'zh'
+      ? `改动触及受保护的基础设施文件，已按 checks.onProtectedChange=block 阻止评审通过：${detail}`
+      : `The delivery touches protected infrastructure files; checks.onProtectedChange=block rejected the review: ${detail}`,
+    { checks: settings, changes: run.changes })
+  }
+  for (const finding of scopeEvidence) {
+    if (aggregated.output.findings.length >= 50) break
+    aggregated.output.findings.push(finding)
   }
 }
 

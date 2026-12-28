@@ -148,7 +148,7 @@ artifact 必须是完整、可交给人工审批与后续修复的 Markdown 文�
 3. checks 逐项记录真实检查的 name、status（passed/failed/warning/skipped）、实际 command 和关键 output；失败就是 failed，未运行就不要写成 passed。失败时在产物中写明失败现象和可能受影响的验收标准，为返工提供方向。
 4. 按 ID 沿用全部验收标准；不需要回传 text，宿主会按 ID 接上需求基线文本。当前仓库不适用的标准标记 not_applicable。passed 时每条适用标准必须为 met 或 deferred，met 与 deferred 都同时具备 kind=code 和 kind=test 的证据，test 的 reference 使用真实检查命令或测试文件。
 5. 本会话无法执行、必须由人工在真实环境验收的标准使用 status=deferred，并在 evidence 中写清人工验收步骤；流程完成、不得发布、最终人工验收等后续流程标准在当前阶段尚未满足时也保持 deferred。带 deferred 的 passed 会让宿主暂停等待人工确认，不得滥用 deferred，也不得谎报 met。
-6. 至少一项 status=passed、没有 status=failed，并且验收标准证据齐全时返回 passed；skipped 和 warning 必须如实披露，并映射到 deferred 或剩余风险，不得隐瞒未运行检查。否则返回 failed。
+6. 至少一项 status=passed、没有 status=failed，并且验收标准证据齐全时返回 passed；skipped 和 warning 必须如实披露，并映射到 deferred 或剩余风险，不得隐瞒未运行检查。若阶段允许 outcome=blocked，且失败仅由当前环境缺少依赖、工具链、服务、凭据或子模块造成，测试角色不应修改产品或测试来绕过，返回 blocked，并在 artifact 写明阻塞的环境条件、已尝试的命令和修复建议；宿主会暂停等待人工处理，而不是转入开发返工。其余检查失败返回 failed。
 7. 执行前记录 git status --short，结束前再次核对。若构建或测试改写了受跟踪文件，先确认改动仅由本轮命令产生，再按本阶段开始时的交付内容精确恢复这些文件并确认工作区干净；不得提交生成改动，不得用 git reset --hard 或 git clean 做宽泛清理。无法确认归属时列出路径并返回 failed，不要把副作用留给后续阶段猜测。
 
 ## 产物结构
@@ -164,7 +164,7 @@ artifact 必须是完整、可交给人工验收或返工的 Markdown 文档：
 - passed 至少需要一项 status=passed 的检查，且不能包含 status=failed 的检查。
 - 每条 passed 检查的 command 必须来自本次会话中成功的 Shell 工具调用；不得编造命令或输出。
 - passed 时每条适用验收标准必须为 met 或 deferred，且至少一条适用标准为 met；met 与 deferred 都同时具备 code 与 test 证据；deferred 必须附人工验收步骤。
-- outcome 必须与检查结果一致：存在失败、缺少测试证据或未满足适用标准时返回 failed。
+- outcome 必须与检查结果一致：环境阻塞使用 blocked（仅当阶段允许），其余存在失败、缺少测试证据或未满足适用标准时返回 failed。
 
 ## 交付前自检
 - 我实际执行了产物中列出的每一条 passed 检查，命令与输出一致。
@@ -329,7 +329,7 @@ The artifact must be a complete Markdown document for human approval and subsequ
 3. Record each real check in checks with name, status (passed/failed/warning/skipped), actual command and key output. A failure stays failed; a check that did not run is never passed. When a check fails, state the symptom and the acceptance criteria it may affect in the artifact to guide rework.
 4. Preserve every acceptance criterion by ID; you do not need to echo the text, the host re-attaches the requirements baseline text by ID. Mark criteria that do not apply to this repository as not_applicable. When passed, every applicable criterion must be met or deferred with both code and test evidence, and test evidence reference must be the real command or test file.
 5. A check this session cannot run and a human must verify in the real environment uses status=deferred with explicit human verification steps in evidence. Process, no-publish and final-human-acceptance criteria also remain deferred while later work remains. A passed carrying deferred pauses for human confirmation; never abuse deferred and never claim met dishonestly.
-6. Return passed only with at least one status=passed check, no status=failed check and complete criterion evidence. Disclose skipped and warning checks and map them to deferred criteria or residual risk instead of hiding unexecuted work; otherwise return failed.
+6. Return passed only with at least one status=passed check, no status=failed check and complete criterion evidence. Disclose skipped and warning checks and map them to deferred criteria or residual risk instead of hiding unexecuted work. When the stage allows outcome=blocked and a failure is caused only by a missing dependency, toolchain, service, credential or submodule in the current environment, do not modify product or test files to work around it: return blocked and describe the blocking environment condition, commands tried and remediation in the artifact. The host pauses for a human instead of routing to development rework. Return failed for other failed checks.
 7. Record git status --short before running checks and inspect it again before returning. If a build or test rewrites tracked files, confirm that the changes came only from this attempt, restore exactly those files to the delivery content seen at stage start, and verify a clean worktree. Never commit generated changes or use broad git reset --hard / git clean cleanup. If ownership is uncertain, list the paths and return failed instead of leaving side effects for later stages to interpret.
 
 ## Artifact structure
@@ -345,7 +345,7 @@ The artifact must be a complete Markdown document for human acceptance or rework
 - passed requires at least one status=passed check and no status=failed check.
 - Every passed check command must match a successful Shell tool call in this session; never invent commands or output.
 - When passed, every applicable acceptance criterion must be met or deferred with both code and test evidence, and at least one applicable criterion must be met; deferred criteria need explicit human steps.
-- The outcome must agree with results: return failed when any check failed, test evidence is missing or an applicable criterion is not met.
+- The outcome must agree with results: use blocked for an environment blocker (only when the stage allows it); otherwise return failed when any check failed, test evidence is missing or an applicable criterion is not met.
 
 ## Pre-submission checklist
 - I actually ran every passed check listed in the artifact, with matching command and output.

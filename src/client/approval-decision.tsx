@@ -80,9 +80,11 @@ function OpenItems({ run, t }: Props) {
 function UrgentItems({ run, t }: Props) {
   const output = run.stages[run.currentStage]?.history.at(-1)?.output
   const deferred = output?.acceptanceCriteria.filter(item => item.status === 'deferred') ?? []
+  const scope = run.protectedChanges ?? []
   const findings = output?.findings.filter(item => typeof item !== 'string' && ['critical', 'high'].includes(item.severity)) ?? []
   return <div className="helios-decision-urgent">
     {!!deferred.length && <div className="helios-decision-alert" data-tone="warning"><Icon name="alert" size={14} /><span>{t('card.approval.deferred', { criteria: deferred.map(item => item.id).join(t('card.listSeparator')) })}</span></div>}
+    {!!scope.length && <div className="helios-decision-alert" data-tone="warning"><Icon name="alert" size={14} /><span>{t('card.approval.protectedChanges', { files: scope.map(item => item.path).join(t('card.listSeparator')) })}</span></div>}
     {!!findings.length && <div className="helios-decision-alert" data-tone="error"><Icon name="alert" size={14} /><strong>{t('card.approval.highFindings', { count: findings.length })}</strong></div>}
   </div>
 }

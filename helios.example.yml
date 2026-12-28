@@ -4,7 +4,7 @@
 # `profile` minimal/team baseline have been removed; legacy keys are ignored.
 #
 # Trust gate: external commands and scan roots declared by a project .helios.yml
-# (context.command, identity.cardCheck.command, spec.cli, publish.cli, repositoryRoots)
+# (context.command, identity.cardCheck.command, spec.cli, publish.cli, environment.checks, repositoryRoots)
 # stay inactive until you run `/helios trust --accept`. Values are pinned by hash.
 
 # Optional, global or explicitly selected config only. Example USD rates per
@@ -61,6 +61,21 @@ context:
   maxChars: 20000
   onError: warn
 
+environment:
+  # Cheap argv checks run by the Host before development and testing spawn a
+  # child agent. A failure pauses the run with remediation instead of becoming
+  # a fake test failure and another development rework visit.
+  # Project-declared checks require `/helios trust --accept`.
+  enabled: true
+  onFailure: block # block | warn
+  checks: []
+  # checks:
+  #   - name: archive-submodule
+  #     command: [test, -d, sub-modules/private-archives]
+  #     timeoutMs: 30000
+  #   - name: node-runtime
+  #     command: [node, --version]
+
 publish:
   # Interface contract write-back on design approval: off | preview | append | update.
   # `preview` renders and records the section without writing the external document.
@@ -91,6 +106,10 @@ checks:
   enabled: true
   onMismatch: warn # warn | block: cross-check declared 12-end impact map against real diff
   endPatterns: {}
+  # Shared test/build/CI edits (test-setup.*, package.json, lockfiles, configs):
+  # gate = force explicit review confirmation (default), warn = record only, block = fail review.
+  onProtectedChange: gate
+  protectedPaths: [] # extra project-specific globs
   consistency:
     enabled: true
     onFinding: warn # warn | block: verify design covers acceptance criteria & contract dimensions

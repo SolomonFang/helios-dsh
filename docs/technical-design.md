@@ -46,10 +46,11 @@
 
 ```
 requirements → design → [人工批准] → development → review → testing → [最终验收]
-                  ↑ rejectTo=design        ↑ changes_requested    ↑ failed
+                  ↑ rejectTo=design        ↑ changes_requested    ↑ failed → development
+                                                                    blocked → 暂停等待人工处理
 ```
 
-- 阶段定义：`agent`、`kind`（可选，显式声明 `requirements`/`design`/`development`/`review`/`testing` 语义）、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。
+- 阶段定义：`agent`、`kind`（可选，显式声明 `requirements`/`design`/`development`/`review`/`testing` 语义）、`enabled`、`outcomes`、`on`、`approval`、`approvalOn`、`rejectTo`、`finalCheck`、`freshStages`、`maxVisits`、`skipTo`。默认测试阶段声明 `passed`/`failed`/`blocked`：环境阻塞路由到 `@pause`，不进入开发返工；自定义工作流只有声明了 `blocked` 才允许返回该结果。
 - 阶段语义解析（`src/stage-kind.ts`）：声明了 `kind` 以它为准；未声明时按旧规则匹配阶段 id 或 `helios-*` preset，兼容历史快照与配置。
 - 三条可替换策略管线：启动 `intakeHooks`（默认 `defaultIntakeHooks()`：需求身份/需求包/外部事实）、阶段前 `beforeStageHooks`（默认 `prd-revision-watch`）和阶段后 `gates`（默认 `defaultDeliveryGates()`），分别通过 `HeliosRuntimeOptions.intakeHooks` / `beforeStageHooks` / `gates` 组合或替换；传 `[]` 可关闭对应管线且不会触发旧快照外部事实补查。
 - 控制目标：`@complete`、`@pause`、`@fail` 或下一阶段 id。
@@ -58,7 +59,7 @@ requirements → design → [人工批准] → development → review → testin
 - `verificationResult` 分开判断测试与最终验收。以最新测试尝试、显式跳过、最近开发时间及逐仓检查点为依据，区分 `not_run/running/passed/failed/stale/skipped/inconclusive`。仅 `passed` 消除测试缺口。`reviewResult` 单独检查适用评审；`deliveryRebase.requiresChecks` 是必填布尔值，不猜测缺失时的语义。
 - `verificationRoute` 取已执行或跳过的评审/测试阶段，以及从入口到正常完成的所有路径都必须经过的检查。`verificationBlock` 在隔离检查点上逐一核验本轮结果、逐仓提交、必要的同次人工决定（含 deferred）；卡片、命令与实际 apply/merge 共用 `deliveryDecision(run).actions.merge`，Host 另行检查真实 Git 状态。缺少证据时进入 `verify` 待办，`revalidate` 先检查 Git，再清除当前 skip 标识、保留决定历史并重启适用流程。没有配置检查的自定义流程不会被补加默认阶段。
 - 运行中心计数和筛选直接使用与快照同次持久化的 `attention_kind`。集成中不计人工待办，冲突和失败进入 `recover`。即使流程已完成，正在变基、合并或修复的运行仍续期心跳；其他 Host 读取时不抢占，重启发现原所有者已失效才标记中断。尚有合并恢复点或回滚未完成时，禁止丢弃、再次合并或变基，避免覆盖恢复信息。
-- 保存快照时 Host 根据需求、影响面、任务拆分与 Git 变更预览计算 `risk`。规则按关键词和路径识别，不是语义证明；缺失、截断或过期的变更证据至少 L3。已发现的 L4 原因在该运行内取并集。卡片不重算，列表投影按风险及待办开始时间排序。设计对比仅对待审阶段开放，逐行对比限制为每份 48,000 字符、50 万个 LCS 单元、200 行差异，超限提示查看原文。
+- 保存快照时 Host 根据需求、影响面、任务拆分与 Git 变更预览计算 `risk`。规则按关键词和路径识别，不是语义证明；缺失、截断或过期的变更证据至少 L3。已发现的 L4 原因在该运行内取并集。Diff 关键词扫描忽略测试、夹具和文档路径，避免测试里的“无权限/登录过期”等字符串把生产改动误判为 L4；路径本身仍参与风险判断。卡片不重算，列表投影按风险及待办开始时间排序。设计对比仅对待审阶段开放，逐行对比限制为每份 48,000 字符、50 万个 LCS 单元、200 行差异，超限提示查看原文。
 - 阶段前钩子后冻结 `execution.risk`，同次各仓和任务批次共享，账本保留当时的策略。`risk-guidance` 按阶段设置检查重点。主交接文件和需求上下文须与快照一致才节选，L1、L2、L3/L4 的正文上限分别为 900、2200、4000 字符，每段需求上下文分别为 450、900、1500 字符。这不是总 Token 预算；人工反馈、验收基线和检查状态不随等级缩减。
 - L4 测试声明通过时，对各仓截断前的检查集合逐项核对 `[risk:sensitive]`、`[risk:access]`、`[risk:money]`、`[risk:migration]` 中已命中的原因。每种至少一项，同前缀必须全部通过，命令与该测试子会话成功的 shell 调用匹配。命令执行成功不保证断言正确。缺证据则暂停，不复用该次已完成的分仓测试；聚合列表超过 50 项时优先保留各风险首项。
 - L4 经禁用节点抵达 `@complete` 前也要人工确认。风险纳入审批版本，`riskAcknowledgements` 须与当前原因集合精确匹配；风险扩大导致专项证据不足时重新进入测试。`verificationBlock` 在应用前检查当前版本的专项证据与最终确认。无评审、测试的自定义 L4 流程重新验证时重跑末阶段，不改写旧决定。
@@ -119,7 +120,8 @@ requirements → design → [人工批准] → development → review → testin
 | clarifications | 决策表缺口的默认假设（问题、选项、默认值） |
 | stages | 每阶段的尝试历史、仓库执行、产物与证据；人工跳过的阶段另有 `skip`（目标、原因、时间） |
 | repositoryTargets / changes / integration | 隔离交付、变更清单、合并与回滚状态。目标记录 `baseBranch`（切出 Worktree 的分支）与 `baseHead`（该分支提交）；若创建时源仓库检出的是其他分支或分离头，还记录 `checkedOutBranch`，应用时只推进所选分支引用 |
-| preflight | 仓库扫描、Git 基线、启动告警 |
+| preflight | 仓库扫描、Git 基线、启动告警；`environment.checks` 的失败在同一暂停机制中返回 |
+| protectedChanges | 评审门禁在当前交付中发现的受保护基础设施文件；`checks.onProtectedChange=gate` 时强制人工确认 |
 
 阶段输出 `StageOutput`：`outcome`、`summary`、`artifact`、`findings`、`checks`、`repositoryPaths`、`repositoryRoles`、`repositoryComparisons`、`repositoryExclusions`、`acceptanceCriteria`、`contract`、`coverage`、`interfaces`。`repositoryPaths` 仅表示改动目标；每个仓库的 `repositoryRoles` 必须与 `repositoryPaths`/`repositoryExclusions` 一致；基线/对照仓放在 `repositoryExclusions`，同一路径不得同时出现在两者中，宿主会在所有阶段校验。
 
@@ -172,7 +174,7 @@ requirements → design → [人工批准] → development → review → testin
 ### 设计门禁
 
 - 内置需求、设计、开发、评审与测试 Agent 默认超时均为 `1800000ms`（30 分钟，上限配置仍为 `7200000ms`）；冲突修复默认继承开发配置。超时错误会附带实际的阶段错误。
-- 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
+- 启用需求包（运行中存在 `run.spec`）时，必须返回 `coverage.cells`，覆盖 12 个端（入口/前端/BFF/服务/配置/DDL/消息/权限/i18n/灰度/埋点/外部契约），缺任一端阶段失败。未启用需求包时矩阵可省略，但设计实际返回了 `coverage` 仍会校验并保存到快照，供评审做改动面交叉核对。`end` 只能取 `entry`、`frontend`、`bff`、`service`、`config`、`ddl`、`message`、`permission`、`i18n`、`gray`、`telemetry`、`openapi`。
 - `no-change` / `not-applicable` 必须带依据；同端在不同仓库允许重复声明，同仓重复告警。
 - 范围信息模型保持现状、不做强行合并：`coverage`（12 端矩阵）服务改动面交叉核对与契约冻结，`tasks`（含 `ends`/`repository`）驱动开发分批与返工映射，`repositoryRoles` 决定改动仓/基线仓/排除仓边界。三者职责不同，靠宿主一致性校验对齐而不是合并成一个字段。
 - 有接口文档时：设计必须返回 `interfaces`；设计阶段只生成预览，人工批准时才按 `publish.mode` 追加或原地替换；写入或读回失败阻塞批准。
@@ -181,11 +183,12 @@ requirements → design → [人工批准] → development → review → testin
 
 ### 评审与测试
 
-- 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。只读环境无法执行、必须由人工在真实环境验证的标准标 `deferred`；带 `deferred` 的通过结论强制暂停为人工审批门禁（工作流未配置 approval 时也生效），人工拒绝按该阶段的重做分支（review→development、testing→development）回退。
+- 评审 approved 不得包含 critical/high；每条适用验收标准需 code + review 证据。只读环境无法执行、必须由人工在真实环境验证的标准标 `deferred`；带 `deferred` 的通过结论强制暂停为人工审批门禁（工作流未配置 approval 时也生效），人工拒绝按该阶段的重做分支（review→development、testing→development）回退。批准或驳回决定记录当次人工确认的 `deferredCriteria`，便于事后核对具体接受了哪些待验收项。
 - 开发完成后先采集真实变更清单，再进入评审；清单缺失、读取失败或截断会阻塞评审，不能静默跳过交叉核对。
 - 改动面与 diff 按仓库交叉核对：声明 `change` 但同仓无匹配文件、声明不改但同仓 diff 触及，均记 medium finding；其他仓库的文件不能抵消本仓矛盾。`checks.onMismatch=warn` 默认仅告警，`block` 会阻止评审通过。
+- 受保护的测试、构建与 CI 文件（`test-setup.*`、`package.json`、锁文件、bundle 配置、CI 配置等，另可由 `checks.protectedPaths` 追加模式）发生改动时，即使评审通过也记 medium finding；`checks.onProtectedChange=gate`（默认）会强制评审人工确认，`warn` 只留痕，`block` 直接阻止评审完成。人工决定记录 `scopeChanges`，最终审批阶段仍能核对同一批文件。
 - 文件清单缺失、读取失败或截断会阻塞评审；敏感文件未披露内容时同样阻塞，不能宣称完成了完整评审。
-- 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据；`deferred` 项同样强制人工确认后才完成。
+- 测试 passed 需要至少一条 passed 检查、无 failed 检查、每条适用标准 code + test 证据；`deferred` 项同样强制人工确认后才完成。环境缺依赖、工具链、服务、凭据或子模块且不应由测试角色修复时返回 `blocked`：宿主暂停运行等待人工处理，结果不显示为通过，也不消耗一次开发返工。
 - 每条 passed 检查还必须匹配当前子 Agent 会话中命令完全一致且结果非错误的 Shell `tool/call` / `tool/result`；宿主写入 `verification.callId + tool + outputHash`，并用实际 Shell 文本（限长）替换模型自行填写的输出，模型仅填写成功文本不能通过。该 `tool/call` / `tool/result` 来自子 Agent 存活期采集的会话事件（结果返回时子 Agent 已注销），无匹配证据时仍抛出“无宿主记录”的原因并失败。
 - 阶段失败详情优先级：`result.diagnostic` → 存活期采集到的最末 `turn/end` provider 错误（`<code>: <message>`）→ 通用兜底句；只要写入了 `<stage>-<attempt>-text-only.md`，文案就追加 `; its text reply was saved to <path>`。兜底文本取 `result.output` 的文本块，缺失时回退到已采集的 `assistant/attempt` 流式文本或最近一条 committed 消息文本。
 
@@ -204,12 +207,14 @@ repositoryRoots: []
 identity: { require, titlePattern, branchPatterns, baseline, cardCheck }  # branchPatterns/baseline 仅兼容旧快照
 spec:     { enabled, cli, timeoutMs, onUnreadable, maxChars, watchRevision }
 publish:  { mode, cli, timeoutMs }
-checks:   { enabled, onMismatch, endPatterns }
+checks:   { enabled, onMismatch, endPatterns, onProtectedChange, protectedPaths }
+environment: { enabled, onFailure, checks }
 agents:   { <id>: { description, instructions, preset, backend, provider, model, reasoningEffort, maxTokens, timeoutMs } }
 workflows:{ <id>: { entry, stages } }
 ```
 
 - 合并顺序：内置 → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`；项目覆盖全局，`repositoryRoots` 累加，但项目层新增的根必须先在 trust store 中按值授权，未授权时只保留全局根与当前工作区。项目只开启 `spec` 或 `publish` 而未显式写 `cli` 时，生效的内置默认 CLI 同样作为项目声明参与授权。
+- `environment.checks` 是项目声明的 argv 环境预检，项目层同样按值哈希授权；未授权时整组禁用。默认在 development 与 testing 阶段启动子 Agent 前、每个已准备的仓库目标内执行，`onFailure=block`（默认）会暂停并给出失败命令与 `/helios resume`，`warn` 只写入启动告警。检查命令不经过 shell，环境值在错误摘要中脱敏。
 - 用户覆盖不物化 schema 默认值，只写显式字段。
 - 每次启动的用户角色（`role`）与基线分支（`baseBranch`）是运行输入。角色可通过 Profile 设置 `defaultRole`（默认未设置）提供默认值，基线分支不提供配置默认值；两者都可通过会话启动参数预选并持久化在 `session_start_options` 表。
 - Profile 级覆盖：阶段启用/跳过、Agent 追加提示词、默认操作者角色、隔离策略、并发数、试点工具显示开关 `evaluationTools`（默认关闭，只控制运行中心及详情中的试点面板，不是权限边界；`profile` 与 `defaultMode` 字段仅为已存配置兼容保留 schema 占位，代码不读取）。

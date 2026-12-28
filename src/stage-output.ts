@@ -56,6 +56,67 @@ export function invalidOutputMessage(issues: ReadonlyArray<RawIssue>): string {
   return ['Agent returned invalid output:', ...lines].join('\n')
 }
 
+/** Remove one surrounding Markdown fence from a final reply, when present. */
+function unfence(text: string): string {
+  const match = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text)
+  return match?.[1]?.trim() ?? text
+}
+
+/** First balanced JSON object in a reply, ignoring braces inside strings. */
+function firstJsonObject(text: string): string | undefined {
+  const start = text.indexOf('{')
+  if (start < 0) return undefined
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = start; index < text.length; index += 1) {
+    const char = text.charAt(index)
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') inString = true
+    else if (char === '{') depth += 1
+    else if (char === '}') {
+      depth -= 1
+      if (depth === 0) return text.slice(start, index + 1)
+    }
+  }
+  return undefined
+}
+
+/**
+ * Parse a stage's final assistant reply. DSH 0.4 no longer returns a
+ * `structured` result, so the prompt asks the child to finish with one JSON
+ * object and the host extracts that object from the final message. A direct
+ * parse is preferred; a single surrounding Markdown fence and trailing prose
+ * are tolerated so a formatting slip does not discard otherwise valid work.
+ */
+export function parseOutputText(text: string, outcomes: string[], scope: OutputSchemaScope = {}): StageOutput {
+  const trimmed = text.trim()
+  if (!trimmed) throw new Error('Agent returned no structured output.')
+  const candidates = [trimmed]
+  const unfenced = unfence(trimmed)
+  if (unfenced !== trimmed) candidates.push(unfenced)
+  const object = firstJsonObject(trimmed)
+  if (object && !candidates.includes(object)) candidates.push(object)
+  let value: unknown
+  let parseFailure: string | undefined
+  for (const candidate of candidates) {
+    try {
+      value = JSON.parse(candidate)
+      parseFailure = undefined
+      break
+    } catch (error) {
+      parseFailure = error instanceof Error ? error.message : String(error)
+    }
+  }
+  if (parseFailure !== undefined) throw new Error(`Agent returned invalid JSON: ${parseFailure}`)
+  return parseOutput(value, outcomes, scope)
+}
+
 /**
  * Parse one stage's structured output, rejecting an outcome the stage does not
  * allow. Validation problems are reported together rather than one per attempt.

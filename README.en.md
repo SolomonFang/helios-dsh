@@ -13,7 +13,7 @@ dsh plugin --profile web add helios-dsh
 dsh web --no-open --port 3081
 ```
 
-Targets DSH `>=0.3.0-rc.2 <0.4.0` (Cordis 4.2 / React 19). For offline installs, run `pnpm pack` and `dsh plugin --profile web add ./helios-dsh-<version>.tgz`.
+Targets DSH `^0.4.0-rc.1` (Cordis 4.3 / React 19). For offline installs, run `pnpm pack` and `dsh plugin --profile web add ./helios-dsh-<version>.tgz`.
 
 ## Quick start
 
@@ -59,6 +59,8 @@ Deletion permanently removes run history, effort and reviews, cleans residual is
 ## What is kept (core value)
 
 - Five-stage pipeline with host-controlled transitions, `maxVisits` budgets and human-only approve/reject/pause/resume/retry/skip-testing/cancel/apply/discard controls (no model tools for these).
+- Environment preflight and blocker routing: `.helios.yml` `environment.checks` run argv checks in each prepared target before development and testing spawn a child. A failure pauses with remediation instead of becoming a development rework. A testing stage that is blocked only by a missing dependency, toolchain, service, credential or submodule can return `blocked` and pause for a human instead of routing to development.
+- Protected infrastructure edits (`test-setup.*`, `package.json`, lockfiles, build/test configs and CI files) raise a scope finding at review. The default `checks.onProtectedChange: gate` requires explicit human confirmation; decisions record both the accepted `deferredCriteria` and any `scopeChanges`.
 - Concise requirements and design: requirements target 2500–4000 characters and technical designs 3500–5500, with six conclusion-first sections and 10–20 lines of pseudocode for rule flows. Complex ACs, decision tables and tasks may extend the document, but reasoning transcripts, investigation logs and repeated evidence are excluded; structured requirements and evidence remain complete.
 - Role-scoped prompts, requirement identity & optional card check, Lark PRD/interface package intake with revision watch, host-fetched external facts, cross-end evidence rules, decision tables with clarification write-back, 12-end impact map, task breakdown, design consistency check, quality checklist, contract freeze and write-back (`preview` dry-run, `append`, `update` with read-back rollback), review-vs-diff cross-check, batched development with checkpoints, project principles and rework gap ledger (`GAP-001`). Publishing persists an operation ID, pre-write content hash and expected section before the external call. After interruption, read-back either reuses a verified write, allows a human retry only when no write is proven, or blocks changed/unknown documents without retry, overwrite or rollback.
 - Evidence references are locators, not logs: `evidence.reference` is capped at 2000 characters, `evidence.detail` at 2000 and `checks.output` at 12000. Put log excerpts in `checks.output` and long explanations in `artifact`. Review/testing criteria may be met or deferred; deferred still requires evidence, with at least one applicable criterion met.
@@ -136,6 +138,7 @@ Check `entries[].fact.usageRoutes` in `/helios evidence <runId> --json` for obse
 - In-progress integration is not a human task. Conflicts and failures surface recovery actions. An interrupted merge with an outstanding journal or incomplete rollback requires `/helios abort` before another merge or discard. Every delivery write is checked against a Host-derived confirmation token, so an old confirmation is rejected even if it arrives before the next poll.
 
 - Configuration layers: built-in defaults → `$DSH_HOME/helios.yml` → `<project>/.helios.yml`. Default `agents.*.timeoutMs` is 30 minutes (override in YAML up to 2 hours). Do **not** paste full built-in prompts into `agents.*.instructions`—doing so replaces built-in instructions and blocks prompt upgrades. Settings UI prompt boxes **append** text.
+- Project-declared `environment.checks` are pinned by the same value-hash trust gate as external commands and stay inactive until approved with `/helios trust --accept`.
 - Legacy YAML `profile` and `lanes` keys are ignored; old snapshots with `mode: fast/strict`, `policyProfile` or `lanes` still load for viewing. Legacy registry `profile.preview` data is preserved on read/save but never executed.
 - Worktrees isolate working trees, **not** the machine. Non-development stages have Shell and network without write/edit tools—read-only is a persona constraint, not an OS boundary. Use the Host filesystem/shell sandbox and approval policy for untrusted repositories or PRDs.
 - Ignored-file copying rejects source and destination symlink segments, verifies realpath containment and writes the final file through no-follow handles. `missing` uses exclusive creation; `overwrite` never follows a final symlink.

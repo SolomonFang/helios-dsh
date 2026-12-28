@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { coverageMismatchProblem, crossCheckCoverage, reviewChangeSetProblem } from '../src/checks.js'
+import {
+  coverageMismatchProblem,
+  crossCheckCoverage,
+  findProtectedChanges,
+  protectedChangeFindings,
+  reviewChangeSetProblem,
+} from '../src/checks.js'
 import { changeListSchema, coverageSchema, repositoryChangeSetSchema, stageOutputSchema } from '../src/domain.js'
 import { globToRegExp, matchesAny } from '../src/glob.js'
 
@@ -110,5 +116,32 @@ describe('review change-set availability', () => {
 
   it('accepts a complete readable change set', () => {
     expect(reviewChangeSetProblem(changes())).toBeUndefined()
+  })
+})
+
+describe('protected infrastructure changes', () => {
+  const changes = changeListSchema.parse({
+    capturedAt: '2026-12-01T00:00:00.000Z',
+    sets: [{
+      sourcePath: '/repo', path: '/repo', isolated: true, base: 'base', head: 'head',
+      files: [
+        { path: 'test-setup.js', changeType: 'modified' },
+        { path: 'package.json', changeType: 'modified' },
+        { path: 'src/service.js', changeType: 'modified' },
+      ],
+    }],
+  })
+
+  it('finds shared test, build and CI files without flagging ordinary product files', () => {
+    expect(findProtectedChanges(changes)).toEqual([
+      { path: 'test-setup.js', repository: '/repo' },
+      { path: 'package.json', repository: '/repo' },
+    ])
+    expect(findProtectedChanges(changes, ['src/service.js'])).toContainEqual({ path: 'src/service.js', repository: '/repo' })
+    const findings = protectedChangeFindings(changes, [])
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.message).toContain('test-setup.js')
+    expect(findings[0]?.message).toContain('package.json')
+    expect(findings[0]?.message).not.toContain('src/service.js')
   })
 })

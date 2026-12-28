@@ -34,6 +34,18 @@ function inspectSignals(input: string, hits: Set<Reason>): void {
 
 const presentationPath = /\.(?:css|s[ac]ss|less)$|(?:^|\/)(?:locales?|i18n|lang)\/.+\.(?:json|po|properties)$/i
 
+/**
+ * Test, fixture and documentation content often quotes user-facing error copy
+ * such as "permission denied" or "login expired". Those literals do not change
+ * production access or money behavior, so they must not raise an L4 signal from
+ * the diff scanner. Path-based signals and production diff lines still apply.
+ */
+const testOrDocPath = /(?:^|\/)(?:__tests__|tests?|spec|fixtures?|__mocks__|mocks?|docs?)\/|(?:\.test|\.spec|\.stories)\.[a-z0-9]+$|\.(?:md|mdx|markdown|rst)$|\.snap$/i
+
+function isTestOrDocPath(path: string): boolean {
+  return testOrDocPath.test(path.replaceAll('\\', '/'))
+}
+
 /** Evaluate full Host evidence, never a clipped chat projection. Once observed,
  * a critical signal survives retries, changed scope and missing diff previews. */
 export function assessRisk(run: RunSnapshot): { level: Level; reasons: string[] } {
@@ -107,8 +119,10 @@ export function assessRisk(run: RunSnapshot): { level: Level; reasons: string[] 
       }
       if (file.binary || !preview?.text || preview.reason || preview.truncated) hits.add('incomplete')
       // Scan additions and removals, not context lines or patch metadata.
-      for (const line of preview?.text?.split('\n') ?? []) {
-        if (/^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line)) inspectSignals(line.slice(1), hits)
+      if (!isTestOrDocPath(file.path)) {
+        for (const line of preview?.text?.split('\n') ?? []) {
+          if (/^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line)) inspectSignals(line.slice(1), hits)
+        }
       }
     }
   }

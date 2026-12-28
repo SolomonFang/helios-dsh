@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { contractSummary, evaluateContract } from '../src/contract.js'
 import { contractSchema, stageOutputSchema } from '../src/domain.js'
-import { makeExecution, makeRun, startTestRun } from './helpers.js'
+import { makeExecution, makeRun, stageReply, startTestRun } from './helpers.js'
 
 const table = (rows: Array<{ when: Record<string, string>; then: string }>) => contractSchema.parse({
   dimensions: [
@@ -211,7 +211,7 @@ describe('contract at run time', () => {
         childId: 'child-contract',
         result: Promise.resolve({
           stopReason: 'completed',
-          structured: {
+          output: stageReply({
             outcome: 'completed',
             summary: '需求完成',
             artifact: '# 需求',
@@ -220,7 +220,7 @@ describe('contract at run time', () => {
               dimensions: [{ id: 'entry', name: '入口', values: ['cn', 'intl', 'generic'] }],
               rows: [{ when: { entry: 'cn' }, then: '显示国内 tab' }, { when: { entry: 'intl' }, then: '不显示 tab' }],
             },
-          },
+          }),
         }),
         dispose: async () => {},
       }),
@@ -279,7 +279,7 @@ describe('contract gate failures', () => {
         childId: 'child-contract-invalid',
         result: Promise.resolve({
           stopReason: 'completed',
-          structured: {
+          output: stageReply({
             outcome: 'completed', summary: '需求完成', artifact: '# 需求',
             acceptanceCriteria: [{ id: 'AC-001', text: '按入口显示 tab', status: 'pending' }],
             contract: {
@@ -289,7 +289,7 @@ describe('contract gate failures', () => {
               ],
               rows: [{ when: { entry: 'cn' }, then: '显示国内 tab' }],
             },
-          },
+          }),
         }),
         dispose: async () => {},
       }),

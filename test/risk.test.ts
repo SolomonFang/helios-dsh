@@ -101,6 +101,19 @@ describe('adaptive delivery risk', () => {
     }
   })
 
+  it('keeps test-only error copy from escalating the production access risk', () => {
+    const testFile = delivery({
+      path: 'src/__tests__/deduct-info.test.js',
+      diffPreview: { text: '+expect(message).toBe("无权限")\n+expect(message).toBe("登录已过期")' },
+    })
+    expect(assessRisk(testFile)).toEqual({ level: 'L2', reasons: ['local'] })
+    const production = delivery({
+      path: 'src/service.js',
+      diffPreview: { text: '+if (!allowed) throw new Error("无权限")' },
+    })
+    expect(assessRisk(production)).toEqual({ level: 'L4', reasons: ['access'] })
+  })
+
   it('localizes stable keys without echoing unknown values', () => {
     expect(riskReasonText('migration', 'zh')).toContain('迁移')
     expect(riskReasonText('migration', 'en')).toContain('migration')

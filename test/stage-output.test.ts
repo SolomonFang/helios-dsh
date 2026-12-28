@@ -2,7 +2,7 @@ import { assertSupportedJsonSchema } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it } from 'vitest'
 import { outputJsonSchema } from '../src/config.js'
 import { REQUIRED_ENDS } from '../src/coverage.js'
-import { parseOutput } from '../src/stage-output.js'
+import { parseOutput, parseOutputText } from '../src/stage-output.js'
 
 const valid = () => ({ outcome: 'completed', summary: 'done', artifact: '# done' })
 
@@ -39,6 +39,20 @@ describe('stage output parsing', () => {
 
   it('rejects an outcome the stage does not declare', () => {
     expect(() => parseOutput(valid(), ['needs_clarification'])).toThrow('Agent returned an invalid outcome: completed')
+  })
+
+  it('parses the final assistant text directly, through a fence, or with surrounding prose', () => {
+    const value = { ...valid(), artifact: '# done\n\nExample: {"not": "the result"}' }
+    const json = JSON.stringify(value)
+    expect(parseOutputText(json, ['completed'])).toEqual(parseOutput(value, ['completed']))
+    expect(parseOutputText(`\`\`\`json\n${json}\n\`\`\``, ['completed'])).toEqual(parseOutput(value, ['completed']))
+    expect(parseOutputText(`提交结果如下：\n${json}\n请查收。`, ['completed'])).toEqual(parseOutput(value, ['completed']))
+  })
+
+  it('reports invalid JSON and empty replies from the final message', () => {
+    expect(() => parseOutputText('', ['completed'])).toThrow('Agent returned no structured output.')
+    expect(() => parseOutputText('{"outcome": "completed",', ['completed'])).toThrow('Agent returned invalid JSON')
+    expect(() => parseOutputText('not json at all', ['completed'])).toThrow('Agent returned invalid JSON')
   })
 
   it('rejects a Chinese or mixed-case dimension id', () => {

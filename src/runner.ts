@@ -1127,7 +1127,11 @@ export class HeliosService extends TypertRemoteService {
       const deferredGate = output.acceptanceCriteria.some(criterion => criterion.status === 'deferred')
         && ((isReviewStage(stageId, preset, definition.kind) && output.outcome === 'approved')
           || (isTestingStage(stageId, preset, definition.kind) && output.outcome === 'passed'))
-      if (!reusedApproval && (deferredGate || approvalGateApplies(definition, output.outcome) || riskGateApplies(run, definition.on[output.outcome]))) {
+      // A protected test/build/CI change needs an explicit human confirmation
+      // even when the review agent and the workflow would otherwise auto-advance.
+      const protectedGate = isReviewStage(stageId, preset, definition.kind)
+        && output.outcome === 'approved' && (run.protectedChanges?.length ?? 0) > 0
+      if (!reusedApproval && (deferredGate || protectedGate || approvalGateApplies(definition, output.outcome) || riskGateApplies(run, definition.on[output.outcome]))) {
         stage.status = 'waiting_approval'
         run.status = 'waiting_approval'
         this.store.save(agent, run)

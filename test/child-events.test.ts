@@ -8,7 +8,6 @@ import {
   projectAgentError,
   projectChildEvent,
   salvageTextOf,
-  structuredOutputFailureOf,
   textOfChildEvent,
   type CapturedChildEvent,
 } from '../src/child-events.js'
@@ -87,14 +86,6 @@ describe('child event projection', () => {
     })!
     expect(failureDetailOf([failure])).toBe('TRANSPORT: socket reset (HTTP 503, request req-42)')
     expect(failureDetailOf([failure, projectChildEvent(completedTurn(10))!])).toBeUndefined()
-  })
-
-  it('extracts structured-output validation feedback', () => {
-    const events = [
-      projectChildEvent({ type: 'tool/call', seq: 1, data: { callId: 'output-1', name: 'structured_output', arguments: '{}' } })!,
-      projectChildEvent({ type: 'tool/result', seq: 2, data: { message: { toolCallId: 'output-1', isError: true, content: [{ type: 'text', text: 'Error: invalid arguments: outcome is required' }] } } })!,
-    ]
-    expect(structuredOutputFailureOf(events)).toBe('structured_output tool call failed: invalid arguments: outcome is required')
   })
 
   it('salvages streamed text before committed text', () => {
