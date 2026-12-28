@@ -500,22 +500,22 @@ describe('RunStore run-center filters', () => {
   it('derives missing identity from the stored task for older runs', async () => {
     const path = tempDatabase()
     const legacy = makeRun({
-      task: 'er-212158 【270115】【中控 后端】支持解析波兰电子发票xml文件-丁浩',
+      task: 'er-123456 【260100】【中控 后端】测试需求标题-员工甲',
     })
     const agent = testAgent(newSession(SessionId(legacy.sessionId)))
     const store = new RunStore(path)
     try {
       await store.ensureLoaded(agent)
       store.save(agent, legacy)
-      expect(store.listAllItems({ iterationId: '270115' }).map(item => item.id)).toEqual([legacy.id])
-      expect(store.listAllItems({ requirementId: 'er-212158' })).toMatchObject([{
-        requirementId: 'er-212158', iterationId: '270115', platform: '中控 后端',
+      expect(store.listAllItems({ iterationId: '260100' }).map(item => item.id)).toEqual([legacy.id])
+      expect(store.listAllItems({ requirementId: 'er-123456' })).toMatchObject([{
+        requirementId: 'er-123456', iterationId: '260100', platform: '中控 后端',
       }])
-      expect(store.listAllItems({ iterationId: '270116' })).toEqual([])
-      expect(store.listAll({ requirementId: 'er-212158' })[0]?.identity).toMatchObject({
-        requirementId: 'er-212158', iterationId: '270115', platform: '中控 后端',
+      expect(store.listAllItems({ iterationId: '260101' })).toEqual([])
+      expect(store.listAll({ requirementId: 'er-123456' })[0]?.identity).toMatchObject({
+        requirementId: 'er-123456', iterationId: '260100', platform: '中控 后端',
       })
-      expect(store.getGlobal(legacy.id)?.identity).toMatchObject({ iterationId: '270115' })
+      expect(store.getGlobal(legacy.id)?.identity).toMatchObject({ iterationId: '260100' })
     } finally {
       store.close()
     }

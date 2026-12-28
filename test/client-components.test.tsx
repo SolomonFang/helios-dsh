@@ -18,6 +18,7 @@ import { exposedForFocus, RunCenterStore, RunCenterView, type CenterItem, type R
 import { en, type HeliosKey } from '../src/client/locales/index.js'
 import type { HeliosTranslate } from '../src/client/copy.js'
 import { runCenterItem } from '../src/format.js'
+import { clearRunNotificationLedger } from '../src/client/run-center-logic.js'
 import { makeExecution, makeRun } from './helpers.js'
 
 const t = ((key: HeliosKey, params: Record<string, unknown> = {}) => {
@@ -42,6 +43,7 @@ afterEach(async () => {
   container.remove()
   window.sessionStorage.clear()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 async function render(element: ReactElement): Promise<void> {
@@ -1361,6 +1363,23 @@ describe('run center DOM interactions', () => {
     close.focus()
     await act(async () => close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })))
     expect(document.activeElement).toBe(last)
+  })
+
+  it('keeps requirement content out of operating-system notifications', async () => {
+    const notifications: Array<{ title: string; options: NotificationOptions }> = []
+    vi.stubGlobal('Notification', class {
+      static permission: NotificationPermission = 'granted'
+      constructor(title: string, options: NotificationOptions) { notifications.push({ title, options }) }
+    })
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const run = waitingRun()
+    clearRunNotificationLedger()
+    await render(<HeliosRunCardContent run={{ ...run, status: 'running' }} execute={vi.fn()} t={t} />)
+    await render(<HeliosRunCardContent run={run} execute={vi.fn()} t={t} />)
+
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0]!.options.body).toBe(t(`stage.${run.currentStage}` as HeliosKey))
+    expect(notifications[0]!.options.body).not.toContain(run.task)
   })
 
   it('deep-links delivery actions to the code workspace and moves initial focus there', async () => {

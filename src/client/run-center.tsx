@@ -4,7 +4,7 @@ import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DeliveryMode, RunSnapshot, RunStatus } from '../domain.js'
 import type { ActivityPage } from '../activity.js'
 import { commandWithRunId, type RunCenterItem } from '../format.js'
-import { actionLabel, statusLabel, type HeliosTranslate } from './copy.js'
+import { actionLabel, stageLabel, statusLabel, type HeliosTranslate } from './copy.js'
 import { HeliosRunCardContent } from './run-card.js'
 import { Icon } from './icons.js'
 import { theme, tone } from './theme.js'
@@ -379,7 +379,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
         const previous = previousStates.current.get(run.id)
         if (claimRunNotification(run, previous, notificationState, document.hidden)) {
           try {
-            new Notification(t('center.notification.title', { status: statusLabel(t, runCenterDisplayStatus(run)) }), { body: run.task.slice(0, 140), tag: `helios-${run.id}` })
+            new Notification(t('center.notification.title', { status: statusLabel(t, runCenterDisplayStatus(run)) }), { body: stageLabel(t, run.currentStage), tag: `helios-${run.id}` })
           } catch {
             // 通知构造失败只影响提示，不应污染数据错误状态
           }

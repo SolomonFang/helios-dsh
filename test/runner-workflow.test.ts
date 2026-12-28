@@ -234,26 +234,26 @@ describe('HeliosService workflow contracts', () => {
   it('creates the requirement card from the identity analyzed by the calling AI', async () => {
     setup(successfulResponses())
     const started = await startTestRun(service!, agent, '请按需求卡推进，原始任务正文不包含编号格式。', 'default', undefined, {
-      requirementId: ' ER-212158 ',
-      iterationId: '270115',
-      title: '支持解析波兰电子发票xml文件-丁浩',
+      requirementId: ' ER-123456 ',
+      iterationId: '260100',
+      title: '测试需求标题-员工甲',
       platform: '中控 后端',
     })
     expect(started.identity).toMatchObject({
-      requirementId: 'er-212158',
-      iterationId: '270115',
+      requirementId: 'er-123456',
+      iterationId: '260100',
       platform: '中控 后端',
-      title: '支持解析波兰电子发票xml文件-丁浩',
+      title: '测试需求标题-员工甲',
     })
     const design = await waitFor(started.id, run => run.status === 'waiting_approval' && run.currentStage === 'design')
-    expect(design.identity?.requirementId).toBe('er-212158')
+    expect(design.identity?.requirementId).toBe('er-123456')
     const prompt = activationOptions.find(options => String(options.label).startsWith('requirements:'))?.prompt as Array<{ text?: string }> | undefined
-    expect(prompt?.[0]?.text).toContain('需求号 er-212158；迭代号 270115；平台 中控 后端')
+    expect(prompt?.[0]?.text).toContain('需求号 er-123456；迭代号 260100；平台 中控 后端')
   })
 
   it('rejects incomplete requirement-card fields from the AI instead of guessing', async () => {
     setup(successfulResponses())
-    await expect(startTestRun(service!, agent, '原始需求', 'default', undefined, { requirementId: 'er-212158' }))
+    await expect(startTestRun(service!, agent, '原始需求', 'default', undefined, { requirementId: 'er-123456' }))
       .rejects.toThrow(/AI 提取的需求卡字段无效.*requirement_id and iteration_id/)
   })
 

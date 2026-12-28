@@ -1336,7 +1336,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     if (claimRunNotification(run, previous.id === run.id ? previous.state : undefined, notificationPermission, document.hidden, waitingForClarification(run) || Boolean(run.baselineBlock))) {
       try {
         new Notification(t('card.notify.title', { status: statusText(t, run) }), {
-          body: `${stageLabel(t, run.currentStage)} · ${run.task.slice(0, 120)}`,
+          body: stageLabel(t, run.currentStage),
           tag: `helios-${run.id}`,
         })
       } catch {}

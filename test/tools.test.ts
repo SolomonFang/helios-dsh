@@ -151,21 +151,21 @@ describe('registered Helios tools', () => {
   it('forwards the requirement-card fields extracted by the AI before starting the run', async () => {
     const { currentAgent, service, execute } = toolHarness()
     await execute('helios_start', {
-      task: '原始需求：支持解析波兰电子发票xml文件',
+      task: '原始需求：测试需求标题',
       role: 'frontend',
-      base_branch: 'release/270115',
-      requirement_id: 'er-212158',
-      iteration_id: '270115',
-      requirement_title: '支持解析波兰电子发票xml文件-丁浩',
+      base_branch: 'release/260100',
+      requirement_id: 'er-123456',
+      iteration_id: '260100',
+      requirement_title: '测试需求标题-员工甲',
       platform: '中控 后端',
       workflow: 'default',
     })
-    expect(service.start).toHaveBeenLastCalledWith(currentAgent, '原始需求：支持解析波兰电子发票xml文件', 'default', {
+    expect(service.start).toHaveBeenLastCalledWith(currentAgent, '原始需求：测试需求标题', 'default', {
       role: 'frontend',
-      baseBranch: 'release/270115',
-      requirementId: 'er-212158',
-      iterationId: '270115',
-      title: '支持解析波兰电子发票xml文件-丁浩',
+      baseBranch: 'release/260100',
+      requirementId: 'er-123456',
+      iterationId: '260100',
+      title: '测试需求标题-员工甲',
       platform: '中控 后端',
     })
   })

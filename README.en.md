@@ -130,6 +130,8 @@ Check `entries[].fact.usageRoutes` in `/helios evidence <runId> --json` for obse
 
 ## Configuration & safety notes
 
+- **Model data boundary:** original tasks, PRDs, interface documents, external facts, absolute repository paths, diffs and test output enter prompts sent to the configured model provider; processing is not entirely local. Use only team-approved providers and models, and keep sensitive business content out of tasks and external documents. Credential filtering and environment-value redaction are not general business-data anonymization.
+- **System notifications:** browser notifications require user permission and a backgrounded page. Their body contains only the current stage and their title only the run status—never requirement IDs or titles, task text, or repository paths.
 - The SQLite evidence journal survives history clipping. Confirming a rebase is a separate event, not a new test result. Session cards are for display only. Deleting a run removes its journal, not previous DSH session logs or physical database pages.
 - In-progress integration is not a human task. Conflicts and failures surface recovery actions. An interrupted merge with an outstanding journal or incomplete rollback requires `/helios abort` before another merge or discard. Every delivery write is checked against a Host-derived confirmation token, so an old confirmation is rejected even if it arrives before the next poll.
 

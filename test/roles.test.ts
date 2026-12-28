@@ -118,7 +118,7 @@ describe('role and base branch in prompts', () => {
     run.spec = {
       sources: [{ kind: 'interface-doc', ref: 'doc-1', title: '', status: 'ok', reason: '', revision: '' }],
       metadata: {}, sections: [], blankSections: [], decisionTables: 0, findings: [], checkedAt: run.updatedAt,
-      interfaceContent: 'GET /api/receipt/deduction/description/v2 Mock: { description: string, hitFallback: boolean }',
+      interfaceContent: 'GET /api/example/display/v2 Mock: { description: string, hitFallback: boolean }',
     }
     const frontend = buildStagePrompt(run, 'design', run.agents.design!, target, 'zh')
     expect(frontend).toContain('前端 Mock／接口示例')
@@ -134,15 +134,15 @@ describe('role and base branch in prompts', () => {
   })
 
   it('lets the example frontend requirement complete from its placeholder mock without an artemis comparison', () => {
-    const frontendPath = '/workspace/huilianyi-refactoring-v2'
+    const frontendPath = '/workspace/frontend-repo'
     const run = makeRun({
       currentStage: 'requirements',
       role: 'frontend',
-      task: '发票抵扣说明样式调整：当前规则计算值与保存值不同步，前端替换 V2 并按 Mock 展示',
+      task: '示例展示规则调整：当前计算值与保存值不同步，前端替换 V2 并按 Mock 展示',
       repositoryDiscovery: {
         roots: ['/workspace'], complete: true, warnings: [],
         repositories: [
-          { name: 'huilianyi-refactoring-v2', path: frontendPath, primary: true },
+          { name: 'frontend-repo', path: frontendPath, primary: true },
           { name: 'artemis', path: '/workspace/artemis', primary: false, tags: ['backend'] },
         ],
       },
@@ -150,8 +150,8 @@ describe('role and base branch in prompts', () => {
     run.agents.requirements = { ...run.agents.requirements!, instructions: DEFAULT_AGENT_INSTRUCTIONS.zh.requirements }
     run.spec = {
       sources: [{ kind: 'interface-doc', ref: 'doc-v2', title: '', status: 'ok', reason: '', revision: '' }],
-      metadata: {}, sections: ['功能逻辑：当前规则计算的抵扣属性与保存时抵扣属性不同步'], blankSections: [], decisionTables: 0, findings: [], checkedAt: run.updatedAt,
-      interfaceContent: 'GET /api/receipt/deduction/description/v2；字段名与路径后缀为占位，待接口设计确认。Mock 响应：{ "description": "如何调整？", "hitFallback": true }',
+      metadata: {}, sections: ['功能逻辑：当前计算值与保存值不同步'], blankSections: [], decisionTables: 0, findings: [], checkedAt: run.updatedAt,
+      interfaceContent: 'GET /api/example/display/v2；字段名与路径后缀为占位，待接口设计确认。Mock 响应：{ "description": "如何调整？", "hitFallback": true }',
     }
 
     const prompt = buildStagePrompt(run, 'requirements', run.agents.requirements!, target, 'zh')

@@ -36,49 +36,49 @@ describe('requirement identity parsing', () => {
     expect(parseRequirementIdentity(text)).toMatchObject({ requirementId: 'er-1002', iterationId: '260100' })
   })
 
-  it('accepts real requirement titles with a spaced or embedded identity', () => {
-    expect(parseRequirementIdentity('er-212158 【270115】【中控 后端】支持解析波兰电子发票xml文件-丁浩')).toEqual({
-      requirementId: 'er-212158',
-      iterationId: '270115',
+  it('accepts varied requirement titles with a spaced or embedded identity', () => {
+    expect(parseRequirementIdentity('er-123456 【260100】【中控 后端】测试需求标题-员工甲')).toEqual({
+      requirementId: 'er-123456',
+      iterationId: '260100',
       platform: '中控 后端',
-      title: '支持解析波兰电子发票xml文件-丁浩',
+      title: '测试需求标题-员工甲',
     })
-    expect(parseRequirementIdentity('需求单：er-210857 【270115】【APP】新老账本添加入口显示优化（提出人：李娜娜）')).toEqual({
-      requirementId: 'er-210857',
-      iterationId: '270115',
+    expect(parseRequirementIdentity('需求单：er-123457 【260100】【APP】示例功能显示优化（提出人：员工乙）')).toEqual({
+      requirementId: 'er-123457',
+      iterationId: '260100',
       platform: 'APP',
-      title: '新老账本添加入口显示优化（提出人：李娜娜）',
+      title: '示例功能显示优化（提出人：员工乙）',
     })
-    expect(parseRequirementIdentity('- 标题：er-210857-【270115】【APP】标题')).toMatchObject({
-      requirementId: 'er-210857', iterationId: '270115', platform: 'APP', title: '标题',
+    expect(parseRequirementIdentity('- 标题：er-123457-【260100】【APP】标题')).toMatchObject({
+      requirementId: 'er-123457', iterationId: '260100', platform: 'APP', title: '标题',
     })
   })
 
   it('combines an issue number and iteration title written on separate lines', () => {
     const text = [
-      '开始需求 er-210907。',
+      '开始需求 er-123458。',
       '',
-      '- 编号：er-210907',
-      '- 标题：【270115】【APP】账本动画效果优化-马永康',
+      '- 编号：er-123458',
+      '- 标题：【260100】【APP】示例动画效果优化-员工丙',
     ].join('\n')
     expect(parseRequirementIdentity(text)).toEqual({
-      requirementId: 'er-210907',
-      iterationId: '270115',
+      requirementId: 'er-123458',
+      iterationId: '260100',
       platform: 'APP',
-      title: '账本动画效果优化-马永康',
+      title: '示例动画效果优化-员工丙',
     })
   })
 
   it('does not guess when cross-line identity candidates are ambiguous', () => {
     expect(parseRequirementIdentity([
-      '处理 er-210907 与 er-210908',
-      '【270115】【APP】标题甲',
-      '【270116】【APP】标题乙',
+      '处理 er-123458 与 er-123459',
+      '【260100】【APP】标题甲',
+      '【260101】【APP】标题乙',
     ].join('\n'))).toBeUndefined()
     expect(parseRequirementIdentity([
-      '处理 er-210907',
-      '【270115】【APP】标题甲',
-      '【270115】【H5】标题乙',
+      '处理 er-123458',
+      '【260100】【APP】标题甲',
+      '【260100】【H5】标题乙',
     ].join('\n'))).toBeUndefined()
   })
 
@@ -86,20 +86,20 @@ describe('requirement identity parsing', () => {
     expect(parseIdentityInput(undefined)).toBeUndefined()
     expect(parseIdentityInput({})).toBeUndefined()
     expect(parseIdentityInput({
-      requirementId: ' ER-212158 ',
-      iterationId: ' 270115 ',
-      title: ' 支持解析波兰电子发票xml文件-丁浩 ',
+      requirementId: ' ER-123456 ',
+      iterationId: ' 260100 ',
+      title: ' 测试需求标题-员工甲 ',
       platform: ' 中控 后端 ',
     })).toEqual({
-      requirementId: 'er-212158',
-      iterationId: '270115',
+      requirementId: 'er-123456',
+      iterationId: '260100',
       platform: '中控 后端',
-      title: '支持解析波兰电子发票xml文件-丁浩',
+      title: '测试需求标题-员工甲',
     })
-    expect(() => parseIdentityInput({ requirementId: 'er-212158' })).toThrow(/together/)
-    expect(() => parseIdentityInput({ requirementId: 'er-212158', iterationId: '270115' })).toThrow(/requirement_title/)
-    expect(() => parseIdentityInput({ requirementId: '212158', iterationId: '270115', title: '标题' })).toThrow(/er-123456/)
-    expect(() => parseIdentityInput({ requirementId: 'er-212158', iterationId: '2701', title: '标题' })).toThrow(/6 digits/)
+    expect(() => parseIdentityInput({ requirementId: 'er-123456' })).toThrow(/together/)
+    expect(() => parseIdentityInput({ requirementId: 'er-123456', iterationId: '260100' })).toThrow(/requirement_title/)
+    expect(() => parseIdentityInput({ requirementId: '212158', iterationId: '260100', title: '标题' })).toThrow(/er-123456/)
+    expect(() => parseIdentityInput({ requirementId: 'er-123456', iterationId: '2701', title: '标题' })).toThrow(/6 digits/)
   })
 
   it('rejects ids that do not match the expected shape', () => {

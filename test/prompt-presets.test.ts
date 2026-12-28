@@ -69,9 +69,9 @@ describe('stage prompt assembly', () => {
   it('treats requirement and iteration ids as optional naming metadata', () => {
     const run = makeRun({
       identity: {
-        requirementId: 'er-210985',
-        iterationId: '270115',
-        title: '发票抵扣说明样式调整',
+        requirementId: 'er-123456',
+        iterationId: '260100',
+        title: '测试需求标题',
         baselineCandidates: [],
         warnings: [],
       },
