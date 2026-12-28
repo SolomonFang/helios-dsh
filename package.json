@@ -1,6 +1,6 @@
 {
   "name": "helios-dsh",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "Configurable multi-agent software delivery workflows for DeepSeek Harness",
   "type": "module",
   "main": "./dist/index.mjs",
