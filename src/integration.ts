@@ -419,7 +419,7 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
         }
         // Only accept layouts a successful rebase can produce: an empty
         // delivery that simply fast-forwarded onto the rebase target, or the
-        // delivery checkpoint chain sitting on it. Anything else means the
+        // delivery commit (or a legacy checkpoint chain) sitting on it. Anything else means the
         // worktree HEAD does not describe the delivery, and anchoring the patch
         // there would merge the wrong changes (or revert the source commits).
         const head = result.deliveryHead ?? await captureGitHead(target.path)
@@ -441,7 +441,7 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
           return
         }
         target.deliveryHead = head
-        // `git diff <base>` must be the delivery patch: the checkpoint chain sits
+        // `git diff <base>` must be the delivery patch: the delivery commit sits
         // on the rebase target, while an empty delivery has HEAD equal to its own
         // baseline, so the patch is empty in both cases.
         target.deliveryBase = landed ? sourceHead : head

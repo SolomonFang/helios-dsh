@@ -92,6 +92,39 @@ export async function runGitResult(cwd: string, args: string[], options: GitRunO
   }
 }
 
+export interface GitIdentity {
+  name: string
+  email: string
+  /** Arguments that make Git use this identity for author and committer. */
+  configArgs: string[]
+}
+
+/**
+ * Resolve the identity the operator already configured for this repository.
+ *
+ * Host-created delivery commits belong to the current user, not to Helios, so
+ * history remains attributable after a merge. Git's own precedence applies:
+ * repository config first, then global/included config. An environment
+ * identity is accepted when no config exists. A missing identity is an error:
+ * silently inventing Helios would leave unattributable commits in history.
+ */
+export async function resolveGitIdentity(cwd: string): Promise<GitIdentity> {
+  const [nameResult, emailResult] = await Promise.all([
+    runGitResult(cwd, ['config', '--get', 'user.name']),
+    runGitResult(cwd, ['config', '--get', 'user.email']),
+  ])
+  const name = (nameResult.ok ? nameResult.stdout.trim() : '')
+    || process.env.GIT_AUTHOR_NAME?.trim()
+    || process.env.GIT_COMMITTER_NAME?.trim()
+  const email = (emailResult.ok ? emailResult.stdout.trim() : '')
+    || process.env.GIT_AUTHOR_EMAIL?.trim()
+    || process.env.GIT_COMMITTER_EMAIL?.trim()
+  if (!name || !email) {
+    throw new Error('Git commit identity is not configured: set user.name and user.email in this repository or the global Git config, or provide GIT_AUTHOR_NAME and GIT_AUTHOR_EMAIL before retrying.')
+  }
+  return { name, email, configArgs: ['-c', `user.name=${name}`, '-c', `user.email=${email}`] }
+}
+
 export interface NameStatusEntry {
   /** Raw git status letter (`A`, `M`, `D`, `R`, …). */
   status: string

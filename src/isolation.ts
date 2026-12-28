@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import type { RepositoryTarget } from './domain.js'
 import { deliveryBranchName } from './delivery.js'
-import { parseNameStatusZ, runGit, runGitResult } from './git.js'
+import { parseNameStatusZ, resolveGitIdentity, runGit, runGitResult } from './git.js'
 import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile, isSensitivePath } from './revision.js'
 import { captureUnmergedFiles, conflictLimitError, MAX_CONFLICT_FILES, scanConflictMarkers } from './conflicts.js'
 import { safeRelativePath } from './paths.js'
@@ -200,18 +200,32 @@ export async function assertDeliveryCheckpoint(target: RepositoryTarget): Promis
   if (changes.length) throw new Error(`Delivery has uncommitted changes: ${target.path}\n${changes.slice(0, 20).join('\n').slice(0, 4000)}`)
 }
 
-/** Host-owned commit, with the preceding checkpoint as its only permitted parent. */
+/**
+ * Host-owned delivery commit rebuilt directly on the target baseline.
+ *
+ * The delivery branch always has at most one commit above `deliveryBase`.
+ * Rebuilding instead of stacking keeps the target branch history to a single
+ * operator-authored commit after merge, while the worktree still checkpoints
+ * every batch and retry. If the working tree no longer differs from the
+ * baseline, the delivery commit is removed.
+ */
 export async function checkpointDelivery(target: RepositoryTarget, message: string, persistIntent?: () => void): Promise<string> {
   // The host may have stopped after the ref transaction but before saving its
   // acknowledgement. Only adopt the exact object recorded before that write.
   const pending = target.pendingDeliveryHead
   if (pending && await captureGitHead(target.path) === pending) {
     await assertDeliveryIdentity({ ...target, deliveryHead: pending })
-    if (await parentCommit(target.path, pending) !== target.deliveryHead) throw new Error('Invalid delivery checkpoint recovery parent')
-    target.deliveryHead = pending
+    if (pending === target.deliveryBase) {
+      // A crash after removing a fully reverted delivery.
+      target.deliveryHead = pending
+    } else {
+      if (!target.deliveryBase || await parentCommit(target.path, pending) !== target.deliveryBase) throw new Error('Invalid delivery checkpoint recovery parent')
+      target.deliveryHead = pending
+    }
   }
   delete target.pendingDeliveryHead
   const previous = await assertDeliveryIdentity(target)
+  const base = target.deliveryBase!
   const localGit = (args: string[]) => git(target.path, ['-c', hooksPathConfig(), ...args])
   const rejectSensitive = (paths: string[]) => {
     if (paths.some(isSensitivePath)) throw new Error('交付含有敏感文件，请移除敏感更改后再重试。')
@@ -220,15 +234,38 @@ export async function checkpointDelivery(target: RepositoryTarget, message: stri
   rejectSensitive(status.stdout.split('\0').map(entry => entry.slice(3)).filter(Boolean))
   await localGit(['add', '-A'])
   const tree = (await git(target.path, ['write-tree'])).stdout.trim()
-  rejectSensitive((await localGit(['diff', '--no-renames', '--name-only', '-z', previous, tree, '--'])).stdout.split('\0'))
-  if (tree !== (await git(target.path, ['rev-parse', `${previous}^{tree}`])).stdout.trim()) {
-    const commit = (await git(target.path, ['-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', previous, '-m', message])).stdout.trim()
-    target.pendingDeliveryHead = commit
-    persistIntent?.()
-    await localGit(['update-ref', `refs/heads/${target.deliveryBranch}`, commit, previous])
-    target.deliveryHead = commit
-    delete target.pendingDeliveryHead
+  rejectSensitive((await localGit(['diff', '--no-renames', '--name-only', '-z', base, tree, '--'])).stdout.split('\0'))
+  const baseTree = (await git(target.path, ['rev-parse', `${base}^{tree}`])).stdout.trim()
+  const previousTree = (await git(target.path, ['rev-parse', `${previous}^{tree}`])).stdout.trim()
+  if (tree === baseTree) {
+    // The delivery was fully reverted (or was empty): no commit is the honest
+    // representation. Record the intent so a crash during the ref move can be
+    // distinguished from an operator resetting the checkout.
+    if (previous !== base) {
+      target.pendingDeliveryHead = base
+      persistIntent?.()
+      await localGit(['update-ref', `refs/heads/${target.deliveryBranch}`, base, previous])
+      target.deliveryHead = base
+      delete target.pendingDeliveryHead
+    }
+    await assertDeliveryCheckpoint(target)
+    return target.deliveryHead!
   }
+  if (tree === previousTree) {
+    await assertDeliveryCheckpoint(target)
+    return previous
+  }
+  const identity = await resolveGitIdentity(target.path)
+  const commit = (await git(target.path, [
+    ...identity.configArgs,
+    '-c', 'commit.gpgsign=false',
+    'commit-tree', tree, '-p', base, '-m', message,
+  ])).stdout.trim()
+  target.pendingDeliveryHead = commit
+  persistIntent?.()
+  await localGit(['update-ref', `refs/heads/${target.deliveryBranch}`, commit, previous])
+  target.deliveryHead = commit
+  delete target.pendingDeliveryHead
   await assertDeliveryCheckpoint(target)
   return target.deliveryHead!
 }
@@ -435,8 +472,9 @@ async function rebaseCheckpointedDelivery(target: RepositoryTarget, options: Reb
       message: error instanceof Error ? error.message : String(error),
     }
   }
+  const identity = await resolveGitIdentity(target.path)
   const rebase = await gitResult(target.path, [
-    '-c', hooksPathConfig(), '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
+    '-c', hooksPathConfig(), ...identity.configArgs, '-c', 'commit.gpgsign=false',
     'rebase', options.targetHead,
   ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(rebase.stdout, rebase.stderr)
@@ -486,6 +524,7 @@ async function rebaseCheckpointedDelivery(target: RepositoryTarget, options: Reb
 export async function rebaseRepositoryTarget(target: RepositoryTarget, options: RebaseOptions): Promise<RebaseResult> {
   if (target.checkpointed) return rebaseCheckpointedDelivery(target, options)
   const branch = options.branch
+  const identity = await resolveGitIdentity(target.path)
   const created = await gitResult(target.path, ['-c', hooksPathConfig(), 'switch', '-c', branch])
   if (!created.ok) {
     const switched = await gitResult(target.path, ['-c', hooksPathConfig(), 'switch', branch])
@@ -537,8 +576,7 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
   const committed = !clean.ok
   if (committed) {
     const commit = await gitResult(target.path, [
-      '-c', 'user.name=Helios',
-      '-c', 'user.email=helios@localhost',
+      ...identity.configArgs,
       '-c', 'commit.gpgsign=false',
       'commit', '--no-verify', '-m', options.message,
     ])
@@ -570,7 +608,7 @@ export async function rebaseRepositoryTarget(target: RepositoryTarget, options: 
     ? (await parentCommit(target.path, deliveryHead)) ?? undefined
     : undefined
   const rebase = await gitResult(target.path, [
-    '-c', hooksPathConfig(), '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost', '-c', 'commit.gpgsign=false',
+    '-c', hooksPathConfig(), ...identity.configArgs, '-c', 'commit.gpgsign=false',
     'rebase', options.targetHead,
   ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(rebase.stdout, rebase.stderr)
@@ -625,10 +663,11 @@ export async function isAncestorCommit(cwd: string, ancestor: string, descendant
 /**
  * True when a successful rebase produced a usable delivery history.
  *
- * A delivery can contain several checkpoints: each completed round commits on
- * top of the previous one, so HEAD may be any chain above the rebase target.
- * The original baseline must still be an ancestor of the target; otherwise Git
- * also replayed source commits and the diff would include more than the delivery.
+ * The current model keeps one delivery commit directly above the rebase
+ * target. Older runs may still carry a chain of checkpoints, so accept any
+ * history above the target while requiring the original baseline to remain an
+ * ancestor of that target; otherwise Git also replayed source commits and the
+ * diff would include more than the delivery.
  */
 export async function isRebasedDeliveryHead(cwd: string, targetHead: string, head: string | undefined, previousBase?: string | undefined): Promise<boolean> {
   if (!head) return false
@@ -638,7 +677,7 @@ export async function isRebasedDeliveryHead(cwd: string, targetHead: string, hea
 }
 
 export interface ContinueRebaseOptions {
-  /** Rebase target recorded before the rebase; the delivery commits must sit on it. */
+  /** Rebase target recorded before the rebase; the delivery commit must sit on it. */
   expectedBase?: string
   /** Conflict-fix only: stage these paths instead of every worktree change. */
   paths?: readonly string[]
@@ -711,8 +750,9 @@ export async function continueRepositoryRebase(target: RepositoryTarget, options
       message: `Unmerged paths remain in ${target.path}.`,
     }
   }
+  const identity = await resolveGitIdentity(target.path)
   const continued = await gitResult(target.path, [
-    '-c', hooksPathConfig(), '-c', 'user.name=Helios', '-c', 'user.email=helios@localhost',
+    '-c', hooksPathConfig(), ...identity.configArgs,
     '-c', 'core.editor=true', '-c', 'commit.gpgsign=false', 'rebase', '--continue',
   ], 16 * 1024 * 1024, 600_000)
   const output = combinedOutput(continued.stdout, continued.stderr)

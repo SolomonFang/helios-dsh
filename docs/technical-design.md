@@ -251,7 +251,7 @@ workflows:{ <id>: { entry, stages } }
 ### 执行、检查点提交与最终统一验收（方案 P2）
 
 - 每个批次启动一个子 Agent，提示词附带本批任务清单与已完成批次摘要。批次内只做结构化输出解析、本批任务与 AC 归属等**与中间状态无关的结构校验**，不在批次间跑项目测试、改动面核对或原则门禁（中间态天然可能不完整，按批判红只会产生假告警）。
-- 每批完成且返回 `completed` 后，隔离交付调用 `checkpointDelivery` 打一个检查点提交（提交说明带 `(batch i/N)`）；非隔离运行没有 Git 提交，只保留调用边界。
+- 每批完成且返回 `completed` 后，隔离交付调用 `checkpointDelivery` 重建唯一的交付提交（提交说明带 `(batch i/N)`）；它始终直接位于 `deliveryBase` 上，不会在分支里叠加多轮提交，工作区内容回退到基线时则移除该提交。非隔离运行没有 Git 提交，只保留调用边界。
 - 某批返回 `needs_clarification` 时记录该批次为 `clarification` 并停止后续批次；阶段进入暂停/澄清处理。
 - 全部批次结束后合并各批输出（`outcome` 按严格度合并；`acceptanceCriteria` 按 id 取 `unmet` > `pending` > `deferred` > `met`，`not_applicable` 不阻塞；`artifact` 按批次分节拼接；`findings`/`checks` 取并集），随后走一次完整的阶段校验链：证据校验、改动面核对、原则门禁与任务台账。
 - 最终校验额外通过 `staleCodeEvidence` 检查每条 `met` 验收标准中形如仓库内路径的 `code` 证据引用在最终树里是否仍然存在；被后续批次重构删掉的文件记 medium finding，不靠模型自我背书。
@@ -259,7 +259,7 @@ workflows:{ <id>: { entry, stages } }
 
 ### 失败保留与恢复（方案 R1：不隐式回滚）
 
-- 已成功的批次保留各自的检查点提交，失败批次未提交的改动留在工作区，运行转 `paused` 等人处理。插件**从不自动执行 `reset --hard` 回滚批次**——工作区里可能有人刚做的手动修复，回滚入口留给用户显式执行 Git 操作。
+- 已成功批次的结果仍记录在 `batches` 中；交付分支只保留当前最新的单提交，失败批次未提交的改动留在工作区，运行转 `paused` 等人处理。插件**从不自动执行 `reset --hard` 回滚批次**——工作区里可能有人刚做的手动修复，回滚入口留给用户显式执行 Git 操作。
 - 卡片列出每批的任务 ID、状态、提交、耗时与复用来源；快照保存在 `stageExecution.batches`（含每批 `output`、`commit`、`promptChars`、`reusedFromAttempt` 等），用于断点复用与观测。
 
 ### 断点续跑与按缺口选择性重跑
@@ -271,6 +271,7 @@ workflows:{ <id>: { entry, stages } }
 ## 9. 隔离与交付
 
 - 干净 Git 仓库使用运行专属 Worktree 与本地交付分支；Worktree 从所选 `baseBranch` 的提交切出并记录为 `baseHead` / `deliveryBase`。从仓缺分支时以 `baselineBlock` 暂停，选择绑定暂停 ID、仓库、分支和提交。`baselineDecisions` 仅在本次运行生效；创建前和初始化前复核分支头，漂移时重新确认。开发成功后 Host 提交并记录 SHA。
+- 交付分支最多保留一个位于 `deliveryBase` 之上的交付提交：每轮开发、返工或批次完成都会重建该提交并替换旧提交，最终合并因此只把当前人的一个提交引入目标分支。提交作者和提交者取自当前仓库/全局 Git 配置的 `user.name`、`user.email`（也接受环境身份）；两者都缺失时明确报错，不再伪造成 Helios。空交付不创建提交，`checkpointDelivery` 只记录基线。
 - 若源仓库检出的是其他分支或分离头，目标记录 `checkedOutBranch`；应用时通过 `git update-ref` 原子快进所选分支引用，当前检出与工作区保持不变，并挡住该分支已在其他 Worktree 检出的情况。工作区与所选分支相同时沿用原快进行为。
 - 评审与测试记录各自检查的版本；最终验收要求版本仍然新鲜。
 - 应用：源仓库版本仍与启动基线一致、所选分支未移动且工作区干净时，应用交付；任一漂移会阻止应用。回滚按同一判定恢复原分支引用或工作区。

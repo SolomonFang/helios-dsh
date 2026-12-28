@@ -53,6 +53,8 @@ beforeEach(() => {
   mkdirSync(repo, { recursive: true })
   process.env.DSH_HOME = join(root, 'home')
   git(repo, ['init', '-q'])
+  git(repo, ['config', 'user.name', 'Repo User'])
+  git(repo, ['config', 'user.email', 'repo@example.com'])
   writeFileSync(join(repo, 'app.txt'), 'v1\n')
   commitRepo('init')
 })
@@ -145,7 +147,13 @@ describe('worktree isolation', () => {
     const first = await checkpointDelivery(target, 'develop')
     writeFileSync(join(target.path, 'new.txt'), 'refined\n')
     const second = await checkpointDelivery(target, 'refine')
-    expect(git(repo, ['rev-parse', `${second}^`]).trim()).toBe(first)
+    // The delivery branch keeps one commit directly on the baseline instead of
+    // stacking a second Helios commit in front of the source history.
+    expect(git(repo, ['rev-parse', `${second}^`]).trim()).toBe(target.baseHead)
+    expect(git(repo, ['rev-list', '--count', `${target.baseHead}..${second}`]).trim()).toBe('1')
+    expect(second).not.toBe(first)
+    expect(git(repo, ['show', '-s', '--format=%an <%ae>|%cn <%ce>', second]).trim())
+      .toBe('Repo User <repo@example.com>|Repo User <repo@example.com>')
     await applyRepositoryTargets([target])
 
     expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('v2\n')
@@ -180,6 +188,18 @@ describe('worktree isolation', () => {
     const target = await createRepositoryTarget(repo, 'template', 0, true)
     writeFileSync(join(target.path, '.env.example'), 'TOKEN=\n')
     await expect(checkpointDelivery(target, 'template')).resolves.toBeTruthy()
+  })
+
+  it('removes the delivery commit when the worktree returns to the baseline', async () => {
+    const target = await createRepositoryTarget(repo, 'reverted', 0, true)
+    writeFileSync(join(target.path, 'app.txt'), 'v2\n')
+    await checkpointDelivery(target, 'develop')
+    expect(target.deliveryHead).not.toBe(target.baseHead)
+    writeFileSync(join(target.path, 'app.txt'), 'v1\n')
+    const reverted = await checkpointDelivery(target, 'revert development')
+    expect(reverted).toBe(target.baseHead)
+    expect(git(target.path, ['rev-parse', 'HEAD']).trim()).toBe(target.baseHead)
+    expect(git(target.path, ['status', '--porcelain']).trim()).toBe('')
   })
 
   it('refuses to apply a legacy delivery that contains a sensitive file', async () => {

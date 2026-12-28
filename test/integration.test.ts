@@ -40,6 +40,8 @@ function initRepo(path: string, file = 'app.txt', content = 'v1\n'): void {
   git(path, ['init', '-q'])
   writeFileSync(join(path, file), content)
   commitRepo(path, 'init')
+  git(path, ['config', 'user.name', 'Repo User'])
+  git(path, ['config', 'user.email', 'repo@example.com'])
 }
 
 function deps(overrides: Partial<IntegrationDependencies> = {}): IntegrationDependencies {
@@ -998,13 +1000,14 @@ describe('checkpointed delivery', () => {
     await removeRepositoryTargets([target])
   })
 
-  it('rebases a delivery with several checkpoint commits stacked on the baseline', async () => {
+  it('rebases a single delivery commit on the baseline', async () => {
     const target = await ready(repo)
     try {
       const first = target.deliveryHead!
       writeFileSync(join(target.path, 'refined.txt'), 'refined\n')
       const second = await checkpointDelivery(target, 'refine')
-      expect(git(target.path, ['rev-parse', `${second}^`]).trim()).toBe(first)
+      expect(git(target.path, ['rev-parse', `${second}^`]).trim()).toBe(target.baseHead)
+      expect(second).not.toBe(first)
       const run = reviewed([target])
 
       // Retrying on the unchanged baseline is a no-op for Git, not a failure.
@@ -1022,7 +1025,10 @@ describe('checkpointed delivery', () => {
       updated = run.repositoryTargets[0]!
       expect(updated.deliveryBase).toBe(sourceHead)
       expect(updated.deliveryHead).not.toBe(second)
-      expect(git(target.path, ['rev-list', '--count', `${sourceHead}..${updated.deliveryHead}`]).trim()).toBe('2')
+      expect(git(target.path, ['rev-list', '--count', `${sourceHead}..${updated.deliveryHead}`]).trim()).toBe('1')
+      expect(git(target.path, ['rev-parse', `${updated.deliveryHead}^`]).trim()).toBe(sourceHead)
+      expect(git(target.path, ['show', '-s', '--format=%an <%ae>|%cn <%ce>', updated.deliveryHead!]).trim())
+        .toBe('Repo User <repo@example.com>|Repo User <repo@example.com>')
       expect(updated.deliveryRebase).toMatchObject({ contentChanged: false, fromHead: second, toHead: updated.deliveryHead })
 
       await mergeRun(run, deps())
@@ -1037,14 +1043,15 @@ describe('checkpointed delivery', () => {
     }
   })
 
-  it('continues a conflict fix when the delivery has stacked checkpoint commits', async () => {
+  it('continues a conflict fix for a single delivery commit', async () => {
     const target = await createRepositoryTarget(repo, 'run-stacked-conflict', 0, true)
     try {
       writeFileSync(join(target.path, 'stack-first.txt'), 'first\n')
       const first = await checkpointDelivery(target, 'first round')
       writeFileSync(join(target.path, 'app.txt'), 'delivered\n')
       const second = await checkpointDelivery(target, 'second round')
-      expect(git(target.path, ['rev-parse', `${second}^`]).trim()).toBe(first)
+      expect(git(target.path, ['rev-parse', `${second}^`]).trim()).toBe(target.baseHead)
+      expect(second).not.toBe(first)
       writeFileSync(join(repo, 'app.txt'), 'source\n')
       commitRepo(repo, 'source edit')
       const sourceHead = git(repo, ['rev-parse', 'HEAD']).trim()
@@ -1059,7 +1066,10 @@ describe('checkpointed delivery', () => {
       expect(run.integration?.status).toBe('succeeded')
       const updated = run.repositoryTargets[0]!
       expect(updated.deliveryBase).toBe(sourceHead)
-      expect(git(target.path, ['rev-list', '--count', `${sourceHead}..${updated.deliveryHead}`]).trim()).toBe('2')
+      expect(git(target.path, ['rev-list', '--count', `${sourceHead}..${updated.deliveryHead}`]).trim()).toBe('1')
+      expect(git(target.path, ['rev-parse', `${updated.deliveryHead}^`]).trim()).toBe(sourceHead)
+      expect(git(target.path, ['show', '-s', '--format=%cn <%ce>', updated.deliveryHead!]).trim())
+        .toBe('Repo User <repo@example.com>')
       expect(updated.deliveryRebase).toMatchObject({ contentChanged: true, fromHead: second, toHead: updated.deliveryHead })
       expect(readFileSync(join(target.path, 'stack-first.txt'), 'utf8')).toBe('first\n')
       expect(readFileSync(join(target.path, 'app.txt'), 'utf8')).toBe('resolved\n')
