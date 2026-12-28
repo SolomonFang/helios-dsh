@@ -11,6 +11,7 @@ import { theme, tone } from './theme.js'
 import { canDeleteRun, claimRunNotification, groupRuns, runCenterDisplayStatus, runCenterPollDelay, runCenterStateKey, runCenterTitle, sameRunCenterItems, shouldPollRunCenter, workspaceDisplayLabels } from './run-center-logic.js'
 import { DeleteConfirmation } from './delete-confirmation.js'
 import { recoveryDraftKey } from '../stage-recovery.js'
+import type { RunDetailIntent } from './run-card-logic.js'
 import { acceptedCommandError, isAcceptedCommandError } from './command-result.js'
 import type { DeletionImpact } from '../cohort.js'
 import type { PilotLoader } from './pilot-panel.js'
@@ -81,7 +82,10 @@ export class RunCenterStore {
 
 function describeError(t: HeliosTranslate, cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause)
-  return message.includes('subagent routing') ? t('center.error.subagentOnly') : message
+  if (message.includes('subagent routing')) return t('center.error.subagentOnly')
+  if (message.includes('Unreadable run snapshot:')) return t('center.error.unreadable')
+  if (message.includes('Unknown run:')) return t('center.error.notFound')
+  return message
 }
 
 interface RunCenterHeaderProps {
@@ -159,6 +163,16 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
+export function exposedForFocus(element: HTMLElement, dialog: HTMLElement): boolean {
+  let current: HTMLElement | null = element
+  while (current && current !== dialog) {
+    const parent: HTMLElement | null = current.parentElement
+    if (parent instanceof HTMLDetailsElement && !parent.open && current.tagName !== 'SUMMARY') return false
+    current = parent
+  }
+  return true
+}
+
 interface CenterProps { sessionId: string; driver: RunCenterDriver; store: RunCenterStore; renderFactorySlot?: RenderFactorySlot | undefined; t: HeliosTranslate }
 
 export function RunCenterView(props: CenterProps) {
@@ -186,6 +200,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
   const [catalog, setCatalog] = useState<CenterItem[]>([])
   const [catalogMeta, setCatalogMeta] = useState<{ total: number; truncated: boolean; workspaces: string[]; repositories: string[] }>({ total: 0, truncated: false, workspaces: [], repositories: [] })
   const [detail, setDetail] = useState<RunSnapshot | undefined>()
+  const [detailIntent, setDetailIntent] = useState<RunDetailIntent>('decision')
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [manualRefreshing, setManualRefreshing] = useState(false)
@@ -203,6 +218,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
   const [confirmation, setConfirmation] = useState<{ item: CenterItem; trigger: HTMLButtonElement; request: number }>()
   const [error, setError] = useState('')
   const [detailError, setDetailError] = useState('')
+  const [detailErrorId, setDetailErrorId] = useState('')
   const [inspecting, setInspecting] = useState('')
   const [unconfirmedId, setUnconfirmedId] = useState('')
   const unconfirmedRef = useRef('')
@@ -243,6 +259,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     detailSnapshotRef.current = undefined
     setDetail(undefined)
     setDetailError('')
+    setDetailErrorId('')
   }, [])
 
   useEffect(() => {
@@ -342,9 +359,11 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
       if (detailResult.value && detailStillCurrent) {
         openDetail(detailResult.value)
         setDetailError('')
+        setDetailErrorId('')
       }
     } else if (detailStillCurrent) {
       setDetailError(describeError(t, detailResult.reason))
+      setDetailErrorId(openId ?? '')
     }
     if (catalogRuns) {
       catalogReady.current = true
@@ -456,9 +475,10 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     }
     document.body.style.overflow = 'hidden'
     const focusable = () => [...dialog.querySelectorAll<HTMLElement>(focusableSelector)]
-      .filter(element => element.getClientRects().length > 0 && element.getAttribute('aria-hidden') !== 'true')
+      .filter(element => element.getClientRects().length > 0 && element.getAttribute('aria-hidden') !== 'true' && exposedForFocus(element, dialog))
     const closeButton = dialog.querySelector<HTMLElement>('.helios-run-center-detail-close')
-    ;(closeButton ?? dialog).focus()
+    const initialFocus = dialog.querySelector<HTMLElement>('[data-helios-initial-focus="true"]')
+    ;(initialFocus ?? closeButton ?? dialog).focus()
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -495,17 +515,20 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     }
   }, [detailId])
 
-  const inspect = useCallback(async (runId: string, trigger?: HTMLElement) => {
+  const inspect = useCallback(async (runId: string, trigger?: HTMLElement, intent: RunDetailIntent = 'decision') => {
     setConfirmation(undefined)
     if (trigger) detailTriggerRef.current = trigger
     else if (!detailTriggerRef.current) detailTriggerRef.current = document.activeElement as HTMLElement | null
     const current = ++inspectSeq.current
     setInspecting(runId)
+    setDetailError('')
+    setDetailErrorId('')
     try {
       const ownerSessionId = catalog.find(run => run.id === runId)?.sessionId ?? runs.find(run => run.id === runId)?.sessionId ?? sessionId
       const next = await driver.inspect(ownerSessionId, runId)
       if (current !== inspectSeq.current || (trigger && !trigger.isConnected)) return
       openDetail(next)
+      setDetailIntent(intent)
       if (unconfirmedRef.current === runId) {
         unconfirmedRef.current = ''
         unconfirmedSessionRef.current = ''
@@ -513,9 +536,11 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
         updateAction(runId)
       }
       setDetailError('')
+      setDetailErrorId('')
     } catch (cause) {
       if (current !== inspectSeq.current || (trigger && !trigger.isConnected)) return
       setDetailError(describeError(t, cause))
+      setDetailErrorId(runId)
     } finally {
       if (current === inspectSeq.current) setInspecting('')
     }
@@ -527,6 +552,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
     inspectSeq.current += 1
     setInspecting('')
     setDetailError('')
+    setDetailErrorId('')
     setConfirmation(undefined)
     if (evaluating) setPilotVersion(n => n + 1)
     setView(next)
@@ -735,7 +761,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
         </div>
       ) : null}
 
-      {runs.length ? <RunCenterList groups={groups} actions={actions} inspecting={inspecting} now={now} loading={loading}
+      {runs.length ? <RunCenterList groups={groups} actions={actions} inspecting={inspecting} detailErrorId={detailErrorId} now={now} loading={loading}
         onInspect={inspect} onDelete={requestDelete} openSession={driver.openSession} t={t} /> : null}
       </>}
       </div>
@@ -754,6 +780,7 @@ function SessionCenter({ sessionId, driver, store, renderFactorySlot, t }: Cente
             <AfterSidebarOpen.Provider value={closeDetail}><HeliosRunCardContent
               key={detail.id}
               run={detail}
+              initialIntent={detailIntent}
               refreshPending={unconfirmedId === detail.id}
               execute={detailExecute}
               loadActivity={driver.activity ? loadActivity : undefined}

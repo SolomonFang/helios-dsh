@@ -55,7 +55,7 @@ describe('structured workflow recovery', () => {
     const panel = container.querySelector<HTMLElement>(`section[aria-label="${t('recovery.questions.title')}"]`)!
     expect(panel.textContent).toContain(question)
     expect(panel.compareDocumentPosition(container.querySelector('textarea')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(container.querySelector('textarea')!.compareDocumentPosition(container.querySelector('.helios-output')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelector('.helios-output')).toBeNull()
     const submit = buttons(t('recovery.action.submit'))[0]!
     expect(submit.disabled).toBe(true)
     expect(execute).not.toHaveBeenCalled()
@@ -67,6 +67,8 @@ describe('structured workflow recovery', () => {
     expect(submit.disabled).toBe(false)
     await act(async () => submit.click())
     expect(execute).toHaveBeenCalledExactlyOnceWith(run.sessionId, `/helios resume --run ${run.id} /work/web; keep the API`)
+    await act(async () => buttons(t('card.plan'))[0]!.click())
+    expect(container.querySelector('.helios-output')).not.toBeNull()
   })
 
   it('renders Markdown recovery questions through the host Factory', async () => {
@@ -92,8 +94,10 @@ describe('structured workflow recovery', () => {
     const run = stopped({ feedback: question }, { output: output({ outcome: 'needs_clarification', artifact: question }) })
     await act(async () => root.render(<HeliosRunCardContent run={run} compact t={t} execute={vi.fn()} />))
     await act(async () => buttons(t('card.inspectBlock'))[0]!.click())
-    expect(container.querySelector('.helios-output')).not.toBeNull()
+    expect(container.querySelector('.helios-output')).toBeNull()
     expect(document.activeElement).toBe(container.querySelector('textarea'))
+    await act(async () => buttons(t('card.plan'))[0]!.click())
+    expect(container.querySelector('.helios-output')).not.toBeNull()
   })
 
   it('requires a change target rather than issuing a blind resume', async () => {

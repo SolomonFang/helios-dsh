@@ -11,6 +11,44 @@ export const runCardStyles = `
   min-width: 0;
 }
 .helios-run-details nav button { min-height: 32px; }
+.helios-run-workspace {
+  position: sticky;
+  z-index: 4;
+  top: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
+  gap: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  padding: 4px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, transparent);
+  backdrop-filter: blur(12px);
+}
+.helios-run-workspace button {
+  border: 0 !important;
+  border-radius: var(--dsw-radius-sm) !important;
+  padding: 6px 11px !important;
+  background: transparent !important;
+  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary)) !important;
+  white-space: nowrap;
+  font-size: 12px;
+  cursor: pointer;
+}
+.helios-run-workspace button[aria-pressed='true'] {
+  background: var(--dsw-alias-bg-layer-3) !important;
+  color: var(--dsw-alias-label-primary) !important;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  font-weight: 600;
+}
+.helios-decision-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.helios-decision-workspace .helios-action-bar { position: static; }
 .helios-run-approval {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -586,6 +624,7 @@ export const runCardStyles = `
 }
 .helios-recovery-preview { margin-top: 5px; }
 @media (max-width: 560px) {
+  .helios-run-details .helios-run-workspace button { min-height: 44px; }
   .helios-compact-progress-meta { flex-wrap: wrap; gap: 2px 12px; }
   .helios-compact-progress ol { grid-auto-columns: minmax(68px, 1fr); }
   .helios-compact-attention {

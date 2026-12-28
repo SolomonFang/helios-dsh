@@ -864,7 +864,10 @@ export class RunStore {
 
   getGlobal(runId: string): RunSnapshot | undefined {
     const row = this.ensureOpen().prepare(`SELECT snapshot, write_version FROM runs WHERE id = ? AND (profile IS NULL OR profile = ?) AND json_valid(snapshot) AND (CASE WHEN json_valid(snapshot) THEN json_extract(snapshot, '$.deletedAt') END) IS NULL`).get(runId, this.profile)
-    return row ? this.parseRow(row) : undefined
+    if (!row) return undefined
+    const run = this.parseRow(row)
+    if (!run) throw new Error(`Unreadable run snapshot: ${runId}`)
+    return run
   }
 
   attentionCount(): number {

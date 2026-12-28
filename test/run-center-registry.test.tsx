@@ -71,9 +71,8 @@ it('loads the journal only after opening history, through the viewing session', 
   expect(driver.query).toHaveBeenCalledTimes(1)
   expect(driver.activity).not.toHaveBeenCalled()
   await act(async () => {
-    const log = [...container.querySelectorAll('summary')].find(item => item.textContent === t('card.log'))!
+    const log = [...container.querySelectorAll('button')].find(item => item.textContent === t('card.log'))!
     log.click()
-    log.parentElement!.dispatchEvent(new Event('toggle'))
   })
   expect(driver.activity).toHaveBeenCalledWith('viewer', run.id, undefined)
   expect(container.textContent).toContain(t('activity.empty'))
@@ -135,8 +134,9 @@ it('shows a concise structured title in the list and preserves the raw task and 
   expect(item.textContent).not.toContain('Raw requirement with a long explanation')
   expect(item.textContent).not.toContain('raw diagnostic')
   await act(async () => primary('Invoice display').click())
-  expect(container.querySelector('[role=dialog]')?.textContent).toContain('Raw requirement with a long explanation')
   expect(container.querySelector('[role=dialog]')?.textContent).toContain('raw diagnostic')
+  await act(async () => [...container.querySelectorAll('button')].find(item => item.textContent === t('card.plan'))!.click())
+  expect(container.querySelector('[role=dialog]')?.textContent).toContain('Raw requirement with a long explanation')
   expect(container.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe(t('center.detail.taskLabel', { task: 'Invoice display' }))
 })
 

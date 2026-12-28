@@ -851,6 +851,28 @@ describe('legacy deletion impact', () => {
 })
 
 describe('RunStore corrupt rows', () => {
+  it('distinguishes an incompatible projected run from a missing run', () => {
+    const path = tempDatabase()
+    createSchema(path)
+    const incompatible = makeRun({ id: '00000000-0000-4000-8000-0000000000ee', sessionId: 'legacy-session' })
+    seed(path, incompatible, null, null)
+    const database = new DatabaseSync(path)
+    try {
+      database.prepare('UPDATE runs SET snapshot = ? WHERE id = ?').run('{}', incompatible.id)
+    } finally {
+      database.close()
+    }
+    const store = new RunStore(path)
+    try {
+      expect(store.listAllItems().map(item => item.id)).toEqual([incompatible.id])
+      expect(store.listAll()).toEqual([])
+      expect(() => store.getGlobal(incompatible.id)).toThrow(`Unreadable run snapshot: ${incompatible.id}`)
+      expect(store.getGlobal('missing')).toBeUndefined()
+    } finally {
+      store.close()
+    }
+  })
+
   it('skips an invalid snapshot row without blocking healthy runs', async () => {
     const path = tempDatabase()
     createSchema(path)

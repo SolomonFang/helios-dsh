@@ -43,6 +43,7 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-themed textarea:focus-visible,
 .helios-themed input:focus-visible,
 .helios-themed summary:focus-visible,
+.helios-themed details:focus-visible,
 .helios-themed pre:focus-visible,
 .helios-markdown:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--helios-business-text, var(--dsw-alias-state-business-primary)));
@@ -651,15 +652,18 @@ body:not([data-ds-dark-theme]) .helios-themed {
 .helios-summary-source {
   margin-top: 8px;
 }
-.helios-summary-source pre {
+.helios-summary-source pre,
+.helios-run-diagnostic {
   max-height: 300px;
   overflow: auto;
   border-radius: var(--dsw-radius-sm);
   padding: 10px;
   background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 12px;
+  line-height: 1.65;
 }
 .helios-markdown-fallback {
   margin: 0;

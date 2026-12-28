@@ -29,7 +29,7 @@ import { acceptanceGapLabel, buildLocalizedSummary } from './summary.js'
 import { theme, tone } from './theme.js'
 import { buttonStyle } from './ui.js'
 import { InlineConfirmation } from './confirmation.js'
-import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage, runDeliveryMetrics } from './run-card-logic.js'
+import { acceptanceGapStage, approvalBasisVisible, defaultArtifactStage, findingChangeFile, followingArtifactStage, runDeliveryMetrics, runDetailIntentForAction, type RunDetailIntent, type RunWorkspace } from './run-card-logic.js'
 import { DiffDrawer, type HistoricalDiffReader } from './diff-drawer.js'
 import { AfterSidebarOpen, SidebarDiff } from './sidebar-diff.js'
 import { isAcceptedCommandError } from './command-result.js'
@@ -838,7 +838,7 @@ const OutputSection = memo(function OutputSection({ run, selectedStageId, select
               </details>
             ) : null}
             {checks.length ? (
-              <details className="helios-details helios-evidence" data-validation-checks open={run.risk?.level === 'L4' && run.status === 'waiting_approval' && approvalBasisVisible(run, selectedStageId, selectedAttempt)}>
+              <details className="helios-details helios-evidence" data-validation-checks tabIndex={-1} open={run.risk?.level === 'L4' && run.status === 'waiting_approval' && approvalBasisVisible(run, selectedStageId, selectedAttempt)}>
                 <summary><Icon name="check" size={13} />{t('card.output.checks.title')} · {t('card.output.checks.summary', { passed: checks.filter(check => check.status === 'passed').length, total: checks.length })}</summary>
                 <ul className="helios-check-list helios-details-body">
                   {checks.map((check, index) => (
@@ -1137,6 +1137,7 @@ export interface HeliosRunCardContentProps {
   execute: RunCommandExecutor
   loadFileDiff?: ((sessionId: string, runId: string, sourcePath: string, path: string) => Promise<string>) | undefined
   initialFeedback?: string | undefined
+  initialIntent?: RunDetailIntent | undefined
   onFeedbackChange?: ((value: string) => void) | undefined
   onRefresh?: (() => Promise<void>) | undefined
   refreshPending?: boolean | undefined
@@ -1208,10 +1209,20 @@ export function HeliosRunCard({ node, execute, loadFileDiff, renderFactorySlot, 
   </section>
 }
 
-export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, onFeedbackChange, onRefresh, refreshPending = false, compact = false, renderFactorySlot, t }: HeliosRunCardContentProps) {
+function stageForWorkspace(run: RunSnapshot, workspace: RunWorkspace, selected: string): string {
+  const kinds: string[] = workspace === 'code' ? ['development'] : workspace === 'acceptance' ? ['review', 'testing'] : workspace === 'plan' ? ['requirements', 'design'] : []
+  if (!kinds.length || kinds.includes(runStageKind(run, selected) ?? '')) return selected
+  const candidates = Object.keys(run.workflow.stages).filter(id => kinds.includes(runStageKind(run, id) ?? ''))
+  return candidates.findLast(id => run.stages[id]?.history.some(item => item.output)) ?? candidates.at(-1) ?? selected
+}
+
+export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity, initialFeedback, initialIntent, onFeedbackChange, onRefresh, refreshPending = false, compact = false, renderFactorySlot, t }: HeliosRunCardContentProps) {
   const [expanded, setExpanded] = useState(false)
-  const [logOpen, setLogOpen] = useState(false)
+  const [logOpen, setLogOpen] = useState(initialIntent === 'log')
   const showDetails = !compact || expanded
+  const requestedWorkspace = initialIntent ?? runDetailIntentForAction(detailAction(run))
+  const initialWorkspace: RunWorkspace = requestedWorkspace === 'recovery' ? 'decision' : requestedWorkspace
+  const [workspace, setWorkspace] = useState<RunWorkspace>(initialWorkspace)
   const logRef = useRef<HTMLDetailsElement>(null)
   const overviewRef = useRef<HTMLDivElement>(null)
   const recoveryRef = useRef<HTMLElement>(null)
@@ -1231,7 +1242,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   const [awaitingRefresh, setAwaitingRefresh] = useState(false)
   const actionBusy = busy || awaitingRefresh || refreshPending
   const [error, setError] = useState('')
-  const [selectedStageId, setSelectedStageId] = useState(() => defaultArtifactStage(run))
+  const [selectedStageId, setSelectedStageId] = useState(() => stageForWorkspace(run, initialWorkspace, defaultArtifactStage(run)))
   const [selectedAttempt, setSelectedAttempt] = useState<number | null>(null)
   const [selectionPinned, setSelectionPinned] = useState(false)
   const [confirmingCancel, setConfirmingCancel] = useState(false)
@@ -1287,7 +1298,8 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
 
   useEffect(() => {
     previousStageId.current = run.currentStage
-    setSelectedStageId(defaultArtifactStage(run))
+    setWorkspace(initialWorkspace)
+    setSelectedStageId(stageForWorkspace(run, initialWorkspace, defaultArtifactStage(run)))
     setSelectedAttempt(null)
     setSelectionPinned(false)
     setFeedback({ key: draftKey, value: initialFeedback ?? '' })
@@ -1295,7 +1307,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     setReviewedToken(run.approvalToken)
     setTaskExpanded(false)
     setExpanded(false)
-    setLogOpen(false)
+    setLogOpen(initialWorkspace === 'log')
     setSummaryExpanded(false)
     setError('')
     setNotificationHint('')
@@ -1401,7 +1413,19 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     setInspectRequest({ id: stageId })
   }, [])
 
+  const handleWorkspace = useCallback((next: RunWorkspace) => {
+    setWorkspace(next)
+    setLogOpen(next === 'log')
+    setConfirmingCancel(false)
+    if (next !== 'decision' && next !== 'log') handleSelectStage(stageForWorkspace(run, next, selectedStageId))
+    window.requestAnimationFrame(() => {
+      const target = next === 'decision' ? overviewRef.current : next === 'code' ? deliveryRef.current : next === 'log' ? logRef.current : undefined
+      target?.focus({ preventScroll: true })
+    })
+  }, [handleSelectStage, run, selectedStageId])
+
   const handleLocateGap = useCallback((gap: AcceptanceGap) => {
+    setWorkspace(gap === 'delivery' ? 'code' : 'acceptance')
     if (gap === 'delivery') {
       if (waiting) {
         const stageId = Object.keys(run.workflow.stages).find(id => runStageKind(run, id) === 'development')
@@ -1431,6 +1455,8 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
   })
 
   const handleBackToCurrent = useCallback(() => {
+    setWorkspace('decision')
+    setLogOpen(false)
     setSelectedStageId(run.currentStage)
     setSelectedAttempt(null)
     setSelectionPinned(false)
@@ -1453,6 +1479,9 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
 
   const [inspectRequest, setInspectRequest] = useState<{ id: string }>()
   const inspectStage = (id: string) => {
+    const kind = runStageKind(run, id)
+    setWorkspace(kind === 'development' ? 'code' : kind === 'review' || kind === 'testing' ? 'acceptance' : 'plan')
+    setLogOpen(false)
     handleSelectStage(id)
   }
   useLayoutEffect(() => {
@@ -1461,7 +1490,7 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
     const checks = output?.querySelector<HTMLDetailsElement>('details[data-validation-checks]')
     if (checks && runStageKind(run, inspectRequest.id) === 'testing') {
       checks.open = true
-      checks.querySelector('summary')?.focus()
+      checks.focus()
     } else output?.focus()
   }, [inspectRequest])
   const actions = <>
@@ -1520,8 +1549,6 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
         t={t}
       />
 
-      {!compact ? <TaskSection task={run.task} expanded={taskExpanded} onToggle={() => setTaskExpanded(value => !value)} t={t} /> : null}
-
       {run.initiallyDirty && (!compact || showDetails) ? (
         <div className="helios-notice" style={{ borderColor: tone(theme.warning, 22), background: tone(theme.warning, 7), color: theme.warning }}>
           <Icon name="alert" size={16} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -1529,7 +1556,6 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
         </div>
       ) : null}
 
-      {(!compact || showDetails) && (!waiting || !showDetails) ? <div ref={overviewRef} tabIndex={-1}><DeliveryOverview run={run} compact={!showDetails} t={t} /></div> : null}
       {compact && !showDetails ? <>
         <CompactRunProgress run={run} currentStatus={statusText(t, run)} t={t} />
         <CompactRunAttention run={run} t={t} />
@@ -1540,47 +1566,84 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
           {t(expanded ? 'card.hideDetails' : detailAction(run))}<Icon className="helios-chevron" name="chevron" size={13} style={{ transform: expanded ? 'rotate(-90deg)' : 'rotate(90deg)' }} />
         </button>
       </div> : null}
-      {showDetails ? <div className="helios-run-details" id={detailId}>
-        <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={handleSelectStage} t={t} />
-        <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={handleSelectStage} t={t} />
+      {showDetails ? <div className="helios-run-details" id={detailId} data-workspace={workspace}>
+        <nav className="helios-run-workspace" aria-label={t('card.overview')}>
+          {(['decision', 'plan', 'code', 'acceptance', 'log'] as const).map(id => <button
+            key={id}
+            type="button"
+            aria-pressed={workspace === id}
+            onClick={() => handleWorkspace(id)}
+          >{id === 'decision' ? t(waiting ? 'card.workspace.decision' : 'card.overview') : id === 'plan' ? t('card.plan') : id === 'code' ? t('card.code') : id === 'acceptance' ? t('card.acceptance') : t('card.log')}</button>)}
+        </nav>
 
-        {recovery && <StageRecoveryPanel panelRef={recoveryRef} run={run} t={t} renderFactorySlot={renderFactorySlot} onInspectStage={() => inspectStage(run.currentStage)} />}
+        {workspace === 'decision' ? <div className="helios-decision-workspace" ref={overviewRef} tabIndex={-1} data-helios-initial-focus={initialIntent === 'decision' || !initialIntent ? true : undefined}>
+          <DeliveryOverview run={run} compact={false} t={t} />
+          {recovery && <StageRecoveryPanel panelRef={recoveryRef} initialFocus={initialIntent === 'recovery'} run={run} t={t} renderFactorySlot={renderFactorySlot} onInspectStage={() => inspectStage(run.currentStage)} />}
+          {run.status === 'paused' && run.baselineBlock ? (
+            <BaselineNotice key={run.baselineBlock.id} block={run.baselineBlock} busy={actionBusy} onSend={send} t={t} />
+          ) : isolationBlocked(run) && run.isolationBlockedPaths ? (
+            <IsolationNotice key={JSON.stringify([run.id, run.isolationBlockId, run.isolationBlockedPaths])} blockId={run.isolationBlockId} paths={run.isolationBlockedPaths} busy={actionBusy} onSend={send} t={t} />
+          ) : run.error && !recovery && run.status !== 'cancelled' ? <div role="alert" className="helios-notice" style={{ borderColor: tone(theme.error, 20), background: tone(theme.error, 7), color: theme.error }}><Icon name="alert" size={16} style={{ flexShrink: 0, marginTop: 2 }} /><span>{run.error}</span></div> : null}
+          {waiting && !isApprovalBasisVisible ? <div role="status">{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
+          {waiting && isApprovalBasisVisible ? <div className="helios-run-approval">
+            <ApprovalDecision run={run} route={route} t={t} targetText={id => targetText(t, id)}
+              outcome={route.output ? outcomeText(t, route.output.outcome) : t('card.approval.noOutcome')}
+              inspect={inspectStage}>
+              <ApprovalComparison run={run} selectedStageId={selectedStageId} selectedAttempt={selectedAttempt} onBackToCurrent={handleBackToCurrent} t={t} />
+            </ApprovalDecision>
+          </div> : null}
+          {approvalReady && run.clarifications.length > 0 && <ClarificationPanel items={run.clarifications} busy={actionBusy || run.publish?.status === 'publishing'}
+            answers={answers ?? Object.fromEntries(run.clarifications.map(item => [item.id, item.status === 'answered' ? item.answer : item.default]))}
+            setAnswers={value => setDraft({ token: run.approvalToken!, answers: value })} onSubmit={submitClarifications} t={t} />}
+          {(changedAnswers || unsaved) && <div role="status" style={{ color: theme.warning }}>{t(changedAnswers ? 'decision.changedAnswers' : 'decision.unsaved')}</div>}
+          {actions}
+          {!waiting && !deliveryFirst ? <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} /> : null}
+          {!waiting && deliveryFirst ? <>
+            <div ref={deliveryRef} tabIndex={-1} data-helios-initial-focus={initialIntent === 'recovery' ? true : undefined}>
+              <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={actionBusy} onSend={command => void send(command)} t={t} />
+            </div>
+            <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />
+          </> : null}
+        </div> : null}
 
-        {run.status === 'paused' && run.baselineBlock ? (
-          <BaselineNotice key={run.baselineBlock.id} block={run.baselineBlock} busy={actionBusy} onSend={send} t={t} />
-        ) : isolationBlocked(run) && run.isolationBlockedPaths ? (
-          <IsolationNotice key={JSON.stringify([run.id, run.isolationBlockId, run.isolationBlockedPaths])} blockId={run.isolationBlockId} paths={run.isolationBlockedPaths} busy={actionBusy} onSend={send} t={t} />
-        ) : run.error && !recovery ? <div role="alert" className="helios-notice" style={{ borderColor: tone(theme.error, 20), background: tone(theme.error, 7), color: theme.error }}><Icon name="alert" size={16} style={{ flexShrink: 0, marginTop: 2 }} /><span>{run.error}</span></div> : null}
+        {workspace === 'plan' ? <>
+          <TaskSection task={run.task} expanded={taskExpanded} onToggle={() => setTaskExpanded(value => !value)} t={t} />
+          <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={inspectStage} t={t} />
+          <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={inspectStage} t={t} />
+          <div ref={outputRef} tabIndex={-1} data-helios-initial-focus={initialIntent === 'plan' ? true : undefined}>
+            <OutputSection run={run} selectedStageId={selectedStageId} selectedAttempt={selectedAttempt} showSummary
+              getHistoricalDiff={getHistoricalDiff} summaryExpanded={summaryExpanded} onSummaryToggle={() => setSummaryExpanded(value => !value)}
+              onSelectAttempt={handleSelectAttempt} onBackToCurrent={handleBackToCurrent} renderFactorySlot={renderFactorySlot} t={t} />
+          </div>
+        </> : null}
 
-        {recovery ? actions : null}
+        {workspace === 'code' ? <>
+          <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={inspectStage} t={t} />
+          <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={inspectStage} t={t} />
+          <div ref={deliveryRef} tabIndex={-1} data-helios-initial-focus={initialIntent === 'code' ? true : undefined}>
+            <ManualAcceptance run={run} t={t} />
+            <RepositoryTargets run={run} t={t} />
+            <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={actionBusy} onSend={command => void send(command)} t={t} />
+          </div>
+          {runStageKind(run, selectedStageId) === 'development' ? <div ref={outputRef} tabIndex={-1}>
+            <OutputSection run={run} selectedStageId={selectedStageId} selectedAttempt={selectedAttempt} showSummary
+              getHistoricalDiff={getHistoricalDiff} summaryExpanded={summaryExpanded} onSummaryToggle={() => setSummaryExpanded(value => !value)}
+              onSelectAttempt={handleSelectAttempt} onBackToCurrent={handleBackToCurrent} renderFactorySlot={renderFactorySlot} t={t} />
+          </div> : null}
+        </> : null}
 
-        <div ref={outputRef} tabIndex={-1}>
-          {runStageKind(run, selectedStageId) === 'testing' || run.status === 'completed' ? <ManualAcceptance run={run} t={t} /> : null}
-          <OutputSection
-            run={run}
-            selectedStageId={selectedStageId}
-            selectedAttempt={selectedAttempt}
-            showSummary={!waiting || !isApprovalBasisVisible}
-            getHistoricalDiff={getHistoricalDiff}
-            summaryExpanded={summaryExpanded}
-            onSummaryToggle={() => setSummaryExpanded(value => !value)}
-            onSelectAttempt={handleSelectAttempt}
-            onBackToCurrent={handleBackToCurrent}
-            renderFactorySlot={renderFactorySlot}
-            t={t}
-          />
-        </div>
-        {waiting && !isApprovalBasisVisible ? <div role="status">{t(selectedStageId !== run.currentStage ? 'card.approval.otherStage' : 'card.approval.otherAttempt')}</div> : null}
+        {workspace === 'acceptance' ? <>
+          <StageStepper run={run} selectedStageId={selectedStageId} needsClarification={needsClarification} onSelect={inspectStage} t={t} />
+          <MobileStageSelect run={run} selectedStageId={selectedStageId} onSelect={inspectStage} t={t} />
+          <div ref={outputRef} tabIndex={-1} data-helios-initial-focus={initialIntent === 'acceptance' ? true : undefined}>
+            <ManualAcceptance run={run} t={t} />
+            <OutputSection run={run} selectedStageId={selectedStageId} selectedAttempt={selectedAttempt} showSummary
+              getHistoricalDiff={getHistoricalDiff} summaryExpanded={summaryExpanded} onSummaryToggle={() => setSummaryExpanded(value => !value)}
+              onSelectAttempt={handleSelectAttempt} onBackToCurrent={handleBackToCurrent} renderFactorySlot={renderFactorySlot} t={t} />
+          </div>
+        </> : null}
 
-        {!waiting && !deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
-        {(!waiting || runStageKind(run, selectedStageId) === 'development') && <div ref={deliveryRef} tabIndex={-1}>
-          <RepositoryTargets run={run} t={t} />
-          <DeliveryIntegration run={run} {...(loadFileDiff ? { getHistoricalDiff } : {})} busy={actionBusy} onSend={command => void send(command)} t={t} />
-        </div>}
-        {!waiting && deliveryFirst && <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />}
-
-        {!waiting && !recovery ? actions : null}
-        <details ref={logRef} className="helios-details" tabIndex={-1} open={logOpen} onToggle={event => setLogOpen(event.currentTarget.open)}>
+        {workspace === 'log' ? <details ref={logRef} className="helios-details" tabIndex={-1} data-helios-initial-focus={initialIntent === 'log' ? true : undefined} open={logOpen} onToggle={event => setLogOpen(event.currentTarget.open)}>
           <summary>{t('card.log')}</summary>
           <div className="helios-meta">
             <span style={{ color: currentStatusColor }}>{stageLabel(t, run.currentStage)} · {current?.visits ? t('card.meta.attempt', { visits: current.visits, max: currentDefinition?.maxVisits ?? 0 }) : t('card.meta.notRun')}</span>
@@ -1588,25 +1651,13 @@ export function HeliosRunCardContent({ run, execute, loadFileDiff, loadActivity,
             {active && logOpen ? <RunDuration createdAt={run.createdAt} t={t} /> : null}
           </div>
           {loadActivity && logOpen ? <RunActivity key={run.id} runId={run.id} updatedAt={run.updatedAt} load={loadActivity} t={t} /> : null}
+          {run.error ? <details className="helios-details helios-preflight">
+            <summary>{t('center.detail.diagnostics')}</summary>
+            <pre className="helios-run-diagnostic" tabIndex={0}>{run.error}</pre>
+          </details> : null}
           <PreflightSection run={run} t={t} />
           {!loadActivity ? <ApprovalHistory run={run} t={t} /> : null}
-        </details>
-
-        {waiting && isApprovalBasisVisible ? <div className="helios-run-approval">
-          <DeliverySummary run={run} onLocateGap={handleLocateGap} renderFactorySlot={renderFactorySlot} t={t} />
-          <div ref={overviewRef} tabIndex={-1}>
-            <ApprovalDecision run={run} route={route} t={t} targetText={id => targetText(t, id)}
-              outcome={route.output ? outcomeText(t, route.output.outcome) : t('card.approval.noOutcome')}
-              inspect={inspectStage}>
-              <ApprovalComparison run={run} selectedStageId={selectedStageId} selectedAttempt={selectedAttempt} onBackToCurrent={handleBackToCurrent} t={t} />
-            </ApprovalDecision>
-          </div>
-          {approvalReady && run.clarifications.length > 0 && <ClarificationPanel items={run.clarifications} busy={actionBusy || run.publish?.status === 'publishing'}
-            answers={answers ?? Object.fromEntries(run.clarifications.map(item => [item.id, item.status === 'answered' ? item.answer : item.default]))}
-            setAnswers={value => setDraft({ token: run.approvalToken!, answers: value })} onSubmit={submitClarifications} t={t} />}
-          {(changedAnswers || unsaved) && <div role="status" style={{ color: theme.warning }}>{t(changedAnswers ? 'decision.changedAnswers' : 'decision.unsaved')}</div>}
-          {actions}
-        </div> : null}
+        </details> : null}
       </div> : null}
       {notificationHint ? <div role="status" style={{ color: theme.tertiary, fontSize: 12, lineHeight: 1.5 }}>{notificationHint}</div> : null}
     </section>

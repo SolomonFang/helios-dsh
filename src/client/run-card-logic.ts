@@ -3,6 +3,31 @@ import { testingStageId, verificationRoute, type AcceptanceGap } from '../verifi
 
 type ArtifactRun = Pick<RunSnapshot, 'currentStage' | 'stages'>
 
+export type RunWorkspace = 'decision' | 'plan' | 'code' | 'acceptance' | 'log'
+export type RunDetailIntent = RunWorkspace | 'recovery'
+
+export function runDetailIntentForAction(action: string | undefined): RunDetailIntent {
+  switch (action) {
+    case 'reviewBaseline':
+    case 'clarify':
+    case 'inspectPause':
+    case 'inspectBlock':
+    case 'retry':
+    case 'resume':
+    case 'card.inspectBlock':
+      return 'recovery'
+    case 'inspectChecks':
+    case 'card.inspectChecks':
+      return 'code'
+    case 'reviewDelivery':
+    case 'reviewChanges':
+    case 'card.inspectDelivery':
+      return 'code'
+    default:
+      return 'decision'
+  }
+}
+
 export function defaultArtifactStage(run: ArtifactRun): string {
   const current = run.stages[run.currentStage]
   if (current?.history.some(item => item.output)) return run.currentStage

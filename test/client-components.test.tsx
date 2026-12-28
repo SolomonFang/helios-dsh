@@ -14,7 +14,7 @@ import { HeliosSessionInputs, type SessionInputsProps } from '../src/client/sess
 import { DiffBody } from '../src/client/diff-drawer.js'
 import { InlineConfirmation } from '../src/client/confirmation.js'
 import { DeliveryIntegration } from '../src/client/integration.js'
-import { RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from '../src/client/run-center.js'
+import { exposedForFocus, RunCenterStore, RunCenterView, type CenterItem, type RunCenterDriver, type RunCenterQuery } from '../src/client/run-center.js'
 import { en, type HeliosKey } from '../src/client/locales/index.js'
 import type { HeliosTranslate } from '../src/client/copy.js'
 import { runCenterItem } from '../src/format.js'
@@ -176,12 +176,15 @@ describe('run card DOM interactions', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(t('center.error.remoteUnavailable'))
   })
 
-  it('removes duplicate navigation while keeping stage artifacts selectable', async () => {
+  it('uses one named workspace at a time while keeping stage artifacts selectable', async () => {
     const run = makeRun({ status: 'running', currentStage: 'development' })
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(), t }))
 
-    expect(container.querySelector('.helios-run-details > nav')).toBeNull()
+    expect(container.querySelector('.helios-run-workspace')).not.toBeNull()
     expect(container.querySelector('.helios-delivery-overview')).not.toBeNull()
+    expect(container.querySelector('.helios-stage-list')).toBeNull()
+    await click(button(t('card.plan')))
+    expect(container.querySelector('.helios-delivery-overview')).toBeNull()
     expect(container.querySelector('.helios-stage-list')).not.toBeNull()
 
     const design = [...container.querySelectorAll<HTMLButtonElement>('.helios-stage')]
@@ -199,6 +202,7 @@ describe('run card DOM interactions', () => {
     output.findings = [{ severity: 'high', message: 'Zero divisor returns NaN', file: 'src/a.ts', line: 42, code: 'return total / count' }]
     const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-markdown"><h1>Approved design</h1><code>{props.text}</code></div>)
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} renderFactorySlot={factory as unknown as RenderFactorySlot} />)
+    await click(button(t('card.plan')))
     expect(container.querySelector('.helios-output')).not.toBeNull()
     expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', { text: output.artifact, running: false }, { fallback: expect.anything() })
     expect(container.querySelector('.helios-markdown .host-markdown h1')?.textContent).toBe('Approved design')
@@ -211,6 +215,7 @@ describe('run card DOM interactions', () => {
     const run = deliveryRun()
     const factory = vi.fn((_name: string, props: { text: string }) => <div className="host-summary"><h1>Rendered summary</h1><code>{props.text}</code></div>)
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} renderFactorySlot={factory as unknown as RenderFactorySlot} />)
+    await click(button(t('card.overview')))
     expect(factory).toHaveBeenCalledWith('conversation.chat.reasoning.content', expect.objectContaining({ text: expect.stringContaining('# Run result summary'), running: false }), { fallback: expect.anything() })
     expect(container.querySelector('.helios-delivery-summary .host-summary h1')?.textContent).toBe('Rendered summary')
     expect(container.querySelector('.helios-delivery-summary .helios-markdown')?.getAttribute('aria-label')).toBe(t('card.summary.content'))
@@ -238,6 +243,7 @@ describe('run card DOM interactions', () => {
       { severity: 'high', message: 'high fourth', file: 'src/h2.ts', line: 4, code: 'high2()' },
     ]
     await render(<HeliosRunCardContent run={run} t={t} execute={vi.fn()} />)
+    await click(button(t('card.plan')))
     const visibleList = [...container.querySelectorAll('.helios-finding-list')].find(list => !list.classList.contains('helios-details-body'))!
     const visible = [...visibleList.children]
     expect(visible[0]?.textContent).toContain('critical third')
@@ -276,27 +282,28 @@ describe('run card DOM interactions', () => {
     expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('Implement the V2 request')
     expect(decision.querySelector('.helios-decision-task-list li')?.textContent).toContain('AC-001')
     expect(decision.querySelector('.helios-decision-after')).not.toBeNull()
-    expect(container.querySelector('.helios-run-workspace')).toBeNull()
-    const output = container.querySelector('.helios-output')!
-    expect(container.querySelector('.helios-stage-list')).not.toBeNull()
-    expect(output.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(output.textContent).toContain(t('card.output.previewArtifact'))
+    expect(container.querySelector('.helios-run-workspace')).not.toBeNull()
+    expect(container.querySelector('.helios-output')).toBeNull()
+    expect(container.querySelector('.helios-stage-list')).toBeNull()
     const expand = decision.querySelector<HTMLDetailsElement>('.helios-decision-expand')!
     expect(expand.open).toBe(false)
     expect(expand.querySelector('summary')?.textContent).toBe(t('decision.details', { count: 1 }))
     expect(decision.querySelector<HTMLDetailsElement>('.helios-decision-risk')?.open).toBe(false)
     await click(expand.querySelector('summary')!)
     expect(expand.open).toBe(true)
+    await click(button(t('card.plan')))
+    expect(container.querySelector('.helios-stage-list')).not.toBeNull()
+    expect(container.querySelector('.helios-output')?.textContent).toContain(t('card.output.previewArtifact'))
   })
 
-  it('opens the current stage document above the approval area', async () => {
+  it('opens the current stage document from the plan workspace without approval actions', async () => {
     const run = waitingRun()
     const open = vi.fn(async () => {})
     await render(<ArtifactOpen.Provider value={open}><HeliosRunCardContent {...{ run, t, execute: vi.fn() }} /></ArtifactOpen.Provider>)
 
+    await click(button(t('card.plan')))
     const trigger = container.querySelector<HTMLButtonElement>('.helios-artifact-open')!
-    const approval = container.querySelector('.helios-run-approval')!
-    expect(trigger.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelector('.helios-run-approval')).toBeNull()
     await click(trigger)
     expect(open).toHaveBeenCalledWith(run.sessionId, run.id, 'design', 1)
   })
@@ -347,7 +354,7 @@ describe('run card DOM interactions', () => {
     await click(button(t('card.clarify.rework')))
     expect(execute).toHaveBeenCalledWith(run.sessionId, `/helios clarify --run ${run.id} --confirm design-v1 --rework {"CL-1":"b"}`)
     expect(onRefresh).toHaveBeenCalledTimes(1)
-    expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
+    expect(document.activeElement).toBe(container.querySelector('.helios-decision-workspace'))
   })
 
   it('links to actual checks and change evidence, then restores the same approval without submitting', async () => {
@@ -371,16 +378,17 @@ describe('run card DOM interactions', () => {
     expect(decision.textContent).toContain('+1 −1')
     expect(container.textContent).not.toContain(t('card.integration.fastForward'))
     expect(button(t('card.approve.complete'))).toBeDefined()
-    expect(container.querySelector('.helios-output')).not.toBeNull()
+    expect(container.querySelector('.helios-output')).toBeNull()
     await click(button(t('decision.compare', { from: 1, to: 2 })))
     expect(decision.querySelector('ins')?.textContent).toContain('version 2')
     await click(button(t('stage.testing')))
-    expect(document.activeElement?.closest('details[open]')?.textContent).toContain('npm test')
+    expect(container.querySelector('.helios-output')).not.toBeNull()
+    expect(document.activeElement?.closest('details[open]')?.textContent, document.activeElement?.outerHTML).toContain('npm test')
     await click(button(t('stage.development')))
     expect(container.querySelector('.helios-changes')).not.toBeNull()
     expect(container.textContent).not.toContain(t('card.approve.complete'))
     await click(button(t('card.output.backToCurrent')))
-    expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
+    expect(document.activeElement).toBe(container.querySelector('.helios-decision-workspace'))
     expect(button(t('card.approve.complete')).disabled).toBe(false)
     expect(execute).not.toHaveBeenCalled()
   })
@@ -441,8 +449,8 @@ describe('run card DOM interactions', () => {
     expect(button(t('card.approve.continue')).disabled).toBe(false)
     await click(button(t('stage.testing')))
     await click(button(t('card.output.backToCurrent')))
-    expect(document.activeElement).toBe(container.querySelector('.helios-decision')!.parentElement)
-    await click(summary(t('card.log')))
+    expect(document.activeElement).toBe(container.querySelector('.helios-decision-workspace'))
+    await click(button(t('card.log')))
     expect(container.querySelector('details[tabindex="-1"]')?.hasAttribute('open')).toBe(true)
     await click(button(t('card.hideDetails')))
     expect(container.querySelector('.helios-output')).toBeNull()
@@ -466,7 +474,8 @@ describe('run card DOM interactions', () => {
     expect(container.textContent).toContain(t('status.needsVerification'))
     expect(runCenterItem(run).attentionKind).toBe('verify')
     await click(button(t('card.inspectChecks')))
-    expect(container.querySelector('.helios-delivery-overview')).not.toBeNull()
+    expect(container.querySelector('.helios-changes')).not.toBeNull()
+    expect(container.querySelector('.helios-delivery-overview')).toBeNull()
     expect(container.textContent).toContain('main')
     expect(container.textContent).toContain('Open the changed page')
     expect(button(t('card.integration.fastForward')).disabled).toBe(true)
@@ -523,6 +532,7 @@ describe('run card DOM interactions', () => {
     run.stages.design!.history.push({ ...run.stages.design!.history[0]!, attempt: 2 })
     await render(createElement(HeliosRunCardContent, { run, execute, t }))
     await change(container.querySelector('textarea')!, 'old draft')
+    await click(button(t('card.plan')))
     await change(container.querySelector<HTMLSelectElement>(`select[aria-label="${t('card.output.selectAttempt')}"]`)!, '1')
     expect(container.textContent).not.toContain(t('card.approve.continue'))
     expect([...container.querySelectorAll('button')].some(item => item.textContent === t('card.action.rejectRework'))).toBe(false)
@@ -545,6 +555,16 @@ describe('run card DOM interactions', () => {
     await click(button(t('card.approve.continue')))
     expect(container.textContent).toContain('remote approval failed')
     expect(container.querySelector('textarea')?.value).toBe('Keep this feedback')
+  })
+
+  it('keeps cancellation diagnostics in run history instead of presenting them as a new error', async () => {
+    const run = makeRun({ status: 'cancelled', currentStage: 'design' })
+    run.error = 'Agent stopped with aborted: the run was cancelled'
+    await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(), t }))
+
+    expect(container.querySelector('.helios-notice[role="alert"]')?.textContent ?? '').not.toContain('Agent stopped')
+    await click(button(t('card.log')))
+    expect(container.querySelector('.helios-run-diagnostic')?.textContent).toBe(run.error)
   })
 
   it('offers a confirmed testing skip for a paused testing stage', async () => {
@@ -576,13 +596,13 @@ describe('run card DOM interactions', () => {
       deliveryBranch: 'helios-demo', sourceBranch: 'refs/heads/release/260100',
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
-    await click(summary(t('card.log')))
+    await click(button(t('card.log')))
     const text = container.textContent ?? ''
     expect(text).toContain('User role')
     expect(text).toContain('Frontend')
     expect(text).toContain('Base branch')
     expect(text).toContain('release/260100')
-    await click(button(t('stage.development')))
+    await click(button(t('card.code')))
     expect(container.textContent).toContain('Based on branch release/260100')
   })
 
@@ -600,7 +620,7 @@ describe('run card DOM interactions', () => {
       },
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
-    await click(button(t('stage.development')))
+    await click(button(t('card.code')))
     const text = container.textContent ?? ''
     expect(text).toContain('1 ignored files copied')
     expect(text).toContain('initialization passed')
@@ -1309,6 +1329,108 @@ describe('run center DOM interactions', () => {
     await click(close)
     expect(container.querySelector('[role="dialog"]')).toBeNull()
     expect(document.activeElement).toBe(detailButton)
+  })
+
+  it('excludes summaries nested inside closed details from the dialog focus sequence', () => {
+    const dialog = document.createElement('div')
+    const outer = document.createElement('details')
+    const inner = document.createElement('details')
+    const summary = document.createElement('summary')
+    const button = document.createElement('button')
+    summary.textContent = 'Nested preflight'
+    inner.append(summary, button)
+    outer.append(inner)
+    dialog.append(outer)
+
+    expect(exposedForFocus(summary, dialog)).toBe(false)
+    expect(exposedForFocus(button, dialog)).toBe(false)
+    outer.open = true
+    expect(exposedForFocus(summary, dialog)).toBe(true)
+    inner.open = true
+    expect(exposedForFocus(button, dialog)).toBe(true)
+  })
+
+  it('wraps Shift+Tab from the close button to the last visible action', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+    const { run, driver, store } = centerHarness()
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+    await click(container.querySelector<HTMLButtonElement>('.helios-primary-action')!)
+
+    const close = container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.detail.close')}"]`)!
+    const last = button(t('card.action.cancelRun'))
+    close.focus()
+    await act(async () => close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })))
+    expect(document.activeElement).toBe(last)
+  })
+
+  it('deep-links delivery actions to the code workspace and moves initial focus there', async () => {
+    const completed = deliveryRun()
+    const { driver, store } = centerHarness(completed)
+    await render(createElement(RunCenterView, { sessionId: completed.sessionId, driver, store, t }))
+
+    const trigger = container.querySelector<HTMLButtonElement>('.helios-primary-action')!
+    await click(trigger)
+    expect(container.querySelector('.helios-run-workspace [aria-pressed="true"]')?.textContent).toBe(t('card.code'))
+    expect(container.querySelector('.helios-changes')).not.toBeNull()
+    expect(container.querySelector('.helios-decision')).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector('[data-helios-initial-focus="true"]'))
+
+    await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${t('center.detail.close')}"]`)!)
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('collapses earlier runs of the same requirement and removes terminal diagnostic summaries', async () => {
+    const latest = makeRun({ id: '00000000-0000-4000-8000-000000000101', status: 'cancelled', task: 'Repeated requirement' })
+    const older = makeRun({ id: '00000000-0000-4000-8000-000000000102', status: 'cancelled', task: latest.task })
+    const other = makeRun({ id: '00000000-0000-4000-8000-000000000103', status: 'cancelled', task: 'Different requirement' })
+    const { driver, store } = centerHarness(latest)
+    older.identity = latest.identity
+    older.preflight = latest.preflight
+    other.identity = { ...latest.identity!, requirementId: 'er-other' }
+    other.preflight = latest.preflight
+    const runs = [latest, older, other].map((run, index) => ({ ...runCenterItem(run), summary: `raw terminal diagnostic ${index}` }))
+    driver.query = vi.fn(async () => ({ runs, total: runs.length, truncated: false, workspaces: [], repositories: [] }))
+    await render(createElement(RunCenterView, { sessionId: latest.sessionId, driver, store, t }))
+
+    expect(container.querySelectorAll('.helios-run-related')).toHaveLength(2)
+    expect(container.textContent).toContain(t('center.item.latestRun'))
+    expect(container.textContent).not.toContain('raw terminal diagnostic')
+    const disclosure = container.querySelector<HTMLDetailsElement>('.helios-run-related-history')!
+    expect(disclosure.open).toBe(false)
+    expect(disclosure.querySelector('summary')?.textContent).toBe(t('center.item.olderRuns', { count: 1 }))
+
+    await click(disclosure.querySelector('summary')!)
+    expect(disclosure.open).toBe(true)
+    expect(disclosure.querySelectorAll('.helios-run-center-card')).toHaveLength(1)
+  })
+
+  it('marks an unreadable projected run as a retryable detail failure instead of an unknown delivery', async () => {
+    const { run, driver, store } = centerHarness()
+    vi.mocked(driver.inspect).mockRejectedValueOnce(new Error(`gateway/internal: Unreadable run snapshot: ${run.id}`))
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+
+    await click(container.querySelector<HTMLButtonElement>('.helios-primary-action')!)
+    expect(container.textContent).toContain(t('center.error.unreadable'))
+    expect(container.querySelector('.helios-run-center-card-error')?.textContent).toBe(t('center.item.detailFailed'))
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    const retry = container.querySelector<HTMLButtonElement>('.helios-primary-action')!
+    expect(retry.textContent).toBe(t('action.retry'))
+
+    await click(retry)
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(container.textContent).not.toContain(t('center.error.unreadable'))
+  })
+
+  it('localizes an unknown run and blocks blind delivery repetition', async () => {
+    const { run, driver, store } = centerHarness()
+    vi.mocked(driver.inspect).mockRejectedValueOnce(new Error(`gateway/internal: Unknown run: ${run.id}`))
+    await render(createElement(RunCenterView, { sessionId: run.sessionId, driver, store, t }))
+
+    await click(container.querySelector<HTMLButtonElement>('.helios-primary-action')!)
+    expect(container.textContent).toContain(t('center.error.notFound'))
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(container.querySelector('.helios-primary-action')?.textContent).toBe(t('action.retry'))
+    expect(driver.execute).not.toHaveBeenCalled()
   })
 
   it('deletes a terminal run only after confirmation', async () => {

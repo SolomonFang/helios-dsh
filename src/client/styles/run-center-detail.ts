@@ -506,6 +506,32 @@ export const runCenterDetailStyles = `
 .helios-run-center-card-open svg {
   transition: transform .18s ease;
 }
+.helios-run-related {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.helios-run-related-history {
+  margin-left: 10px;
+  border-left: 2px solid var(--dsw-alias-border-l2);
+  padding-left: 12px;
+}
+.helios-run-related-history > summary {
+  min-height: 36px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 32px;
+}
+.helios-run-related-history > .helios-run-center-rows { margin-top: 8px; }
+.helios-run-latest {
+  border-radius: var(--dsw-radius-sm);
+  padding: 1px 6px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--helios-label-tertiary, var(--dsw-alias-label-tertiary));
+  font-size: 11px;
+}
 @container (min-width: 840px) {
   .helios-run-center-card {
     grid-template-columns: minmax(0, 1fr) 310px;
@@ -583,6 +609,15 @@ export const runCenterDetailStyles = `
     min-height: 44px;
     padding: 7px 10px;
     font-size: 11px;
+  }
+  .helios-run-more summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .helios-markdown button {
+    min-width: 44px !important;
+    min-height: 44px !important;
   }
 }
 @container (max-width: 600px) {
@@ -809,6 +844,10 @@ export const runCenterDetailStyles = `
   .helios-details > summary,
   .helios-agent-details > summary {
     min-height: 44px;
+  }
+  .helios-run-related-history > summary {
+    min-height: 44px;
+    line-height: 44px;
   }
   .helios-link-button {
     min-height: 44px !important;

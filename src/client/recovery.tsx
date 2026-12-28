@@ -41,10 +41,11 @@ function ReuseFacts({ execution, showRepositories = true, t }: { execution: Stag
 
 /** The question and the recovery action live before historical artifacts. The
  * raw diagnostic stays inspectable without turning it into an executable tool. */
-export function StageRecoveryPanel({ run, onInspectStage, panelRef, renderFactorySlot, t }: {
+export function StageRecoveryPanel({ run, onInspectStage, panelRef, initialFocus = false, renderFactorySlot, t }: {
   run: RunSnapshot
   onInspectStage: () => void
   panelRef?: RefObject<HTMLElement | null>
+  initialFocus?: boolean
   renderFactorySlot?: RenderFactorySlot | undefined
   t: HeliosTranslate
 }) {
@@ -64,7 +65,7 @@ export function StageRecoveryPanel({ run, onInspectStage, panelRef, renderFactor
   const errorSummary = errorReason && errorReason.length > 360 ? `${errorReason.slice(0, 359).trimEnd()}…` : errorReason
   const hasReuseFacts = Boolean(latest && !blocked && (latest.repositoryExecutions.length || latest.batches?.length))
   const hasExecutionContext = Boolean(location && run.repositoryTargets.length) || hasReuseFacts
-  return <section ref={panelRef} tabIndex={-1} aria-label={t(`recovery.${kind}.title`)} className="helios-notice" style={{
+  return <section ref={panelRef} tabIndex={-1} data-helios-initial-focus={initialFocus || undefined} aria-label={t(`recovery.${kind}.title`)} className="helios-notice" style={{
     display: 'grid', gap: 10, borderColor: tone(blocked ? theme.error : theme.warning, 24),
     background: tone(blocked ? theme.error : theme.warning, 5), overflowWrap: 'anywhere', lineHeight: 1.6,
   }}>
