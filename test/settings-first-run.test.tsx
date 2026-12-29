@@ -77,13 +77,23 @@ it('prioritizes role and language, preserves advanced settings and keeps risks o
   expect(safety().textContent).toContain(t('settings.guide.safety.ready'))
   await click(execution)
   await choose(panel().querySelector(`select[aria-label="${t('settings.concurrency.selectLabel')}"]`)!, '4')
+  await choose(panel().querySelector(`select[aria-label="${t('settings.concurrency.workspaceSelectLabel')}"]`)!, '2')
+  await choose(panel().querySelector(`select[aria-label="${t('settings.concurrency.integrationSelectLabel')}"]`)!, '2')
+  await choose(panel().querySelector(`select[aria-label="${t('settings.concurrency.bootstrapSelectLabel')}"]`)!, '3')
   await click(panel().querySelector(`input[aria-label="${t('settings.worktree.title')}"]`)!)
   await click(execution)
   await click(stages)
   const testing = panel().querySelector<HTMLSelectElement>(`select[aria-label="${t('settings.agents.nodeSetting', { agent: t('settings.agents.testing.label') })}"]`)!
   await choose(testing, 'false')
   await click(stages)
-  expect(set.mock.calls).toEqual([['maxConcurrentRuns', 4], ['worktreeIsolation', false], ['testingEnabled', false]])
+  expect(set.mock.calls).toEqual([
+    ['maxConcurrentRuns', 4],
+    ['maxConcurrentRunsPerWorkspace', 2],
+    ['maxConcurrentIntegrations', 2],
+    ['maxConcurrentBootstraps', 3],
+    ['worktreeIsolation', false],
+    ['testingEnabled', false],
+  ])
   expect(safety().closest('details')).toBeNull()
   expect(safety().textContent).toContain(t('settings.warning.testing'))
   expect(safety().textContent).toContain(t('settings.guide.safety.off'))

@@ -27,6 +27,8 @@ export const changeTypeKeys: Record<ChangeFile['changeType'], CardKey> = {
 }
 
 export const noticeTitleKeys: Record<Exclude<IntegrationNoticeKind, 'none' | 'inProgress'>, CardKey> = {
+  queued: 'card.integration.notice.queued',
+  integrated: 'card.integration.notice.integrated',
   rebaseConflict: 'card.integration.notice.rebaseConflict',
   rebaseFailed: 'card.integration.notice.rebaseFailed',
   mergeFailed: 'card.integration.notice.mergeFailed',
@@ -41,15 +43,15 @@ export function reasonText(t: HeliosTranslate, availability: { reason?: Integrat
 
 export function noticeTone(kind: IntegrationNoticeKind): string {
   if (kind === 'mergeFailed' || kind === 'rebaseFailed' || kind === 'fixFailed') return theme.error
-  if (kind === 'succeeded') return theme.success
-  if (kind === 'inProgress') return theme.business
+  if (kind === 'succeeded' || kind === 'integrated') return theme.success
+  if (kind === 'inProgress' || kind === 'queued') return theme.business
   return theme.warning
 }
 
 export function noticeIcon(kind: IntegrationNoticeKind): 'check' | 'alert' | 'sparkles' | 'refresh' {
-  if (kind === 'succeeded') return 'check'
+  if (kind === 'succeeded' || kind === 'integrated') return 'check'
   if (kind === 'inProgress') return 'sparkles'
-  if (kind === 'aborted') return 'refresh'
+  if (kind === 'aborted' || kind === 'queued') return 'refresh'
   return 'alert'
 }
 

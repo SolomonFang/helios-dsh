@@ -21,6 +21,13 @@ import type { QualityQuery } from './quality.js'
 import type { PilotQuery } from './pilot.js'
 import { reconcileInterruptedIntegration } from './integration.js'
 import { integrationBusy } from './integration-rules.js'
+import {
+  INTEGRATION_SESSION_UNAVAILABLE_ERROR,
+  integrationJobStates,
+  integrationQueueKey,
+  type IntegrationJob,
+  type IntegrationJobState,
+} from './integration-jobs.js'
 import type { StageKind } from './stage-kind.js'
 export { cardRecordOf } from './run-projection.js'
 
@@ -137,6 +144,52 @@ interface RunCenterRow {
   write_version: number
 }
 
+interface IntegrationJobRow {
+  id: string
+  run_id: string
+  session_id: string
+  queue_key: string
+  source_path: string
+  target_ref: string
+  state: string
+  error: string | null
+  created_at: string
+  updated_at: string
+  queued_at: string | null
+  lease_owner: string | null
+  lease_token: string | null
+  heartbeat_at: string | null
+  queue_ref: string | null
+  candidate_head: string | null
+  candidate_base: string | null
+  row_id?: number
+}
+
+function parseIntegrationJob(row: IntegrationJobRow): IntegrationJob {
+  if (!integrationJobStates.includes(row.state as IntegrationJobState)) {
+    throw new Error(`Invalid persisted integration job state: ${row.state}`)
+  }
+  return {
+    id: row.id,
+    runId: row.run_id,
+    sessionId: row.session_id,
+    queueKey: row.queue_key,
+    sourcePath: row.source_path,
+    targetRef: row.target_ref,
+    state: row.state as IntegrationJobState,
+    ...(row.error ? { error: row.error } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.queued_at ? { queuedAt: row.queued_at } : {}),
+    ...(row.lease_owner ? { leaseOwner: row.lease_owner } : {}),
+    ...(row.lease_token ? { leaseToken: row.lease_token } : {}),
+    ...(row.heartbeat_at ? { heartbeatAt: row.heartbeat_at } : {}),
+    ...(row.queue_ref ? { queueRef: row.queue_ref } : {}),
+    ...(row.candidate_head ? { candidateHead: row.candidate_head } : {}),
+    ...(row.candidate_base ? { candidateBase: row.candidate_base } : {}),
+  }
+}
+
 export class RunStore {
   private readonly sessions = new Map<string, Map<string, RunSnapshot>>()
   private readonly ownerId = `${process.pid}-${randomUUID().slice(0, 8)}`
@@ -215,6 +268,42 @@ export class RunStore {
         profile TEXT
       );
       CREATE INDEX IF NOT EXISTS run_execution_leases_profile_idx ON run_execution_leases(profile);
+      CREATE TABLE IF NOT EXISTS integration_jobs (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        queue_key TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        target_ref TEXT NOT NULL,
+        state TEXT NOT NULL,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        queued_at TEXT,
+        lease_owner TEXT,
+        lease_token TEXT,
+        heartbeat_at TEXT,
+        queue_ref TEXT,
+        candidate_head TEXT,
+        candidate_base TEXT
+      );
+      CREATE INDEX IF NOT EXISTS integration_jobs_queue_idx
+        ON integration_jobs(queue_key, state, created_at);
+      CREATE INDEX IF NOT EXISTS integration_jobs_run_idx
+        ON integration_jobs(run_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS bootstrap_leases (
+        run_id TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL,
+        token TEXT NOT NULL,
+        heartbeat_at TEXT NOT NULL,
+        profile TEXT,
+        PRIMARY KEY (run_id, source_path)
+      );
+      CREATE INDEX IF NOT EXISTS bootstrap_leases_workspace_idx
+        ON bootstrap_leases(workspace, profile);
       CREATE TABLE IF NOT EXISTS run_repositories (
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
         source_path TEXT NOT NULL,
@@ -233,8 +322,42 @@ export class RunStore {
       if (!columns.has(column)) database.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`)
     }
     if (!columns.has('write_version')) database.exec('ALTER TABLE runs ADD COLUMN write_version INTEGER NOT NULL DEFAULT 0')
+    const jobColumns = new Set((database.prepare('PRAGMA table_info(integration_jobs)').all() as Array<{ name: string }>).map(column => column.name))
+    for (const column of ['lease_owner', 'lease_token', 'heartbeat_at', 'queue_ref', 'candidate_head', 'candidate_base', 'queued_at']) {
+      if (!jobColumns.has(column)) database.exec(`ALTER TABLE integration_jobs ADD COLUMN ${column} TEXT`)
+    }
+    database.exec('UPDATE integration_jobs SET queued_at = created_at WHERE queued_at IS NULL')
+    const bootstrapForeignKeys = database.prepare('PRAGMA foreign_key_list(bootstrap_leases)').all()
+    if (bootstrapForeignKeys.length) {
+      // Early builds tied transient bootstrap leases to runs(id); a unit-test
+      // fixture that mocks run persistence must still be able to acquire one.
+      // Rebuild the lease table without that obsolete foreign key.
+      database.exec(`
+        BEGIN IMMEDIATE;
+        ALTER TABLE bootstrap_leases RENAME TO bootstrap_leases_legacy_fk;
+        CREATE TABLE bootstrap_leases (
+          run_id TEXT NOT NULL,
+          source_path TEXT NOT NULL,
+          workspace TEXT NOT NULL,
+          owner TEXT NOT NULL,
+          owner_pid INTEGER NOT NULL,
+          token TEXT NOT NULL,
+          heartbeat_at TEXT NOT NULL,
+          profile TEXT,
+          PRIMARY KEY (run_id, source_path)
+        );
+        INSERT INTO bootstrap_leases(run_id, source_path, workspace, owner, owner_pid, token, heartbeat_at, profile)
+          SELECT run_id, source_path, workspace, owner, owner_pid, token, heartbeat_at, profile
+          FROM bootstrap_leases_legacy_fk;
+        DROP TABLE bootstrap_leases_legacy_fk;
+        CREATE INDEX IF NOT EXISTS bootstrap_leases_workspace_idx
+          ON bootstrap_leases(workspace, profile);
+        COMMIT;
+      `)
+    }
     database.exec('CREATE INDEX IF NOT EXISTS runs_profile_idx ON runs(profile, updated_at DESC)')
     this.database = database
+    this.recoverIntegrationJobs(database)
     this.recoverGlobal()
     this.startHeartbeat()
     return database
@@ -253,6 +376,12 @@ export class RunStore {
         .run(new Date().toISOString(), this.ownerId)
       this.database
         ?.prepare('UPDATE run_execution_leases SET heartbeat_at = ? WHERE owner = ?')
+        .run(new Date().toISOString(), this.ownerId)
+      this.database
+        ?.prepare('UPDATE integration_jobs SET heartbeat_at = ? WHERE lease_owner = ?')
+        .run(new Date().toISOString(), this.ownerId)
+      this.database
+        ?.prepare('UPDATE bootstrap_leases SET heartbeat_at = ? WHERE owner = ?')
         .run(new Date().toISOString(), this.ownerId)
     } catch {
       // A locked or closed database only delays the next heartbeat.
@@ -274,6 +403,14 @@ export class RunStore {
       }
       const activeLeases = this.database.prepare('SELECT run_id FROM run_execution_leases WHERE owner = ?').all(this.ownerId) as Array<{ run_id: string }>
       if (activeLeases.length) throw new Error(`Cannot close the Helios run store while a stage execution is still active: ${activeLeases.map(row => row.run_id).join(', ')}`)
+      const bootstrapLeases = this.database.prepare('SELECT run_id, source_path, owner, heartbeat_at FROM bootstrap_leases').all() as Array<{ run_id: string; source_path: string; owner: string; heartbeat_at: string }>
+      for (const lease of bootstrapLeases) {
+        if (!ownerIsAlive(lease.owner, lease.heartbeat_at)) {
+          this.database.prepare('DELETE FROM bootstrap_leases WHERE run_id = ? AND source_path = ?').run(lease.run_id, lease.source_path)
+        }
+      }
+      const activeBootstrap = this.database.prepare('SELECT COUNT(*) AS count FROM bootstrap_leases WHERE owner = ?').get(this.ownerId) as { count: number }
+      if (Number(activeBootstrap.count)) throw new Error('Cannot close the Helios run store while a Worktree bootstrap is still active.')
     }
     // Pause instead of leaving queued rows behind: the next store instance in
     // this process retires this owner id and can recover them, and an explicit
@@ -411,7 +548,7 @@ export class RunStore {
   }
 
   /** Atomically reserve one Profile-wide execution slot for this exact run. */
-  tryAcquireExecutionLease(run: RunSnapshot, limit: number): string | undefined {
+  tryAcquireExecutionLease(run: RunSnapshot, limit: number, workspaceLimit = 0, workspace?: string): string | undefined {
     const database = this.ensureOpen()
     const token = randomUUID()
     database.exec('BEGIN IMMEDIATE')
@@ -430,6 +567,24 @@ export class RunStore {
       if (leaseCount + legacyActive >= Math.max(1, Math.floor(limit))) {
         database.exec('COMMIT')
         return undefined
+      }
+      if (workspaceLimit > 0 && workspace) {
+        const workspaceLeases = Number((database.prepare(`
+          SELECT COUNT(*) AS count FROM run_execution_leases
+          JOIN runs ON runs.id = run_execution_leases.run_id
+          WHERE (run_execution_leases.profile IS NULL OR run_execution_leases.profile = ?)
+            AND runs.workspace = ?
+        `).get(this.profile, workspace) as { count: number }).count)
+        const workspaceLegacy = database.prepare(`
+          SELECT owner FROM runs WHERE status = 'running' AND id <> ? AND workspace = ?
+            AND (profile IS NULL OR profile = ?)
+            AND NOT EXISTS (SELECT 1 FROM run_execution_leases WHERE run_execution_leases.run_id = runs.id)
+        `).all(run.id, workspace, this.profile) as Array<{ owner: string | null }>
+        const workspaceActive = workspaceLegacy.filter(row => ownerIsAlive(row.owner, undefined)).length
+        if (workspaceLeases + workspaceActive >= Math.floor(workspaceLimit)) {
+          database.exec('COMMIT')
+          return undefined
+        }
       }
       database.prepare('INSERT INTO run_execution_leases(run_id,owner,owner_pid,token,heartbeat_at,profile) VALUES(?,?,?,?,?,?)')
         .run(run.id, this.ownerId, process.pid, token, new Date().toISOString(), this.profile)
@@ -466,6 +621,51 @@ export class RunStore {
     this.executionLeases.delete(run)
   }
 
+  /**
+   * Bound concurrent Worktree bootstraps per workspace. This lease covers only
+   * the short preparation command, never model or stage work.
+   */
+  tryAcquireBootstrapLease(runId: string, sourcePath: string, workspace: string, limit: number): string | undefined {
+    const database = this.ensureOpen()
+    const token = randomUUID()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const leases = database.prepare('SELECT run_id, source_path, owner, heartbeat_at FROM bootstrap_leases').all() as Array<{ run_id: string; source_path: string; owner: string; heartbeat_at: string }>
+      for (const lease of leases) {
+        if (!ownerIsAlive(lease.owner, lease.heartbeat_at)) {
+          database.prepare('DELETE FROM bootstrap_leases WHERE run_id = ? AND source_path = ?').run(lease.run_id, lease.source_path)
+        }
+      }
+      if (database.prepare('SELECT 1 FROM bootstrap_leases WHERE run_id = ? AND source_path = ?').get(runId, sourcePath)) {
+        database.exec('COMMIT')
+        return undefined
+      }
+      const active = Number((database.prepare(`
+        SELECT COUNT(*) AS count FROM bootstrap_leases
+        WHERE workspace = ? AND (profile IS NULL OR profile = ?)
+      `).get(workspace, this.profile) as { count: number }).count)
+      if (active >= Math.max(1, Math.floor(limit))) {
+        database.exec('COMMIT')
+        return undefined
+      }
+      database.prepare(`
+        INSERT INTO bootstrap_leases(run_id, source_path, workspace, owner, owner_pid, token, heartbeat_at, profile)
+        VALUES(?,?,?,?,?,?,?,?)
+      `).run(runId, sourcePath, workspace, this.ownerId, process.pid, token, new Date().toISOString(), this.profile)
+      database.exec('COMMIT')
+      return token
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  releaseBootstrapLease(runId: string, sourcePath: string, token: string): void {
+    this.ensureOpen().prepare(`
+      DELETE FROM bootstrap_leases WHERE run_id = ? AND source_path = ? AND owner = ? AND token = ?
+    `).run(runId, sourcePath, this.ownerId, token)
+  }
+
   releaseRepositoryLocks(lock: { token: string; keys: readonly string[] }): void {
     const database = this.ensureOpen()
     database.exec('BEGIN IMMEDIATE')
@@ -479,11 +679,285 @@ export class RunStore {
     }
   }
 
+  /**
+   * Reuse the run's unfinished merge request or persist a new one. The job is
+   * only the durable intent; Git writes continue to use the run's isolated
+   * delivery worktree and the normal short final apply transaction.
+   */
+  ensureIntegrationJob(run: RunSnapshot, target: { sourcePath: string; targetRef: string }): IntegrationJob {
+    const database = this.ensureOpen()
+    const now = new Date().toISOString()
+    const queueKey = integrationQueueKey(target.sourcePath, target.targetRef)
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const row = database.prepare(`
+        SELECT * FROM integration_jobs
+        WHERE run_id = ? AND state NOT IN ('applied', 'cancelled')
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+      `).get(run.id) as IntegrationJobRow | undefined
+      if (row) {
+        // A leased job belongs to a live worker. Returning it unchanged lets
+        // the caller observe the conflict instead of stealing the queue.
+        if (row.lease_owner || row.state === 'processing') {
+          database.exec('COMMIT')
+          return parseIntegrationJob(row)
+        }
+        database.prepare(`
+          UPDATE integration_jobs
+          SET session_id = ?, queue_key = ?, source_path = ?, target_ref = ?,
+              state = 'queued', error = NULL, lease_owner = NULL, lease_token = NULL,
+              heartbeat_at = NULL, updated_at = ?, queued_at = ?
+          WHERE id = ?
+        `).run(run.sessionId, queueKey, target.sourcePath, target.targetRef, now, now, row.id)
+        database.exec('COMMIT')
+        return parseIntegrationJob({
+          ...row,
+          session_id: run.sessionId,
+          queue_key: queueKey,
+          source_path: target.sourcePath,
+          target_ref: target.targetRef,
+          state: 'queued',
+          error: null,
+          updated_at: now,
+          queued_at: now,
+          lease_owner: null,
+          lease_token: null,
+          heartbeat_at: null,
+        })
+      }
+      const job: IntegrationJob = {
+        id: randomUUID(),
+        runId: run.id,
+        sessionId: run.sessionId,
+        queueKey,
+        sourcePath: target.sourcePath,
+        targetRef: target.targetRef,
+        state: 'queued',
+        createdAt: now,
+        updatedAt: now,
+        queuedAt: now,
+      }
+      database.prepare(`
+        INSERT INTO integration_jobs
+          (id, run_id, session_id, queue_key, source_path, target_ref, state, error, created_at, updated_at, queued_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(job.id, job.runId, job.sessionId, job.queueKey, job.sourcePath, job.targetRef, job.state, null, job.createdAt, job.updatedAt, now)
+      database.exec('COMMIT')
+      return job
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  updateIntegrationJob(id: string, state: IntegrationJobState, error?: string): IntegrationJob | undefined {
+    if (!integrationJobStates.includes(state)) throw new Error(`Invalid integration job state: ${String(state)}`)
+    const database = this.ensureOpen()
+    const now = new Date().toISOString()
+    database.prepare(`
+      UPDATE integration_jobs
+      SET state = ?, error = ?, updated_at = ?,
+          queued_at = CASE WHEN ? = 'queued' THEN ? ELSE queued_at END
+      WHERE id = ?
+    `).run(state, error ? error.slice(0, 4000) : null, now, state, now, id)
+    const row = database.prepare('SELECT * FROM integration_jobs WHERE id = ?').get(id) as IntegrationJobRow | undefined
+    return row ? parseIntegrationJob(row) : undefined
+  }
+
+  latestIntegrationJob(runId: string): IntegrationJob | undefined {
+    const row = this.ensureOpen().prepare(`
+      SELECT * FROM integration_jobs WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `).get(runId) as IntegrationJobRow | undefined
+    return row ? parseIntegrationJob(row) : undefined
+  }
+
+  listIntegrationJobs(queueKey?: string): IntegrationJob[] {
+    const database = this.ensureOpen()
+    const rows = (queueKey
+      ? database.prepare('SELECT * FROM integration_jobs WHERE queue_key = ? ORDER BY COALESCE(queued_at, created_at), rowid').all(queueKey)
+      : database.prepare('SELECT * FROM integration_jobs ORDER BY COALESCE(queued_at, created_at), rowid').all()) as unknown as IntegrationJobRow[]
+    return rows.map(parseIntegrationJob)
+  }
+
+  /**
+   * Claim a specific queued job for its target-branch queue. The SQLite
+   * transaction makes the one-processing-job-per-queue rule atomic across
+   * Hosts; model work happens only after the transaction commits.
+   */
+  claimIntegrationJob(id: string): IntegrationJob | undefined {
+    const database = this.ensureOpen()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      this.recoverIntegrationJobs(database)
+      const claimed = this.claimIntegrationJobRow(database, id)
+      database.exec('COMMIT')
+      return claimed
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** Claim the oldest runnable job whose target-branch queue is idle. */
+  claimNextIntegrationJob(): IntegrationJob | undefined {
+    const database = this.ensureOpen()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      this.recoverIntegrationJobs(database)
+      const rows = database.prepare(`
+        SELECT *, rowid AS row_id FROM integration_jobs
+        WHERE state IN ('queued', 'integrated') AND lease_owner IS NULL
+        ORDER BY COALESCE(queued_at, created_at), rowid
+      `).all() as unknown as IntegrationJobRow[]
+      let claimed: IntegrationJob | undefined
+      for (const row of rows) {
+        claimed = this.claimIntegrationJobRow(database, row.id)
+        if (claimed) break
+      }
+      database.exec('COMMIT')
+      return claimed
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private claimIntegrationJobRow(database: DatabaseSync, id: string): IntegrationJob | undefined {
+    const row = database.prepare('SELECT *, rowid AS row_id FROM integration_jobs WHERE id = ?').get(id) as IntegrationJobRow | undefined
+    if (!row || (row.state !== 'queued' && row.state !== 'integrated') || row.lease_owner) return undefined
+    const busy = database.prepare(`
+      SELECT 1 FROM integration_jobs
+      WHERE queue_key = ? AND id <> ? AND (lease_owner IS NOT NULL OR state = 'integrated')
+      LIMIT 1
+    `).get(row.queue_key, id)
+    if (busy) return undefined
+    if (row.state === 'queued') {
+      const queuedAt = row.queued_at ?? row.created_at
+      const older = database.prepare(`
+        SELECT 1 FROM integration_jobs
+        WHERE queue_key = ? AND id <> ? AND state = 'queued' AND lease_owner IS NULL
+          AND (
+            COALESCE(queued_at, created_at) < ?
+            OR (COALESCE(queued_at, created_at) = ? AND rowid < ?)
+          )
+        LIMIT 1
+      `).get(row.queue_key, id, queuedAt, queuedAt, row.row_id ?? 0)
+      if (older) return undefined
+    }
+    const now = new Date().toISOString()
+    const token = randomUUID()
+    database.prepare(`
+      UPDATE integration_jobs
+      SET state = 'processing', lease_owner = ?, lease_token = ?, heartbeat_at = ?,
+          error = NULL, updated_at = ?
+      WHERE id = ? AND state IN ('queued', 'integrated') AND lease_owner IS NULL
+    `).run(this.ownerId, token, now, now, id)
+    const claimed = database.prepare('SELECT * FROM integration_jobs WHERE id = ?').get(id) as unknown as IntegrationJobRow
+    return parseIntegrationJob(claimed)
+  }
+
+  refreshIntegrationJobLease(id: string, token: string): boolean {
+    const result = this.ensureOpen().prepare(`
+      UPDATE integration_jobs SET heartbeat_at = ? WHERE id = ? AND lease_owner = ? AND lease_token = ?
+    `).run(new Date().toISOString(), id, this.ownerId, token)
+    return Number(result.changes) > 0
+  }
+
+  /** Settle a claimed job and release its target-branch queue lease. */
+  releaseIntegrationJob(
+    id: string,
+    token: string,
+    state: Exclude<IntegrationJobState, 'processing'>,
+    error?: string,
+    candidate?: { queueRef: string; head: string; base: string },
+  ): IntegrationJob | undefined {
+    if (!integrationJobStates.includes(state)) throw new Error(`Invalid integration job state: ${String(state)}`)
+    const database = this.ensureOpen()
+    const now = new Date().toISOString()
+    database.prepare(`
+      UPDATE integration_jobs
+      SET state = ?, error = ?, lease_owner = NULL, lease_token = NULL, heartbeat_at = NULL,
+          queue_ref = COALESCE(?, queue_ref), candidate_head = COALESCE(?, candidate_head),
+          candidate_base = COALESCE(?, candidate_base), updated_at = ?,
+          queued_at = CASE WHEN ? = 'queued' THEN ? ELSE queued_at END
+      WHERE id = ? AND lease_owner = ? AND lease_token = ?
+    `).run(
+      state,
+      error ? error.slice(0, 4000) : null,
+      candidate?.queueRef ?? null,
+      candidate?.head ?? null,
+      candidate?.base ?? null,
+      now,
+      state,
+      now,
+      id,
+      this.ownerId,
+      token,
+    )
+    const row = database.prepare('SELECT * FROM integration_jobs WHERE id = ?').get(id) as IntegrationJobRow | undefined
+    return row ? parseIntegrationJob(row) : undefined
+  }
+
+  /** A completed revalidation makes the original merge request runnable again. */
+  requeueRevalidationJobs(runId: string): number {
+    const result = this.ensureOpen().prepare(`
+      UPDATE integration_jobs
+      SET state = 'queued', error = NULL, updated_at = ?, queued_at = ?
+      WHERE run_id = ? AND state = 'needs_revalidation' AND lease_owner IS NULL
+    `).run(new Date().toISOString(), new Date().toISOString(), runId)
+    return Number(result.changes)
+  }
+
+  /** Defer a queue head whose session Agent is not loaded on this Host. */
+  deferSessionUnavailableJob(id: string): IntegrationJob | undefined {
+    const database = this.ensureOpen()
+    database.prepare(`
+      UPDATE integration_jobs
+      SET state = 'blocked', error = ?, updated_at = ?
+      WHERE id = ? AND state IN ('queued', 'integrated') AND lease_owner IS NULL
+    `).run(INTEGRATION_SESSION_UNAVAILABLE_ERROR, new Date().toISOString(), id)
+    const row = database.prepare('SELECT * FROM integration_jobs WHERE id = ?').get(id) as IntegrationJobRow | undefined
+    return row ? parseIntegrationJob(row) : undefined
+  }
+
+  /** Once its session is loaded again, the deferred request rejoins the tail. */
+  requeueSessionDeferredJob(id: string): IntegrationJob | undefined {
+    const now = new Date().toISOString()
+    const database = this.ensureOpen()
+    database.prepare(`
+      UPDATE integration_jobs
+      SET state = 'queued', error = NULL, updated_at = ?, queued_at = ?
+      WHERE id = ? AND state = 'blocked' AND error = ? AND lease_owner IS NULL
+    `).run(now, now, id, INTEGRATION_SESSION_UNAVAILABLE_ERROR)
+    const row = database.prepare('SELECT * FROM integration_jobs WHERE id = ?').get(id) as IntegrationJobRow | undefined
+    return row ? parseIntegrationJob(row) : undefined
+  }
+
   /** A read from a second Host is not evidence of a restart. */
   foreignIntegrationActive(run: RunSnapshot): boolean {
     if (!integrationBusy(run.integration?.status)) return false
     const row = this.ensureOpen().prepare(`SELECT owner, heartbeat_at FROM runs WHERE id = ? AND ${ownedWork}`).get(run.id) as { owner: string | null; heartbeat_at: string | null } | undefined
     return !!row && row.owner !== this.ownerId && this.ownerIsRunning(row.owner, row.heartbeat_at, true)
+  }
+
+  /**
+   * A Host restart or dead worker must release its target-branch lease. Live
+   * other Hosts keep ownership; their leased jobs are never reset here.
+   */
+  private recoverIntegrationJobs(database: DatabaseSync): void {
+    const rows = database.prepare(`
+      SELECT id, lease_owner, heartbeat_at FROM integration_jobs
+      WHERE lease_owner IS NOT NULL OR state = 'processing'
+    `).all() as Array<{ id: string; lease_owner: string | null; heartbeat_at: string | null }>
+    for (const row of rows) {
+      if (row.lease_owner && ownerIsAlive(row.lease_owner, row.heartbeat_at)) continue
+      database.prepare(`
+        UPDATE integration_jobs
+        SET state = 'queued', error = ?, lease_owner = NULL, lease_token = NULL,
+            heartbeat_at = NULL, updated_at = ?
+        WHERE id = ?
+      `).run('Interrupted integration job was requeued.', new Date().toISOString(), row.id)
+    }
   }
 
   private recoverGlobal(): void {

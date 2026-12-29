@@ -89,7 +89,7 @@ requirements → design → [人工批准] → development → review → testin
 
 ### Git 写入互斥与生命周期
 
-- `git_repository_locks` 以 Git common dir 的规范化路径为键，覆盖同一仓库的主检出与其他 Worktree。`DeliveryOperations` 在 merge/rebase/discard/abort/fix 前获取锁，原目录的 `StageExecutor.executeRepository` 使用同一把锁，直到 Git 写入、清理和状态保存结束才释放。`revalidate` 释放后，运行状态仍阻止其他交付操作。
+- `git_repository_locks` 以 Git common dir 的规范化路径为键，覆盖同一仓库的主检出与其他 Worktree。旧交付协议和原目录的 `StageExecutor.executeRepository` 在写入前获取锁，直到 Git 写入、清理和状态保存结束才释放。`queue-v1` 新 Run 的 rebase 与冲突修复只写 Run 自有 Worktree，不获取仓库锁；只有最终应用、回滚、清理等短写事务使用该锁。`revalidate` 释放后，运行状态仍阻止其他交付操作。
 - `run_execution_leases` 以运行和 fencing token 绑定执行所有者，在同一 SQLite 事务内分配 Profile 级并发槽位。租约从阶段启动保持到子 Agent 完全停止，暂停只保存状态而不提前释放；其他存活 Host 持有租约时禁止 resume/retry/delete，旧 PID 退出后才回收。关闭 Store 只等待自己的租约，不阻断其他 Host。
 - 锁通过 SQLite `BEGIN IMMEDIATE` 获取，活进程持有期间其他 Host 得到 `REPOSITORY_BUSY`，不能靠外部副作用后的 CAS 决定输赢。死进程残留可回收。Git 写入的 owner 不按陈旧心跳抢占；普通工作流仍按原心跳规则恢复。`RunStore.close()` 清理死锁但拒绝活锁，Runner 卸载等待阶段和交付操作完成。
 - 冲突修复控制器和仓库锁保留到 child `activation.dispose()`、结果结算和状态持久化完成，不能在 timeout 后让旧 child 继续写或覆盖新 attempt。`StageExecutor` 同时比较 `taskPlanHash`，改任务计划时禁用仓库和批次复用；相同计划仍按原修订和验证策略复用。
@@ -274,13 +274,13 @@ workflows:{ <id>: { entry, stages } }
 - 交付分支最多保留一个位于 `deliveryBase` 之上的交付提交：每轮开发、返工或批次完成都会重建该提交并替换旧提交，最终合并因此只把当前人的一个提交引入目标分支。提交作者和提交者取自当前仓库/全局 Git 配置的 `user.name`、`user.email`（也接受环境身份）；两者都缺失时明确报错，不再伪造成 Helios。空交付不创建提交，`checkpointDelivery` 只记录基线。
 - 若源仓库检出的是其他分支或分离头，目标记录 `checkedOutBranch`；应用时通过 `git update-ref` 原子快进所选分支引用，当前检出与工作区保持不变，并挡住该分支已在其他 Worktree 检出的情况。工作区与所选分支相同时沿用原快进行为。
 - 评审与测试记录各自检查的版本；最终验收要求版本仍然新鲜。
-- 应用：源仓库版本仍与启动基线一致、所选分支未移动且工作区干净时，应用交付；任一漂移会阻止应用。回滚按同一判定恢复原分支引用或工作区。
-- 基线前进 / 切换目标分支：检查点交付通过 `deliveryRebase` 和 `deliveryRebaseHistory` 记录逐仓版本迁移，仅开发来源可沿迁移链追溯，历史阶段和审批版本不改写。即使补丁等价，提交变化且运行曾进入评审或测试时也需 `revalidate`。先检查全部待确认仓库再记录确认，按实际执行过的验证路径重新进入工作流；没有验证阶段的自定义流程不会凭空产生测试结论。冲突修复 Agent 仍支持旧版非检查点交付。
+- 应用：旧交付协议（没有 `deliveryProtocol` 的历史 Run）仍要求源仓库版本与启动基线一致、所选分支未移动且工作区干净；任一漂移会阻止应用。新 Run 写入 `deliveryProtocol: queue-v1`：不比较启动时源仓库内容指纹；`/helios merge` 先把交付重放到所选目标分支当前提交（只在 Run 自有 Worktree 中），需要时进入 revalidate；最终应用仅在目标引用未再次移动且可安全快进时更新它，未检出的目标分支可 ref-only CAS，正检出的目标分支要求干净且 HEAD 对齐。目标暂不能安全发布时，单仓 `queue-v1` 候选保存在 Helios 自有的 `refs/heads/helios/queue/<hash>` 引用，Job 记为 `integrated` 且不更新用户检出；同目标分支后续 Job 排队，Worker 发布安全后推进目标引用、清理 QueueRef 并记为 `applied`。回滚按实际写前状态恢复原分支引用或工作区。
+- 基线前进 / 切换目标分支：检查点交付通过 `deliveryRebase` 和 `deliveryRebaseHistory` 记录逐仓版本迁移，仅开发来源可沿迁移链追溯，历史阶段和审批版本不改写。即使补丁等价，提交变化且运行曾进入评审或测试时也需 `revalidate`。先检查全部待确认仓库再记录确认，按实际执行过的验证路径重新进入工作流；没有验证阶段的自定义流程不会凭空产生测试结论。`queue-v1` 的自动 merge 重放不切换源检出；显式 `/helios rebase <branch>` 才允许切换干净的源分支。冲突修复 Agent 仍支持旧版非检查点交付。
 - 回滚：写前记录恢复点，合并失败可回滚；丢弃 Worktree 不影响已创建的交付提交。
 - 非 Git 或脏仓库回退原工作区时仍保留风险提示；若所选基线分支与当前检出不同，关闭隔离或工作区脏会阻止准备目标，而不是在错误分支继续。
 - 仓库注册表：设置页以仓库为注册单位，维护路径、说明/标签、忽略文件规则与初始化命令，保存在 Profile 的 Helios 配置中。本地预览子系统（`PreviewManager`、`helios_preview` 工具、`/helios preview`、注册表预览表单）已整体删除；旧注册表 JSON 的 `profile.preview` 仅做 schema 兼容读取且永不执行。添加仓库时可以从选定目录扫描最近提交的 Git 仓库，也可以手动填写路径。注册仓库会并入自动发现，即使路径不在 `repositoryRoots` 内；说明和标签只进入需求阶段候选列表，作为定位数据而非任务指令。
 - 仓库发现：`helios/discoverRepositories` 是设置页使用的全局 Remote 方法，接收一个显式目录并返回按最新提交排序的 Git 仓库；它不读取已删除的扫描目录输入框，也不把扫描结果自动写入注册表。
-- 目标准备顺序：创建 Worktree → 拷贝显式命名的忽略文件（默认不覆盖已有文件，Git 跟踪文件一律拒绝覆盖）→ 在 Worktree 内执行初始化命令。初始化命令修改跟踪文件时阻塞本次运行，避免把安装产物混入交付；非隔离目标不执行拷贝或初始化。结果写入 `repositoryTargets[].setup` 供审计。
+- 目标准备顺序：创建 Worktree → 拷贝显式命名的忽略文件（默认不覆盖已有文件，Git 跟踪文件一律拒绝覆盖）→ 在 Worktree 内执行初始化命令。初始化命令修改跟踪文件时阻塞本次运行，避免把安装产物混入交付；非隔离目标不执行拷贝或初始化。结果写入 `repositoryTargets[].setup` 供审计；`queue-v1`/带配置的隔离目标同时写入 `repositoryTargets[].bootstrap`，固定配置摘要、拷贝规则、命令摘要与 env 键名、文件 SHA-256 和初始化结果，不保存环境变量值或拷贝文件内容。
 
 ## 10. 安全边界
 
@@ -357,3 +357,4 @@ workflows:{ <id>: { entry, stages } }
 - 需求卡校验不内置任何外部协议，由使用方配置命令。
 - 子会话事件回填使用 `ownEvents()`（dsh-session 标注 deprecated），仅在 activation 起始调用一次：它是唯一能按 fork 种子切分自有事件的公开读取；实时路径全部走 `session/event` 订阅。provider 若在 teardown 阶段失败而没有提交 `turn/end`，仍然只能回退到通用兜底句。
 - 后续方向（非当前承诺）：基于 DSH 子会话真实 usage 事件的 token/费用归集与运行预算门禁、PRD 正文写回、外部发布结果对账与人工恢复效率。多人跨机器协同、并行泳道/联调门禁与本地预览服务不属于当前阶段目标。
+- 多 Run 并发交付的优化设计见 [Helios 多 Run 并发交付优化设计](design/multi-run-delivery.md)（分阶段实施中）：不冻结源仓库、按目标分支集成、Run 级 bootstrap 快照；已落地范围见文首实施进度。

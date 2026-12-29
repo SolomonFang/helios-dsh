@@ -66,6 +66,18 @@ export function tombstoneOf(run: RunSnapshot): RunSnapshot {
 export function cardRecordOf(run: RunSnapshot): RunSnapshot {
   const card: RunSnapshot = {
     ...run,
+    // Full bootstrap audit stays in SQLite/Run Center. Chat replay cards keep
+    // the pinned profile identity and status without appending hundreds of
+    // per-file hashes to the session log.
+    repositoryTargets: run.repositoryTargets.map(target => target.bootstrap ? {
+      ...target,
+      bootstrap: {
+        ...target.bootstrap,
+        copiedFiles: [],
+        skipped: [],
+        warnings: target.bootstrap.warnings.slice(0, 10),
+      },
+    } : target),
     task: clipCardText(run.task, cardTaskLimit),
     stages: Object.fromEntries(Object.entries(run.stages).map(([stageId, stage]) => [stageId, {
       ...stage,

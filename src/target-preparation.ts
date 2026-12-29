@@ -18,6 +18,7 @@ export interface TargetPreparationContext {
   isolationEnabled: () => boolean
   isolationRequired: () => boolean
   profileFor?: (sourcePath: string) => RepositoryProfile | undefined
+  withBootstrapLease?: <T>(sourcePath: string, operation: () => Promise<T>) => Promise<T>
   language?: () => HeliosLanguage
   save: () => void
   cleanup: (targets: RepositoryTarget[]) => Promise<void>
@@ -148,7 +149,10 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
     if (!context.canPrepare()) return false
     let target: RepositoryTarget
     try {
-      target = await createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), targetBranch, selected?.head)
+      const create = () => createRepositoryTarget(sourcePath, run.id, prepared.size + targets.length, context.isolationEnabled(), baselines.get(sourcePath), deliveryRequirementId(run), targetBranch, selected?.head)
+      target = context.withBootstrapLease
+        ? await context.withBootstrapLease(sourcePath, create)
+        : await create()
     } catch (error) {
       if (error instanceof BaselineChangedError && run.baseBranch) return pauseForBaseline(context, sourcePath, run.baseBranch, true)
       throw error
@@ -161,7 +165,10 @@ async function collectTargets(context: TargetPreparationContext, targets: Reposi
     if (!context.canPrepare()) return false
     const profile = context.profileFor?.(sourcePath)
     if (profile && (profile.copyIgnored.length || profile.init)) {
-      target.setup = await prepareRepositoryTarget(target, profile, context.language?.() ?? 'zh')
+      const prepare = () => prepareRepositoryTarget(target, profile, context.language?.() ?? 'zh')
+      target.setup = context.withBootstrapLease
+        ? await context.withBootstrapLease(sourcePath, prepare)
+        : await prepare()
     }
     if (!context.canPrepare()) return false
     if (context.isolationRequired() && !target.isolated && !run.originalWorkspaceConsent?.includes(sourcePath)) {

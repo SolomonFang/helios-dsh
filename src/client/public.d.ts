@@ -80,6 +80,9 @@ export interface HeliosSettingsValue {
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
+  maxConcurrentRunsPerWorkspace?: number
+  maxConcurrentIntegrations?: number
+  maxConcurrentBootstraps?: number
   repositoryRoots: string
   projectRegistry: string
   requirementsPrompt: string

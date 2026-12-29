@@ -49,7 +49,9 @@ export function IntegrationNotice({ run, decision, recovery, busy, onFix, onConf
     : recovery?.required ? t('card.integration.notice.recoveryRequired') : t(noticeTitleKeys[kind])
   const lastFix = integration.fixAttempts.at(-1)
   const { next, abort } = recovery ?? {}
-  const guidance = recovery?.required ? t(recovery.rebase ? 'card.integration.recoverRebase' : 'card.integration.reason.recoveryRequired')
+  const guidance = kind === 'queued' ? t('card.integration.notice.queuedGuide')
+    : kind === 'integrated' ? t('card.integration.notice.integratedGuide')
+    : recovery?.required ? t(recovery.rebase ? 'card.integration.recoverRebase' : 'card.integration.reason.recoveryRequired')
     : recovery?.conflict ? t('card.integration.conflictGuide')
       : next === 'revalidate' ? reasonText(t, actions.merge)
         : next === 'rebase' ? t('card.integration.retryRebaseGuide')

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -204,5 +205,95 @@ describe('repository target setup', () => {
     }, 'en')
     expect(result.init?.output?.length).toBeLessThanOrEqual(12_000)
     expect(result.init?.output).toContain('输出已截断')
+  })
+
+  it('pins a bootstrap configuration snapshot and hashes copied files without persisting secrets', async () => {
+    const source = join(root, 'source')
+    const worktree = join(root, 'worktree')
+    mkdirSync(source)
+    mkdirSync(worktree)
+    writeFileSync(join(source, '.env.local'), 'PORT=3000\n')
+    const profile = {
+      copyIgnored: [{ pattern: '.env.local', required: true, mode: 'missing' as const }],
+      init: {
+        command: [process.execPath, '-e', 'process.stdout.write(process.env.API_TOKEN ? "ready" : "missing")'],
+        cwd: 'worktree' as const,
+        timeoutMs: 10_000,
+        env: { API_TOKEN: 'super-secret-value' },
+        shell: false,
+      },
+    }
+    const prepared = target(source, worktree)
+    await prepareRepositoryTarget(prepared, profile, 'en')
+
+    const bootstrap = prepared.bootstrap!
+    expect(bootstrap.status).toBe('passed')
+    expect(bootstrap.profileDigest).toMatch(/^[a-f0-9]{64}$/)
+    expect(bootstrap.copyRules).toEqual(profile.copyIgnored)
+    expect(bootstrap.initPlan?.envKeys).toEqual(['API_TOKEN'])
+    expect(bootstrap.initPlan?.commandDigest).toMatch(/^[a-f0-9]{64}$/)
+    expect(bootstrap.copiedFiles[0]?.sha256)
+      .toBe(createHash('sha256').update('PORT=3000\n').digest('hex'))
+    const audit = JSON.stringify(bootstrap)
+    expect(audit).not.toContain('super-secret-value')
+    expect(audit).not.toContain('PORT=3000')
+
+    const second = join(root, 'second-worktree')
+    mkdirSync(second)
+    const changed = target(source, second)
+    await prepareRepositoryTarget(changed, {
+      ...profile,
+      init: { ...profile.init, timeoutMs: 20_000 },
+    }, 'en')
+    expect(changed.bootstrap?.profileDigest).not.toBe(bootstrap.profileDigest)
+
+    const third = join(root, 'third-worktree')
+    mkdirSync(third)
+    const secretChanged = target(source, third)
+    await prepareRepositoryTarget(secretChanged, {
+      ...profile,
+      init: { ...profile.init, env: { API_TOKEN: 'a-different-secret' } },
+    }, 'en')
+    expect(secretChanged.bootstrap?.profileDigest).toBe(bootstrap.profileDigest)
+  })
+
+  it('hashes copied files before initialization so rewrites or deletion cannot corrupt the audit', async () => {
+    const source = join(root, 'source')
+    const worktree = join(root, 'worktree')
+    mkdirSync(source)
+    mkdirSync(worktree)
+    writeFileSync(join(source, '.env.local'), 'PORT=3000\n')
+    const prepared = target(source, worktree)
+    const result = await prepareRepositoryTarget(prepared, {
+      copyIgnored: [{ pattern: '.env.local', required: true, mode: 'missing' }],
+      init: {
+        command: [process.execPath, '-e', 'require("node:fs").writeFileSync(".env.local", "changed\\n"); require("node:fs").unlinkSync(".env.local")'],
+        cwd: 'worktree',
+        timeoutMs: 10_000,
+        shell: false,
+      },
+    }, 'en')
+    expect(result.init?.status).toBe('passed')
+    expect(existsSync(join(worktree, '.env.local'))).toBe(false)
+    expect(prepared.bootstrap?.copiedFiles[0]?.sha256)
+      .toBe(createHash('sha256').update('PORT=3000\n').digest('hex'))
+  })
+
+  it('keeps a failed bootstrap snapshot with the failed init result for diagnosis', async () => {
+    const worktree = join(root, 'worktree')
+    mkdirSync(worktree)
+    const prepared = target(root, worktree)
+    await expect(prepareRepositoryTarget(prepared, {
+      copyIgnored: [],
+      init: {
+        command: [process.execPath, '-e', 'process.exit(7)'],
+        cwd: 'worktree',
+        timeoutMs: 10_000,
+        shell: false,
+      },
+    }, 'en')).rejects.toThrow(/Initialization command failed/)
+    expect(prepared.bootstrap?.status).toBe('failed')
+    expect(prepared.bootstrap?.initResult?.status).toBe('failed')
+    expect(prepared.bootstrap?.initResult?.durationMs).toBeGreaterThanOrEqual(0)
   })
 })

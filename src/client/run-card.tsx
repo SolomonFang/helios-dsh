@@ -418,6 +418,13 @@ const RepositoryTargets = memo(function RepositoryTargets({ run, t }: { run: Run
               init: target.setup.init ? t(`card.repository.init.${target.setup.init.status}`) : t('card.repository.init.none'),
               warnings: target.setup.warnings.length,
             })}</div> : null}
+            {target.bootstrap ? <div className="helios-repository-meta">
+              {t('card.repository.bootstrap', {
+                digest: target.bootstrap.profileDigest.slice(0, 12),
+                status: t(target.bootstrap.status === 'failed' ? 'card.repository.bootstrapStatus.failed' : 'card.repository.bootstrapStatus.passed'),
+              })}
+              {target.bootstrap.initPlan?.envKeys.length ? ` · ${t('card.repository.bootstrapEnvKeys', { keys: target.bootstrap.initPlan.envKeys.join(', ') })}` : ''}
+            </div> : null}
             {target.warning ? <div className="helios-repository-warning">{target.warning}</div> : null}
           </div>
         ))}

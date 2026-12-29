@@ -270,6 +270,17 @@ describe('integration notice', () => {
     expect(deliveryDecision(legacy).notice).toBe('mergeFailed')
   })
 
+  it('surfaces durable queue waiting and integrated candidates without a human attention prompt', () => {
+    const queued = completedRun({
+      integration: { action: 'merge', status: 'idle', stage: 'queued', attempt: 0, conflicts: [], fixAttempts: [] },
+    })
+    const integrated = completedRun({
+      integration: { action: 'merge', status: 'succeeded', stage: 'integrated', attempt: 1, conflicts: [], fixAttempts: [] },
+    })
+    expect(deliveryDecision(queued)).toMatchObject({ notice: 'queued', attention: undefined })
+    expect(deliveryDecision(integrated)).toMatchObject({ notice: 'integrated', attention: undefined })
+  })
+
   it('reports a failed conflict fix as fixFailed', () => {
     const run = completedRun({
       integration: {

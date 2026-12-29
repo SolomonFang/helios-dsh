@@ -3,7 +3,7 @@ import { chmodSync, constants, createReadStream, existsSync, mkdtempSync, realpa
 import { copyFile, lstat, mkdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import type { RepositoryTarget } from './domain.js'
+import type { DeliveryProtocol, RepositoryTarget } from './domain.js'
 import { deliveryBranchName } from './delivery.js'
 import { parseNameStatusZ, resolveGitIdentity, runGit, runGitResult } from './git.js'
 import { captureRevision, captureWorkspaceBaseline, isHeliosInternalFile, isSensitivePath } from './revision.js'
@@ -87,6 +87,72 @@ async function assertRefBranchAvailable(target: RepositoryTarget): Promise<void>
     if (line.trim() === `branch ${target.sourceBranch}`) {
       throw new Error(`The base branch is checked out in another worktree; free it before applying: ${target.sourceBranch.replace(/^refs\/heads\//, '')} (${target.sourcePath})`)
     }
+  }
+}
+
+/**
+ * Helios-owned staging branch for one repository target branch. It is never
+ * checked out by the operator's main Worktree and is removed after publication.
+ */
+type QueueRefTarget = Pick<RepositoryTarget, 'sourcePath' | 'sourceBranch'>
+
+export function queuedDeliveryRef(target: QueueRefTarget): string {
+  if (!target.sourceBranch?.startsWith('refs/heads/')) throw new Error(`Invalid queued delivery target: ${target.sourceBranch ?? '(missing)'}`)
+  const digest = createHash('sha256').update(`${target.sourcePath}\0${target.sourceBranch}`).digest('hex').slice(0, 12)
+  return `refs/heads/helios/queue/${digest}`
+}
+
+export type QueuedPublishReadiness =
+  | { ready: true; mode: 'checkout' | 'ref' }
+  | { ready: false; reason: 'missing' | 'stale' | 'dirty' | 'checked-out-elsewhere' }
+
+/** Pure read-only check used before deciding to apply or hold a candidate. */
+export async function queuedPublishReadiness(target: RepositoryTarget): Promise<QueuedPublishReadiness> {
+  if (!target.sourceBranch?.startsWith('refs/heads/') || !target.deliveryBase || !target.deliveryHead) {
+    return { ready: false, reason: 'missing' }
+  }
+  const liveHead = await localBranchHead(target.sourcePath, target.sourceBranch.slice('refs/heads/'.length))
+  if (!liveHead || liveHead !== target.deliveryBase) return { ready: false, reason: 'stale' }
+  const checkout = await captureSourceBranch(target.sourcePath)
+  if (checkout === target.sourceBranch) {
+    if ((await captureSourceStatus(target.sourcePath)).length) return { ready: false, reason: 'dirty' }
+    if (await captureGitHead(target.sourcePath) !== target.deliveryBase) return { ready: false, reason: 'stale' }
+    return { ready: true, mode: 'checkout' }
+  }
+  try {
+    await assertRefBranchAvailable(target)
+  } catch {
+    return { ready: false, reason: 'checked-out-elsewhere' }
+  }
+  return { ready: true, mode: 'ref' }
+}
+
+/** Pin an integrated candidate without touching TargetRef or the operator checkout. */
+export async function storeQueuedCandidate(target: QueueRefTarget, head: string): Promise<string> {
+  const ref = queuedDeliveryRef(target)
+  const existing = await gitResult(target.sourcePath, ['rev-parse', '--verify', '--quiet', ref])
+  if (existing.ok && existing.stdout.trim() === head) return ref
+  const updated = existing.ok
+    ? await gitResult(target.sourcePath, ['update-ref', ref, head, existing.stdout.trim()])
+    : await gitResult(target.sourcePath, ['update-ref', ref, head])
+  if (!updated.ok) {
+    throw new Error(`Unable to store the Helios queue candidate ${ref}: ${combinedOutput(updated.stderr, updated.stdout)}`)
+  }
+  return ref
+}
+
+/** Remove only the candidate this run still owns; never delete a newer queue tip. */
+export async function removeQueuedCandidate(target: QueueRefTarget, head?: string): Promise<void> {
+  const ref = queuedDeliveryRef(target)
+  const existing = await gitResult(target.sourcePath, ['rev-parse', '--verify', '--quiet', ref])
+  const current = existing.ok ? existing.stdout.trim() : ''
+  if (!current) return
+  if (head && current !== head) return
+  const removed = await gitResult(target.sourcePath, ['update-ref', '-d', ref, current])
+  if (!removed.ok) {
+    // A concurrent queue update is not ours to remove. The caller still checks
+    // the actual target ref; a lingering candidate branch is only stale data.
+    return
   }
 }
 
@@ -364,7 +430,7 @@ export async function listSourceBranches(cwd: string): Promise<string[]> {
     }
   }
   return [...new Set(branches.stdout.split('\n').map(branch => branch.trim()).filter(Boolean))]
-    .filter(branch => !used.has(branch))
+    .filter(branch => !used.has(branch) && !branch.startsWith('helios/queue/'))
     .sort((left, right) => left.localeCompare(right))
     .slice(0, 200)
 }
@@ -821,6 +887,8 @@ export async function abortRepositoryRebase(target: RepositoryTarget): Promise<A
 
 interface ApplyPlan {
   target: RepositoryTarget
+  /** Explicit so old snapshots and legacy tests keep the source-fingerprint guard. */
+  protocol?: DeliveryProtocol
   patchPath: string
   untracked: string[]
   copied: string[]
@@ -956,9 +1024,10 @@ export async function rollbackDelivery(target: RepositoryTarget, base: string, h
  * Validate one isolated target and write its patch. Nothing is applied yet, so
  * any baseline problem leaves both repositories untouched.
  */
-export async function prepareRepositoryApply(target: RepositoryTarget): Promise<ApplyPlan> {
+export async function prepareRepositoryApply(target: RepositoryTarget, protocol: DeliveryProtocol = 'legacy-in-place'): Promise<ApplyPlan> {
+  const queued = protocol === 'queue-v1' && target.checkpointed === true
   const expected = expectedRevision(target)
-  if (expected) {
+  if (!queued && expected) {
     const current = await captureRevision(target.sourcePath)
     if (!current || current !== expected) {
       throw new Error(`Source repository changed after the run started; apply was blocked: ${target.sourcePath} (expected ${expected.slice(0, 12)}, found ${current ? current.slice(0, 12) : 'none'})`)
@@ -966,9 +1035,11 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
   }
   if (target.checkpointed) {
     await assertDeliveryCheckpoint(target)
-    if (isRefOnlyDelivery(target)) await assertRefBranchAvailable(target)
-    await checkSource(target, target.deliveryBase!)
-    return { target, patchPath: '', untracked: [], copied: [], copyIntents: [], patchApplied: false }
+    if (!queued) {
+      if (isRefOnlyDelivery(target)) await assertRefBranchAvailable(target)
+      await checkSource(target, target.deliveryBase!)
+    }
+    return { target, protocol, patchPath: '', untracked: [], copied: [], copyIntents: [], patchApplied: false }
   }
   const head = expectedHead(target)
   const currentHead = await captureGitHead(target.path)
@@ -1023,6 +1094,48 @@ export async function prepareRepositoryApply(target: RepositoryTarget): Promise<
 /** Persist the intent before each operation that can reach the source tree. */
 export async function applyPreparedTarget(plan: ApplyPlan, journal?: (phase: 'started' | 'applied' | 'copy') => void): Promise<void> {
   const { target, patchPath } = plan
+  if (target.checkpointed && plan.protocol === 'queue-v1') {
+    await assertDeliveryCheckpoint(target)
+    if (target.deliveryHead === target.deliveryBase) return
+    if (!target.sourceBranch?.startsWith('refs/heads/') || !target.deliveryBase || !target.deliveryHead) {
+      throw new Error(`Queued delivery is missing a target branch or delivery checkpoint: ${target.sourcePath}`)
+    }
+    const targetBranch = target.sourceBranch.slice('refs/heads/'.length)
+    const liveHead = await localBranchHead(target.sourcePath, targetBranch)
+    // The candidate was built on this exact ref. A concurrent writer moved it,
+    // so the caller must prepare a new candidate instead of forcing an old one.
+    if (!liveHead || liveHead !== target.deliveryBase) {
+      throw new Error(`The target branch moved while preparing the delivery; prepare the candidate again: ${target.sourceBranch} (${target.sourcePath})`)
+    }
+    const checkout = await captureSourceBranch(target.sourcePath)
+    if (checkout === target.sourceBranch) {
+      const status = await captureSourceStatus(target.sourcePath)
+      if (status.length) {
+        throw new Error(`The target branch has uncommitted changes; keep the candidate and publish it after the checkout is clean: ${target.sourceBranch} (${target.sourcePath})`)
+      }
+      if (await captureGitHead(target.sourcePath) !== target.deliveryBase) {
+        throw new Error(`The target branch checkout moved while preparing the delivery; prepare the candidate again: ${target.sourcePath}`)
+      }
+      delete target.checkedOutBranch
+      journal?.('started')
+      plan.fastForwardStarted = true
+      await git(target.sourcePath, ['-c', hooksPathConfig(), 'merge', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target.deliveryHead])
+    } else {
+      // The source checkout may be dirty or on another branch. Updating a target
+      // ref that no worktree has checked out is safe and does not touch it.
+      target.checkedOutBranch = checkout || 'detached'
+      await assertRefBranchAvailable(target)
+      journal?.('started')
+      plan.fastForwardStarted = true
+      const updated = await gitResult(target.sourcePath, ['update-ref', target.sourceBranch, target.deliveryHead, target.deliveryBase])
+      if (!updated.ok) {
+        throw new Error(`Unable to advance the target branch ${target.sourceBranch} in ${target.sourcePath}: ${combinedOutput(updated.stderr, updated.stdout)}`)
+      }
+    }
+    plan.patchApplied = true
+    journal?.('applied')
+    return
+  }
   if (target.checkpointed) {
     await assertDeliveryCheckpoint(target)
     if (target.deliveryHead === target.deliveryBase) {

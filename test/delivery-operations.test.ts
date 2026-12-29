@@ -19,6 +19,8 @@ function makeOps(run: RunSnapshot) {
         return { token: 'test-lock', keys }
       },
       releaseRepositoryLocks: (lock: { keys: readonly string[] }) => { for (const key of lock.keys) locks.delete(key) },
+      latestIntegrationJob: () => undefined,
+      updateIntegrationJob: () => undefined,
     } as unknown as RunStore,
     language: () => 'zh',
     config: () => { throw new Error('config should not be needed for guard checks') },

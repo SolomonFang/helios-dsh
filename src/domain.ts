@@ -11,6 +11,9 @@ const targetSchema = z.union([idSchema, z.enum(['@complete', '@pause', '@fail'])
 export const deliveryModes = ['fast', 'standard', 'strict'] as const
 export const deliveryModeSchema = z.enum(deliveryModes)
 export type DeliveryMode = z.infer<typeof deliveryModeSchema>
+/** New runs prepare delivery candidates in their own worktree and apply without freezing the source. */
+export const deliveryProtocolSchema = z.enum(['legacy-in-place', 'queue-v1'])
+export type DeliveryProtocol = z.infer<typeof deliveryProtocolSchema>
 export const userRoleSchema = z.enum(userRoles)
 export type UserRole = z.infer<typeof userRoleSchema>
 export const configProfiles = ['minimal', 'team'] as const
@@ -738,6 +741,52 @@ export const deliveryRebaseSchema = z.object({
   recordedAt: z.string().datetime(),
 })
 
+/**
+ * Auditable snapshot of the bootstrap that created one Worktree. Secret env
+ * values and copied file contents are deliberately absent; only key names,
+ * config digests and copied-file hashes are retained.
+ */
+export const repositoryBootstrapSchema = z.object({
+  protocolVersion: z.literal(1),
+  status: z.enum(['passed', 'failed']).optional(),
+  profileDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  plannedAt: z.string().datetime(),
+  copyRules: z.array(z.object({
+    pattern: z.string().min(1).max(500),
+    required: z.boolean().default(false),
+    mode: z.enum(['missing', 'overwrite']).default('missing'),
+  })).max(100).default([]),
+  initPlan: z.object({
+    command: z.array(z.string().min(1).max(500)).max(50).optional(),
+    commandDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    envKeys: z.array(z.string().max(200)).max(100).default([]),
+    cwd: z.literal('worktree'),
+    timeoutMs: z.number().int().positive().max(1_800_000),
+    shell: z.boolean(),
+  }).optional(),
+  copiedFiles: z.array(z.object({
+    pattern: z.string().min(1).max(500),
+    path: z.string().min(1).max(4000),
+    bytes: z.number().int().nonnegative(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })).max(500).default([]),
+  skipped: z.array(z.object({
+    pattern: z.string().min(1).max(500),
+    path: z.string().max(4000).optional(),
+    reason: z.string().min(1).max(1000),
+  })).max(500).default([]),
+  initResult: z.object({
+    command: z.array(z.string().min(1).max(500)).max(50),
+    status: z.enum(['passed', 'failed', 'skipped']),
+    output: z.string().max(12000).optional(),
+    durationMs: z.number().nonnegative(),
+    error: z.string().max(2000).optional(),
+  }).optional(),
+  warnings: z.array(z.string().max(2000)).max(50).default([]),
+  startedAt: z.string().datetime(),
+  endedAt: z.string().datetime(),
+})
+
 export const repositoryTargetSchema = z.object({
   sourcePath: z.string().min(1),
   path: z.string().min(1),
@@ -789,6 +838,8 @@ export const repositoryTargetSchema = z.object({
     }).optional(),
     warnings: z.array(z.string().max(2000)).max(50).default([]),
   }).optional(),
+  /** Run-pinned bootstrap configuration snapshot and per-file audit trail. */
+  bootstrap: repositoryBootstrapSchema.optional(),
   // Archive superseded transitions so development provenance survives repeated rebases.
   deliveryRebaseHistory: z.array(deliveryRebaseSchema).optional(),
   deliveryRebase: deliveryRebaseSchema.optional(),
@@ -1048,6 +1099,8 @@ export const runSnapshotSchema = z.object({
     source: z.literal('human'), confirmedAt: z.string().datetime(),
   })).optional(),
   deliveryState: z.enum(['pending', 'applied', 'discarded']).optional(),
+  /** Optional for old snapshots; new runs pin the non-freezing delivery protocol. */
+  deliveryProtocol: deliveryProtocolSchema.optional(),
   changes: changeListSchema.optional(),
   /**
    * Protected infrastructure files requiring explicit review confirmation for

@@ -14,6 +14,7 @@ import {
   integrationBusy,
   isolatedTargets,
   requireDeliveryAction,
+  usesQueuedDelivery,
 } from './integration-rules.js'
 import {
   abortRepositoryRebase,
@@ -28,6 +29,7 @@ import {
   conflictLimitError,
   continueRepositoryRebase,
   isRebasedDeliveryHead,
+  localBranchHead,
   mergeInProgress,
   parentCommit,
   prepareRepositoryApply,
@@ -42,6 +44,7 @@ import {
   rollbackDelivery,
   rollbackPreparedTarget,
   sameDeliveryPatch,
+  storeQueuedCandidate,
   switchSourceBranch,
   verifyConflictResolution,
   type ApplyPlan,
@@ -284,6 +287,26 @@ export interface RebaseRunOptions {
   branches?: string[]
 }
 
+/** Current tip of the branch a queued delivery targets; never the operator's checkout HEAD. */
+async function queuedTargetHead(target: RepositoryTarget): Promise<string | undefined> {
+  if (!target.sourceBranch?.startsWith('refs/heads/')) return undefined
+  return localBranchHead(target.sourcePath, target.sourceBranch.slice('refs/heads/'.length))
+}
+
+/**
+ * True when a queued delivery's target branch has advanced beyond the base its
+ * current delivery commit was built on. The caller must prepare (rebase) a new
+ * candidate before applying it; this never checks the source workspace status.
+ */
+export async function queuedDeliveryNeedsRebase(run: RunSnapshot): Promise<boolean> {
+  if (!usesQueuedDelivery(run)) return false
+  for (const target of isolatedTargets(run)) {
+    const head = await queuedTargetHead(target)
+    if (!head || head !== (target.deliveryBase ?? target.baseHead)) return true
+  }
+  return false
+}
+
 /**
  * Rebase the delivery changes of every isolated worktree onto the selected
  * branch (or the current HEAD) of its source repository. Selecting another
@@ -312,7 +335,12 @@ export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies,
   clearOutput(state)
   deps.persist()
   try {
-    await selectRebaseBranches(isolatedTargets(run), options.branches ?? [])
+    // Explicit branch selection is an operator action and may switch a clean
+    // source checkout. The automatic merge/queue path passes no branches and
+    // never switches or rewrites the operator's checkout.
+    if (!usesQueuedDelivery(run) || (options.branches?.length ?? 0) > 0) {
+      await selectRebaseBranches(isolatedTargets(run), options.branches ?? [])
+    }
   } catch (error) {
     state.status = 'failed'
     state.stage = 'precheck'
@@ -329,29 +357,46 @@ export async function rebaseRun(run: RunSnapshot, deps: IntegrationDependencies,
 async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDependencies, startIndex: number): Promise<void> {
   const state = ensureIntegration(run)
   const targets = isolatedTargets(run)
+  const queued = usesQueuedDelivery(run)
   try {
     for (const [index, target] of targets.entries()) {
       if (index < startIndex) continue
-      const sourceStatus = await captureSourceStatus(target.sourcePath)
-      if (sourceStatus.length) {
-        throw new Error(`The source repository has uncommitted changes, so rebasing was blocked before any write: ${target.sourcePath}. Commit or stash them first.`)
+      let sourceHead: string
+      let baselineRevision: string | undefined
+      let branch: string
+      if (queued) {
+        // The delivery is replayed onto the selected target branch's current
+        // tip; the operator's checkout may be on another branch, dirty, or
+        // moving concurrently. This rebase only writes the run's own worktree.
+        const head = await queuedTargetHead(target)
+        if (!head) throw new Error(`Cannot read the target branch of the repository: ${target.sourceBranch ?? '(missing)'} (${target.sourcePath})`)
+        sourceHead = head
+        branch = await branchFor(run, target)
+        state.stage = 'rebase'
+        deps.persist()
+      } else {
+        const sourceStatus = await captureSourceStatus(target.sourcePath)
+        if (sourceStatus.length) {
+          throw new Error(`The source repository has uncommitted changes, so rebasing was blocked before any write: ${target.sourcePath}. Commit or stash them first.`)
+        }
+        const head = await captureGitHead(target.sourcePath)
+        if (!head) throw new Error(`Cannot read the HEAD of the source repository: ${target.sourcePath}`)
+        sourceHead = head
+        baselineRevision = await captureRevision(target.sourcePath)
+        branch = await branchFor(run, target)
+        addResumePoint(state, {
+          action: 'rebase',
+          sourcePath: target.sourcePath,
+          worktree: target.path,
+          head: sourceHead,
+          base: sourceHead,
+          branch,
+          copiedFiles: [],
+          recordedAt: nowIso(deps),
+        })
+        state.stage = 'rebase'
+        deps.persist()
       }
-      const sourceHead = await captureGitHead(target.sourcePath)
-      if (!sourceHead) throw new Error(`Cannot read the HEAD of the source repository: ${target.sourcePath}`)
-      const baselineRevision = await captureRevision(target.sourcePath)
-      const branch = await branchFor(run, target)
-      addResumePoint(state, {
-        action: 'rebase',
-        sourcePath: target.sourcePath,
-        worktree: target.path,
-        head: sourceHead,
-        base: sourceHead,
-        branch,
-        copiedFiles: [],
-        recordedAt: nowIso(deps),
-      })
-      state.stage = 'rebase'
-      deps.persist()
 
       const result = await rebaseRepositoryTarget(target, {
         targetHead: sourceHead,
@@ -361,8 +406,8 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
       if (target.checkpointed) {
         target.deliveryBranch = result.branch ?? branch
         if (result.status === 'succeeded') {
-          const revisionAfter = await captureRevision(target.sourcePath)
-          if (baselineRevision && revisionAfter !== baselineRevision) {
+          const revisionAfter = queued ? undefined : await captureRevision(target.sourcePath)
+          if (!queued && baselineRevision && revisionAfter !== baselineRevision) {
             state.status = 'failed'
             state.stage = 'rebase'
             setMessage(state, `The source repository changed while the rebase was running; the new baseline was not recorded: ${target.sourcePath}. Cancel the edit and retry.`)
@@ -383,8 +428,13 @@ async function rebaseRemainingTargets(run: RunSnapshot, deps: IntegrationDepende
             return
           }
           await finalizeCheckpointedRebase(
-            run, target, state, sourceHead, await captureSourceBranch(target.sourcePath), head, revisionAfter, deps,
+            run, target, state, sourceHead,
+            queued ? target.sourceBranch : await captureSourceBranch(target.sourcePath),
+            head, revisionAfter, deps,
           )
+          // The queued protocol validates the target ref live at apply time;
+          // a source workspace fingerprint is neither recorded nor required.
+          if (queued) delete target.deliveryBaseRevision
           continue
         }
         state.status = result.status === 'conflict' ? 'conflict' : 'failed'
@@ -529,7 +579,7 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
       if (target.checkpointed) {
         assertAuthorizedCommit(run, target)
       }
-      const plan = await prepareRepositoryApply(target)
+      const plan = await prepareRepositoryApply(target, usesQueuedDelivery(run) ? 'queue-v1' : 'legacy-in-place')
       plans.push(plan)
       const base = target.deliveryBase ?? target.baseHead
       addResumePoint(state, {
@@ -612,6 +662,36 @@ export async function mergeRun(run: RunSnapshot, deps: IntegrationDependencies):
       await removePreparedPatch(plan)
     }
   }
+}
+
+/**
+ * Publish the verified candidate into a Helios-owned queue ref when the
+ * operator's target checkout is busy. The job keeps `integrated`; a later
+ * worker attempt can publish it without re-running development or approval.
+ */
+export async function holdQueuedDelivery(run: RunSnapshot, deps: IntegrationDependencies): Promise<string> {
+  const targets = isolatedTargets(run)
+  if (targets.length !== 1) throw new Error('QueueRef candidates require exactly one isolated repository target.')
+  const target = targets[0]!
+  if (!target.deliveryHead || !target.deliveryBase) throw new Error(`Queued delivery is missing a candidate commit: ${target.sourcePath}`)
+  const ref = await storeQueuedCandidate(target, target.deliveryHead)
+  const state = ensureIntegration(run)
+  const alreadyIntegrated = state.status === 'succeeded' && state.stage === 'integrated'
+  if (!alreadyIntegrated) {
+    state.action = 'merge'
+    state.status = 'succeeded'
+    state.stage = 'integrated'
+    state.attempt += 1
+    state.startedAt = nowIso(deps)
+    state.endedAt = nowIso(deps)
+    state.conflicts = []
+    state.fixAttempts = []
+    state.resumePoints = []
+    delete state.rollback
+    setMessage(state, `Delivery is integrated at ${ref}; waiting for the target branch to become safe to publish.`)
+    deps.persist()
+  }
+  return ref
 }
 
 /**

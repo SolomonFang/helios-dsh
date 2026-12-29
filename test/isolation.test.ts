@@ -356,9 +356,11 @@ describe('source branch selection and checkpoint rebase helpers', () => {
     try {
       const baseBranch = git(repo, ['branch', '--show-current']).trim()
       git(repo, ['branch', 'feature'])
+      git(repo, ['branch', 'helios/queue/internal'])
       const branches = await listSourceBranches(repo)
       expect(branches).toEqual(expect.arrayContaining([baseBranch, 'feature']))
       expect(branches).not.toContain(target.deliveryBranch)
+      expect(branches).not.toContain('helios/queue/internal')
       target.sourceBranches = []
       await refreshSourceBranches(target)
       expect(target.sourceBranches).toEqual(expect.arrayContaining([baseBranch, 'feature']))

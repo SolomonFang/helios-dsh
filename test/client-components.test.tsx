@@ -620,12 +620,34 @@ describe('run card DOM interactions', () => {
         init: { command: ['npm', 'ci'], status: 'passed', durationMs: 1000 },
         warnings: [],
       },
+      bootstrap: {
+        protocolVersion: 1,
+        status: 'passed',
+        profileDigest: 'a'.repeat(64),
+        plannedAt: run.updatedAt,
+        copyRules: [{ pattern: '.env.local', required: true, mode: 'missing' }],
+        initPlan: {
+          commandDigest: 'b'.repeat(64),
+          envKeys: ['API_TOKEN'],
+          cwd: 'worktree',
+          timeoutMs: 1000,
+          shell: false,
+        },
+        copiedFiles: [{ pattern: '.env.local', path: '.env.local', bytes: 12, sha256: 'c'.repeat(64) }],
+        skipped: [],
+        initResult: { command: ['npm', 'ci'], status: 'passed', durationMs: 1000 },
+        warnings: [],
+        startedAt: run.updatedAt,
+        endedAt: run.updatedAt,
+      },
     }]
     await render(createElement(HeliosRunCardContent, { run, execute: vi.fn(async () => {}), t }))
     await click(button(t('card.code')))
     const text = container.textContent ?? ''
     expect(text).toContain('1 ignored files copied')
     expect(text).toContain('initialization passed')
+    expect(text).toContain(t('card.repository.bootstrap', { digest: 'a'.repeat(12), status: 'pinned' }))
+    expect(text).toContain('API_TOKEN')
   })
 })
 

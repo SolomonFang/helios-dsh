@@ -30,6 +30,9 @@ export interface Config {
   requireWorktreeIsolation: Volatile<boolean>
   projectRegistry: Volatile<string>
   maxConcurrentRuns: Volatile<number>
+  maxConcurrentRunsPerWorkspace: Volatile<number>
+  maxConcurrentIntegrations: Volatile<number>
+  maxConcurrentBootstraps: Volatile<number>
   requirementsPrompt: Volatile<string>
   designPrompt: Volatile<string>
   developmentPrompt: Volatile<string>
@@ -58,6 +61,9 @@ export const Config = z.object({
   requireWorktreeIsolation: z.boolean().default(false).volatile(),
   projectRegistry: z.string().default('').volatile(),
   maxConcurrentRuns: z.number().min(1).default(2).volatile(),
+  maxConcurrentRunsPerWorkspace: z.number().min(0).default(0).volatile(),
+  maxConcurrentIntegrations: z.number().min(1).default(1).volatile(),
+  maxConcurrentBootstraps: z.number().min(1).default(2).volatile(),
   requirementsPrompt: z.string().default('').volatile(),
   designPrompt: z.string().default('').volatile(),
   developmentPrompt: z.string().default('').volatile(),
@@ -99,6 +105,9 @@ export function apply(ctx: Context, config: Config): void {
     isolationRequired: () => config.requireWorktreeIsolation.get(),
     projectRegistry: () => config.projectRegistry.get(),
     maxConcurrentRuns: () => config.maxConcurrentRuns.get(),
+    maxConcurrentRunsPerWorkspace: () => config.maxConcurrentRunsPerWorkspace.get(),
+    maxConcurrentIntegrations: () => config.maxConcurrentIntegrations.get(),
+    maxConcurrentBootstraps: () => config.maxConcurrentBootstraps.get(),
     conflictFixPrompt: () => config.conflictFixPrompt.get(),
   })
   registerCommands(ctx, service)

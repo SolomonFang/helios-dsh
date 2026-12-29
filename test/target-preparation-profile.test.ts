@@ -71,6 +71,7 @@ describe('target preparation profiles', () => {
     })
     const cleanup = vi.fn(async () => {})
     const language = vi.fn(() => 'en' as const)
+    const bootstrapCalls: string[] = []
     const profileFor = vi.fn(() => ({
       copyIgnored: [],
       init: {
@@ -89,6 +90,10 @@ describe('target preparation profiles', () => {
       isolationEnabled: () => true,
       isolationRequired: () => false,
       profileFor,
+      withBootstrapLease: async (sourcePath, operation) => {
+        bootstrapCalls.push(sourcePath)
+        return operation()
+      },
       language,
       save: () => {},
       cleanup,
@@ -96,6 +101,7 @@ describe('target preparation profiles', () => {
 
     expect(ok).toBe(true)
     expect(profileFor).toHaveBeenCalledWith(realpathSync(source))
+    expect(bootstrapCalls).toEqual([realpathSync(source), realpathSync(source)])
     expect(language).toHaveBeenCalled()
     expect(cleanup).not.toHaveBeenCalled()
     expect(run.repositoryTargets[0]?.setup?.init?.status).toBe('passed')

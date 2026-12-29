@@ -14,6 +14,9 @@ export interface HeliosSettingsValue {
   worktreeIsolation: boolean
   requireWorktreeIsolation: boolean
   maxConcurrentRuns: number
+  maxConcurrentRunsPerWorkspace?: number
+  maxConcurrentIntegrations?: number
+  maxConcurrentBootstraps?: number
   language: 'auto' | 'zh' | 'en'
   repositoryRoots: string
   projectRegistry: string
@@ -203,6 +206,9 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
   if (snapshot.status === 'unavailable' || !snapshot.value) return <p role="alert">{t('settings.unavailable')}</p>
   const value = snapshot.value
   const concurrencyOptions = [...new Set([1, 2, 3, 4, 6, 8, value.maxConcurrentRuns ?? 2])].sort((left, right) => left - right)
+  const workspaceConcurrencyOptions = [...new Set([0, 1, 2, 3, 4, 6, 8, value.maxConcurrentRunsPerWorkspace ?? 0])].sort((left, right) => left - right)
+  const integrationConcurrencyOptions = [...new Set([1, 2, 3, 4, 6, 8, value.maxConcurrentIntegrations ?? 1])].sort((left, right) => left - right)
+  const bootstrapConcurrencyOptions = [...new Set([1, 2, 3, 4, 6, 8, value.maxConcurrentBootstraps ?? 2])].sort((left, right) => left - right)
 
   const showNotice = (text: string, error: boolean, targetTab: SettingsTab | 'hero' = tab) => {
     setNotice({ text, error, tab: targetTab })
@@ -472,6 +478,33 @@ export function HeliosSettings({ form, t, pickDirectory, discoverRepositories }:
                 </div>
                 <select aria-label={t('settings.concurrency.selectLabel')} value={value.maxConcurrentRuns ?? 2} disabled={!snapshot.writable || savingFields.has('maxConcurrentRuns')} onChange={event => void saveField('maxConcurrentRuns', Number(event.currentTarget.value))} style={settingSelect}>
                   {concurrencyOptions.map(count => <option key={count} value={count}>{t('settings.concurrency.option', { count })}</option>)}
+                </select>
+              </div>
+              <div style={settingRow}>
+                <div style={settingCopy}>
+                  <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.concurrency.workspaceTitle')}</h4>
+                  <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.concurrency.workspaceDescription')}</div>
+                </div>
+                <select aria-label={t('settings.concurrency.workspaceSelectLabel')} value={value.maxConcurrentRunsPerWorkspace ?? 0} disabled={!snapshot.writable || savingFields.has('maxConcurrentRunsPerWorkspace')} onChange={event => void saveField('maxConcurrentRunsPerWorkspace', Number(event.currentTarget.value))} style={settingSelect}>
+                  {workspaceConcurrencyOptions.map(count => <option key={count} value={count}>{count === 0 ? t('settings.concurrency.workspaceInherit') : t('settings.concurrency.workspaceOption', { count })}</option>)}
+                </select>
+              </div>
+              <div style={settingRow}>
+                <div style={settingCopy}>
+                  <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.concurrency.integrationTitle')}</h4>
+                  <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.concurrency.integrationDescription')}</div>
+                </div>
+                <select aria-label={t('settings.concurrency.integrationSelectLabel')} value={value.maxConcurrentIntegrations ?? 1} disabled={!snapshot.writable || savingFields.has('maxConcurrentIntegrations')} onChange={event => void saveField('maxConcurrentIntegrations', Number(event.currentTarget.value))} style={settingSelect}>
+                  {integrationConcurrencyOptions.map(count => <option key={count} value={count}>{t('settings.concurrency.integrationOption', { count })}</option>)}
+                </select>
+              </div>
+              <div style={settingRow}>
+                <div style={settingCopy}>
+                  <h4 style={{ margin: '0 0 3px', fontSize: 14, fontWeight: 600 }}>{t('settings.concurrency.bootstrapTitle')}</h4>
+                  <div style={{ color: theme.tertiary, fontSize: 11, lineHeight: 1.65 }}>{t('settings.concurrency.bootstrapDescription')}</div>
+                </div>
+                <select aria-label={t('settings.concurrency.bootstrapSelectLabel')} value={value.maxConcurrentBootstraps ?? 2} disabled={!snapshot.writable || savingFields.has('maxConcurrentBootstraps')} onChange={event => void saveField('maxConcurrentBootstraps', Number(event.currentTarget.value))} style={settingSelect}>
+                  {bootstrapConcurrencyOptions.map(count => <option key={count} value={count}>{t('settings.concurrency.bootstrapOption', { count })}</option>)}
                 </select>
               </div>
             </div>

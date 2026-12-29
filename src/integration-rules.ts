@@ -18,7 +18,7 @@ export type IntegrationBlockReason =
 
 export type Availability = { enabled: true; reason?: never } | { enabled: false; reason: IntegrationBlockReason }
 export type DeliveryAction = 'rebase' | 'merge' | 'discard' | 'revalidate' | 'fix' | 'abort'
-export type IntegrationNoticeKind = 'none' | 'inProgress' | 'rebaseConflict' | 'rebaseFailed' | 'mergeFailed' | 'fixFailed' | 'succeeded' | 'aborted'
+export type IntegrationNoticeKind = 'none' | 'inProgress' | 'queued' | 'integrated' | 'rebaseConflict' | 'rebaseFailed' | 'mergeFailed' | 'fixFailed' | 'succeeded' | 'aborted'
 
 export interface DeliveryDecision {
   /** Both apply and merge execute the same journalled operation. */
@@ -39,6 +39,20 @@ export function integrationBusy(status: IntegrationStatus | undefined): boolean 
   return status === 'rebasing' || status === 'merging' || status === 'fixing'
 }
 
+/**
+ * A queued-protocol run can target a moving branch only when every change is
+ * represented by an isolated checkpoint commit with a known target branch.
+ * Non-isolated and older targets keep the legacy in-place behaviour.
+ */
+export function usesQueuedDelivery(run: RunSnapshot): boolean {
+  return run.deliveryProtocol === 'queue-v1'
+    && run.repositoryTargets.length > 0
+    && run.repositoryTargets.every(target =>
+      target.isolated
+      && target.checkpointed === true
+      && Boolean(target.sourceBranch?.startsWith('refs/heads/')))
+}
+
 export function deliveryRevalidationRequired(target: RepositoryTarget): boolean {
   const rebase = target.deliveryRebase
   return !!rebase && (rebase.contentChanged || rebase.requiresChecks) && !rebase.revalidatedAt
@@ -52,6 +66,8 @@ function integrationNotice(run: RunSnapshot, recoveryRequired: boolean): Integra
   const integration = run.integration
   if (!integration || run.deliveryState === 'applied' || run.deliveryState === 'discarded') return 'none'
   if (integrationBusy(integration.status)) return 'inProgress'
+  if (integration.status === 'idle' && integration.stage === 'queued') return 'queued'
+  if (integration.status === 'succeeded' && integration.stage === 'integrated') return 'integrated'
   if (recoveryRequired || integration.status === 'failed') return integration.action === 'rebase' ? 'rebaseFailed' : 'mergeFailed'
   if (integration.status === 'conflict') return integration.fixAttempts.at(-1)?.status === 'failed' ? 'fixFailed' : 'rebaseConflict'
   if (integration.status === 'succeeded' || integration.status === 'aborted') return integration.status
@@ -98,7 +114,7 @@ export function deliveryDecision(run: RunSnapshot): DeliveryDecision {
     actions,
     recoveryActions: candidates.filter(action => actions[action].enabled),
     notice,
-    attention: runBlock || !pending || busy ? undefined
+    attention: runBlock || !pending || busy || notice === 'queued' || notice === 'integrated' ? undefined
       : failed || conflict ? 'recover' : actions.revalidate.enabled ? 'verify' : actions.merge.enabled ? 'apply' : 'recover',
     // Card projections may omit evidence. Preserve the host assessment, never downgrade it.
     risk: run.risk,

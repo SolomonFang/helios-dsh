@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { constants, createReadStream, createWriteStream } from 'node:fs'
 import { chmod, lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -277,6 +278,76 @@ function clip(value: string, limit = 12000): string {
   return `${value.slice(0, Math.max(0, limit - suffix.length))}${suffix}`
 }
 
+function digestText(value: string): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+async function digestFile(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+async function hashCopiedFiles(target: RepositoryTarget, result: RepositorySetupResult): Promise<Record<string, string>> {
+  const hashes: Record<string, string> = {}
+  for (const item of result.copied) {
+    hashes[item.path] = await digestFile(join(target.path, item.path))
+  }
+  return hashes
+}
+
+async function bootstrapSnapshot(
+  profile: RepositoryProfile,
+  result: RepositorySetupResult,
+  copiedHashes: Readonly<Record<string, string>>,
+  startedAt: string,
+  endedAt: string,
+  status: 'passed' | 'failed',
+): Promise<NonNullable<RepositoryTarget['bootstrap']>> {
+  return {
+    protocolVersion: 1,
+    status,
+    // Hash only non-secret configuration and env key names. Hashing secret
+    // values would leave an offline guessing oracle in the run snapshot.
+    profileDigest: digestText(JSON.stringify({
+      copyIgnored: profile.copyIgnored,
+      init: profile.init ? {
+        command: profile.init.command,
+        cwd: profile.init.cwd,
+        timeoutMs: profile.init.timeoutMs,
+        shell: profile.init.shell,
+        envKeys: Object.keys(profile.init.env ?? {}).sort(),
+      } : null,
+    })),
+    plannedAt: startedAt,
+    copyRules: profile.copyIgnored.map(rule => ({
+      pattern: rule.pattern,
+      required: rule.required,
+      mode: rule.mode,
+    })),
+    ...(profile.init ? {
+      initPlan: {
+        ...(profile.init.command.length <= 50 ? { command: [...profile.init.command] } : {}),
+        commandDigest: digestText(JSON.stringify(profile.init.command)),
+        envKeys: Object.keys(profile.init.env ?? {}).sort(),
+        cwd: 'worktree' as const,
+        timeoutMs: profile.init.timeoutMs,
+        shell: profile.init.shell,
+      },
+    } : {}),
+    copiedFiles: result.copied.map(item => {
+      const sha256 = copiedHashes[item.path]
+      if (!sha256) throw new Error(`Missing copied-file hash for bootstrap audit: ${item.path}`)
+      return { ...item, sha256 }
+    }),
+    skipped: result.skipped,
+    ...(result.init ? { initResult: result.init } : {}),
+    warnings: result.warnings,
+    startedAt,
+    endedAt,
+  }
+}
+
 function commandFor(spec: RepositoryCommand): { file: string; args: string[] } {
   const [file, ...args] = spec.command
   if (!file) throw new Error('初始化命令不能为空。')
@@ -378,18 +449,36 @@ export async function prepareRepositoryTarget(
     return result
   }
 
+  const startedAt = new Date().toISOString()
+  let copiedHashes: Record<string, string> | undefined
   let files: Promise<string[]> | undefined
   const allFiles = (): Promise<string[]> => {
     files ??= listFiles(target.sourcePath)
     return files
   }
-  for (const rule of profile.copyIgnored) {
-    await copyRule(target, rule, target.sourcePath, allFiles, result, language)
+  try {
+    for (const rule of profile.copyIgnored) {
+      await copyRule(target, rule, target.sourcePath, allFiles, result, language)
+    }
+    // Sample the copied payload before initialization can rewrite or delete it.
+    copiedHashes = await hashCopiedFiles(target, result)
+    if (profile.init) await runInitialization(target, profile.init, result, language)
+    // The run snapshot schema bounds these arrays; a large copy rule can
+    // otherwise make saving the run fail after the worktree was prepared.
+    result.skipped = result.skipped.slice(0, 500)
+    result.warnings = result.warnings.slice(0, 50)
+    target.bootstrap = await bootstrapSnapshot(profile, result, copiedHashes, startedAt, new Date().toISOString(), 'passed')
+    return result
+  } catch (error) {
+    // Keep the partial audit trail on the in-memory target for diagnostics.
+    // The caller still blocks the run; no source tree or tracked file changes
+    // are left behind by this function.
+    try {
+      const hashes = copiedHashes ?? await hashCopiedFiles(target, result)
+      target.bootstrap = await bootstrapSnapshot(profile, result, hashes, startedAt, new Date().toISOString(), 'failed')
+    } catch {
+      // Preserve the original setup failure if even the partial audit cannot be read.
+    }
+    throw error
   }
-  if (profile.init) await runInitialization(target, profile.init, result, language)
-  // The run snapshot schema bounds these arrays; a large copy rule can
-  // otherwise make saving the run fail after the worktree was prepared.
-  result.skipped = result.skipped.slice(0, 500)
-  result.warnings = result.warnings.slice(0, 50)
-  return result
 }

@@ -11,18 +11,32 @@ import {
   abortRun,
   completeConflictFix,
   mergeRun,
+  queuedDeliveryNeedsRebase,
   rebaseRun,
   revalidateRun,
   refreshBranchLists,
   refreshChanges,
+  holdQueuedDelivery,
   resolveConflictWithAgent,
   startConflictFix,
   type FixResolution,
   type FixRunner,
   type IntegrationDependencies,
 } from '../integration.js'
-import { removeRepositoryTargets } from '../isolation.js'
-import { requireDeliveryAction } from '../integration-rules.js'
+import {
+  queuedDeliveryRef,
+  queuedPublishReadiness,
+  removeQueuedCandidate,
+  removeRepositoryTargets,
+} from '../isolation.js'
+import {
+  deliveryDecision,
+  integrationBlockMessage,
+  isolatedTargets,
+  requireDeliveryAction,
+  usesQueuedDelivery,
+} from '../integration-rules.js'
+import { integrationQueueTarget, singletonQueueTarget, type IntegrationJob, type IntegrationJobState } from '../integration-jobs.js'
 import { assertDeliveryToken } from '../delivery-confirmation.js'
 export interface DeliveryOperationsHost {
   ctx: Context
@@ -83,6 +97,97 @@ export class DeliveryOperations {
 
   private language(): HeliosLanguage {
     return this.host.language()
+  }
+
+  private queuedJobOutcome(run: RunSnapshot): { state: Exclude<IntegrationJobState, 'processing'>; error?: string } {
+    if (run.deliveryState === 'applied') return { state: 'applied' }
+    if (run.deliveryState === 'discarded') return { state: 'cancelled' }
+    const action = deliveryDecision(run).actions.merge
+    const state = run.integration?.status === 'conflict' ? 'conflict'
+      : run.integration?.status === 'failed' ? 'blocked'
+      : !action.enabled && (action.reason === 'reapprovalRequired' || action.reason === 'verificationRequired') ? 'needs_revalidation'
+        : !action.enabled ? 'blocked' : 'queued'
+    const error = state === 'queued' ? undefined
+      : run.integration?.message ?? (!action.enabled ? integrationBlockMessage(action.reason, 'merge') : undefined)
+    return { state, ...(error ? { error } : {}) }
+  }
+
+  private async settleIntegrationJob(
+    job: IntegrationJob,
+    run: RunSnapshot,
+    result?: 'published' | 'integrated' | 'waiting',
+  ): Promise<void> {
+    if (!job.leaseToken) return
+    const targets = isolatedTargets(run)
+    if (result === 'integrated' && targets.length === 1
+      && targets[0]!.deliveryHead && targets[0]!.deliveryBase) {
+      const target = targets[0]!
+      this.store.releaseIntegrationJob(job.id, job.leaseToken, 'integrated', undefined, {
+        queueRef: queuedDeliveryRef(target),
+        head: target.deliveryHead!,
+        base: target.deliveryBase!,
+      })
+      return
+    }
+    const outcome = this.queuedJobOutcome(run)
+    this.store.releaseIntegrationJob(job.id, job.leaseToken, outcome.state, outcome.error)
+    if (job.queueRef && job.candidateHead && targets[0]) {
+      await removeQueuedCandidate(targets[0], job.candidateHead)
+    }
+  }
+
+  /**
+   * Replay onto the selected target branch's current tip in the run's own
+   * worktree, then apply through the short publisher transaction. Caller owns
+   * the queue lease and delivery token/authorization.
+   */
+  private async processQueuedDelivery(
+    agent: Agent,
+    run: RunSnapshot,
+    holdWhenUnsafe: boolean,
+  ): Promise<'published' | 'integrated' | 'waiting'> {
+    if (await queuedDeliveryNeedsRebase(run)) {
+      await rebaseRun(run, this.integrationDeps(agent, run))
+      if (!deliveryDecision(run).actions.merge.enabled) return 'waiting'
+    }
+    requireDeliveryAction(run, 'merge')
+    if (holdWhenUnsafe) {
+      const target = isolatedTargets(run)[0]
+      if (target && !(await queuedPublishReadiness(target)).ready) {
+        await holdQueuedDelivery(run, this.integrationDeps(agent, run))
+        return 'integrated'
+      }
+    }
+    await this.withLocks(run, () => mergeRun(run, this.integrationDeps(agent, run)))
+    return run.deliveryState === 'applied' ? 'published' : 'waiting'
+  }
+
+  /**
+   * Worker entry point for a persisted merge request. The original human merge
+   * authorization is retained in the job; this method never creates a request.
+   */
+  async resumeIntegrationJob(agent: Agent, jobId: string): Promise<boolean> {
+    return this.serialized(agent, async () => {
+      const job = this.store.claimIntegrationJob(jobId)
+      if (!job?.leaseToken) return false
+      try {
+        const run = await this.read(agent, job.runId)
+        if (run.deliveryState === 'discarded' || !usesQueuedDelivery(run)
+          || !deliveryDecision(run).actions.merge.enabled) {
+          await this.settleIntegrationJob(job, run)
+          return false
+        }
+        const result = await this.processQueuedDelivery(agent, run, true)
+        await this.settleIntegrationJob(job, run, result)
+        return run.deliveryState === 'applied'
+      } catch (error) {
+        if (job.queueRef && job.candidateHead) {
+          await removeQueuedCandidate({ sourcePath: job.sourcePath, sourceBranch: job.targetRef }, job.candidateHead)
+        }
+        this.store.releaseIntegrationJob(job.id, job.leaseToken, 'blocked', errorMessage(error))
+        throw error
+      }
+    })
   }
 
   private config(agent: Agent, workspace: string): ResolvedConfig {
@@ -177,7 +282,13 @@ export class DeliveryOperations {
       const run = await this.read(agent, runId)
       requireDeliveryAction(run, 'rebase')
       assertDeliveryToken(run, expectedToken)
-      await this.withLocks(run, () => rebaseRun(run, this.integrationDeps(agent, run), branches?.length ? { branches } : {}))
+      if (usesQueuedDelivery(run) && !branches?.length) {
+        // The delivery is replayed only into the run's isolated worktree. The
+        // target branch is read, never written, so no repository lock is held.
+        await rebaseRun(run, this.integrationDeps(agent, run))
+      } else {
+        await this.withLocks(run, () => rebaseRun(run, this.integrationDeps(agent, run), branches?.length ? { branches } : {}))
+      }
       return run
     })
   }
@@ -206,8 +317,41 @@ export class DeliveryOperations {
       const run = await this.read(agent, runId)
       requireDeliveryAction(run, 'merge')
       assertDeliveryToken(run, expectedToken)
-      await this.withLocks(run, () => mergeRun(run, this.integrationDeps(agent, run)))
-      return run
+      const target = usesQueuedDelivery(run) ? singletonQueueTarget(run.repositoryTargets) : undefined
+      const queueTarget = target ? integrationQueueTarget(target) : undefined
+      const pendingJob = target && queueTarget ? this.store.ensureIntegrationJob(run, queueTarget) : undefined
+      const job = pendingJob ? this.store.claimIntegrationJob(pendingJob.id) : undefined
+      if (pendingJob && !job) {
+        if (pendingJob.leaseOwner || pendingJob.state === 'processing') {
+          throw new Error(`This integration job is already being processed by another Helios host; retry after it finishes: ${pendingJob.targetRef}`)
+        }
+        if (pendingJob.queueRef && pendingJob.candidateHead && target) {
+          await removeQueuedCandidate(target, pendingJob.candidateHead)
+        }
+        run.integration = {
+          action: 'merge',
+          status: 'idle',
+          stage: 'queued',
+          attempt: run.integration?.attempt ?? 0,
+          conflicts: [],
+          fixAttempts: [],
+        }
+        this.store.save(agent, run)
+        return run
+      }
+      try {
+        let result: 'published' | 'integrated' | 'waiting' | undefined
+        if (usesQueuedDelivery(run)) {
+          result = await this.processQueuedDelivery(agent, run, Boolean(job))
+        } else {
+          await this.withLocks(run, () => mergeRun(run, this.integrationDeps(agent, run)))
+        }
+        if (job) await this.settleIntegrationJob(job, run, result)
+        return run
+      } catch (error) {
+        if (job?.leaseToken) this.store.releaseIntegrationJob(job.id, job.leaseToken, 'blocked', errorMessage(error))
+        throw error
+      }
     })
   }
 
@@ -240,7 +384,8 @@ export class DeliveryOperations {
       requireDeliveryAction(run, 'fix')
       assertDeliveryToken(run, expectedToken)
       const timeout = this.conflictFixTimeout(agent, run)
-      const lock = await this.acquire(run)
+      const queued = usesQueuedDelivery(run)
+      const lock = queued ? undefined : await this.acquire(run)
       const controller = new AbortController()
       this.fixes.set(run.id, controller)
       const timer = setTimeout(() => controller.abort(), timeout)
@@ -250,7 +395,7 @@ export class DeliveryOperations {
       } catch (error) {
         clearTimeout(timer)
         this.fixes.delete(run.id)
-        this.store.releaseRepositoryLocks(lock)
+        if (lock) this.store.releaseRepositoryLocks(lock)
         throw error
       }
       this.track(this.finishConflictFix(agent, run, controller, timer, timeout, lock))
@@ -258,7 +403,7 @@ export class DeliveryOperations {
     })
   }
 
-  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout, timeout: number, lock: { token: string; keys: readonly string[] }): Promise<void> {
+  private async finishConflictFix(agent: Agent, run: RunSnapshot, controller: AbortController, timer: NodeJS.Timeout, timeout: number, lock: { token: string; keys: readonly string[] } | undefined): Promise<void> {
     let resolution: FixResolution
     let onAbort: (() => void) | undefined
     try {
@@ -300,7 +445,7 @@ export class DeliveryOperations {
       this.ctx.logger.warn('Helios conflict fix could not finish: %o', error)
     } finally {
       this.fixes.delete(run.id)
-      this.store.releaseRepositoryLocks(lock)
+      if (lock) this.store.releaseRepositoryLocks(lock)
     }
   }
 
@@ -324,6 +469,14 @@ export class DeliveryOperations {
           }
         }
         await removeRepositoryTargets(run.repositoryTargets)
+        const job = this.store.latestIntegrationJob(run.id)
+        if (job && job.state !== 'applied' && job.state !== 'cancelled' && !job.leaseOwner) {
+          this.store.updateIntegrationJob(job.id, 'cancelled')
+          const target = isolatedTargets(run)[0]
+          if (target && job.queueRef && job.candidateHead) {
+            await removeQueuedCandidate(target, job.candidateHead)
+          }
+        }
         run.deliveryState = 'discarded'
         delete run.changes
         delete run.integration

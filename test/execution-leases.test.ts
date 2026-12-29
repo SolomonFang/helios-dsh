@@ -30,6 +30,71 @@ afterEach(() => {
 })
 
 describe('execution leases', () => {
+  it('enforces a workspace cap independently while keeping the global cap', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const path = databasePath()
+    const store = new RunStore(path, 'web')
+    const preflight = (workspace: string) => ({
+      workspace, stages: [], repositoryCount: 1, repositoryScanComplete: true,
+      hasGitBaseline: true, warnings: [], checkedAt: '2026-12-01T00:00:00.000Z',
+    })
+    const first = makeRun({ id: '00000000-0000-4000-8000-000000000031', status: 'paused', preflight: preflight('/workspace-a') })
+    const second = makeRun({ id: '00000000-0000-4000-8000-000000000032', status: 'paused', preflight: preflight('/workspace-a') })
+    const third = makeRun({ id: '00000000-0000-4000-8000-000000000033', status: 'paused', preflight: preflight('/workspace-b') })
+    const agent = agentFor(first.sessionId)
+    try {
+      store.save(agent, first)
+      store.save(agent, second)
+      store.save(agent, third)
+      first.status = 'running'
+      store.save(agent, first)
+      expect(store.tryAcquireExecutionLease(first, 3, 1, '/workspace-a')).toBeTruthy()
+      expect(store.tryAcquireExecutionLease(second, 3, 1, '/workspace-a')).toBeUndefined()
+      third.status = 'running'
+      store.save(agent, third)
+      expect(store.tryAcquireExecutionLease(third, 3, 1, '/workspace-b')).toBeTruthy()
+      store.releaseExecutionLease(first)
+      first.status = 'paused'
+      store.save(agent, first)
+      second.status = 'running'
+      store.save(agent, second)
+      expect(store.tryAcquireExecutionLease(second, 3, 1, '/workspace-a')).toBeTruthy()
+      store.releaseExecutionLease(second)
+      store.releaseExecutionLease(third)
+    } finally {
+      store.releaseExecutionLease(first)
+      store.releaseExecutionLease(second)
+      store.releaseExecutionLease(third)
+      store.close()
+    }
+  })
+
+  it('limits bootstrap preparation leases per workspace without blocking other workspaces', () => {
+    const path = databasePath()
+    const first = new RunStore(path, 'web')
+    const second = new RunStore(path, 'web')
+    const firstRun = makeRun({ id: '00000000-0000-4000-8000-000000000041', status: 'paused' })
+    const secondRun = makeRun({ id: '00000000-0000-4000-8000-000000000042', status: 'paused' })
+    const agent = agentFor(firstRun.sessionId)
+    try {
+      first.save(agent, firstRun)
+      second.save(agent, secondRun)
+      const token = first.tryAcquireBootstrapLease(firstRun.id, '/workspace-a', '/workspace-a', 1)
+      expect(token).toBeTruthy()
+      expect(second.tryAcquireBootstrapLease(secondRun.id, '/workspace-a', '/workspace-a', 1)).toBeUndefined()
+      const otherWorkspace = second.tryAcquireBootstrapLease(secondRun.id, '/workspace-b', '/workspace-b', 1)
+      expect(otherWorkspace).toBeTruthy()
+      first.releaseBootstrapLease(firstRun.id, '/workspace-a', token!)
+      const sameWorkspace = second.tryAcquireBootstrapLease(secondRun.id, '/workspace-a', '/workspace-a', 1)
+      expect(sameWorkspace).toBeTruthy()
+      second.releaseBootstrapLease(secondRun.id, '/workspace-b', otherWorkspace!)
+      second.releaseBootstrapLease(secondRun.id, '/workspace-a', sameWorkspace!)
+    } finally {
+      first.close()
+      second.close()
+    }
+  })
+
   it('fences stale writers and only admits a replacement after release', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const path = databasePath()

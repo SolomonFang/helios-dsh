@@ -22,9 +22,11 @@ import { isDeliveryCheckStage, isDesignStage, isDevelopmentStage, isRequirements
 import { withClarificationRecord } from './clarify.js'
 import { discoverRecentRepositories, findRepositoryRecord } from './projects.js'
 import { parseProjectRegistry, ProjectRegistry, RecentRepository } from './project-schema.js'
-import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeRepositoryTargets } from './isolation.js'
+import { checkpointDelivery, localBranchHead, normalizeBaseBranch, removeQueuedCandidate, removeRepositoryTargets } from './isolation.js'
 import { confirmBaseline, prepareRunTargets, primaryRepositoryTarget } from './target-preparation.js'
 import { reconcileInterruptedIntegration, refreshChanges, IntegrationDependencies } from './integration.js'
+import { planIntegrationJobs, type IntegrationSchedule } from './integration-queue-scheduler.js'
+import { INTEGRATION_SESSION_UNAVAILABLE_ERROR } from './integration-jobs.js'
 import { historicalFileDiff, FileDiffQuery } from './historical-diff.js'
 import { RunConflictError, RunStore, RunQuery } from './run-store.js'
 import { approvalGateApplies, isTestingStageId } from './verification.js'
@@ -76,6 +78,9 @@ export interface HeliosRuntimeOptions {
   isolationRequired?: () => boolean
   projectRegistry?: () => string
   maxConcurrentRuns?: () => number
+  maxConcurrentRunsPerWorkspace?: () => number
+  maxConcurrentIntegrations?: () => number
+  maxConcurrentBootstraps?: () => number
   conflictFixPrompt?: () => string
   /** Replaces the default delivery gate pipeline. Use defaultDeliveryGates() to compose. */
   gates?: readonly PolicyGate[]
@@ -161,6 +166,9 @@ export class HeliosService extends TypertRemoteService {
   private readonly intakeHooks: readonly IntakeHook[]
   private readonly beforeStageHooks: readonly BeforeStageHook[]
   private readonly recoverExternalContext: boolean
+  private integrationTimer: NodeJS.Timeout | undefined
+  private readonly integrationInFlight = new Map<string, string>()
+  private readonly integrationPumps = new Set<Promise<void>>()
   private stopping = false
   private closing: Promise<void> | undefined
 
@@ -196,6 +204,8 @@ export class HeliosService extends TypertRemoteService {
       config: (agent, workspace) => this.config(agent, workspace),
       workspaceFor: (agent, run) => this.workspaceFor(agent, run),
     })
+    this.integrationTimer = setInterval(() => this.pumpIntegrationJobs(), 1000)
+    this.integrationTimer.unref?.()
     ctx.effect(() => () => this.close())
   }
 
@@ -203,8 +213,11 @@ export class HeliosService extends TypertRemoteService {
   close(): Promise<void> {
     this.closing ??= (async () => {
       this.stopping = true
+      if (this.integrationTimer) clearInterval(this.integrationTimer)
+      this.integrationTimer = undefined
       for (const entry of this.active.values()) entry.controller.abort()
       await Promise.allSettled([...this.active.values()].map(entry => entry.done))
+      await Promise.allSettled([...this.integrationPumps])
       await this.delivery.close()
       await Promise.allSettled([...this.preflights.values()].map(entry => entry.done))
       this.preflights.clear()
@@ -212,6 +225,66 @@ export class HeliosService extends TypertRemoteService {
       this.store.close()
     })()
     return this.closing
+  }
+
+  private agentForQueuedIntegration(sessionId: string): Agent | undefined {
+    try {
+      return this.ctx.agents.get(sessionId as never) as Agent | undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Up to the configured number of different target queues may progress at
+   * once. The run lock and SQLite queue lease remain the authority; a closed or
+   * absent session simply leaves its job queued for a later session load.
+   */
+  private pumpIntegrationJobs(): void {
+    if (this.stopping) return
+    const limit = Math.max(1, Math.floor(this.options.maxConcurrentIntegrations?.() ?? 1))
+    if (this.integrationPumps.size >= limit) return
+    let schedule: IntegrationSchedule = { selected: [], deferred: [] }
+    try {
+      const jobs = this.store.listIntegrationJobs()
+      for (const job of jobs) {
+        if (job.state === 'blocked' && job.error === INTEGRATION_SESSION_UNAVAILABLE_ERROR
+          && this.agentForQueuedIntegration(job.sessionId)) {
+          this.store.requeueSessionDeferredJob(job.id)
+        }
+      }
+      schedule = planIntegrationJobs(
+        this.store.listIntegrationJobs(),
+        sessionId => Boolean(this.agentForQueuedIntegration(sessionId)),
+        new Set(this.integrationInFlight.values()),
+        limit - this.integrationPumps.size,
+      )
+      for (const deferred of schedule.deferred) {
+        this.store.deferSessionUnavailableJob(deferred.id)
+        if (deferred.queueRef && deferred.candidateHead) {
+          void removeQueuedCandidate(
+            { sourcePath: deferred.sourcePath, sourceBranch: deferred.targetRef },
+            deferred.candidateHead,
+          ).catch(error => this.ctx.logger.warn('Helios could not clear a deferred queue ref: %o', error))
+        }
+      }
+    } catch {
+      return
+    }
+    for (const candidate of schedule.selected) {
+      if (this.integrationPumps.size >= limit) break
+      const agent = this.agentForQueuedIntegration(candidate.sessionId)
+      if (!agent) continue
+      this.integrationInFlight.set(candidate.id, candidate.queueKey)
+      const task = this.delivery.resumeIntegrationJob(agent, candidate.id)
+        .then(() => undefined)
+        .catch(error => this.ctx.logger.warn('Helios queued integration failed for %s: %o', candidate.id, error))
+        .finally(() => {
+          this.integrationInFlight.delete(candidate.id)
+          this.integrationPumps.delete(task)
+        })
+      this.integrationPumps.add(task)
+    }
   }
 
   language(): HeliosLanguage {
@@ -397,6 +470,7 @@ export class HeliosService extends TypertRemoteService {
         status: 'running',
         currentStage: prepared.workflow.entry,
         repositoryTargets: [],
+        deliveryProtocol: 'queue-v1',
         isolationEnabled,
         isolationRequired: isolationEnabled && (this.options.isolationRequired?.() ?? false),
         preflight: {
@@ -646,6 +720,44 @@ export class HeliosService extends TypertRemoteService {
         const record = findRepositoryRecord(this.projectRegistry().registry, sourcePath)
         return record?.profile
       },
+      withBootstrapLease: async (sourcePath, operation) => {
+        const bootstrapLimit = Math.max(1, Math.floor(this.options.maxConcurrentBootstraps?.() ?? 2))
+        const runLimit = Math.max(1, Math.floor(this.options.maxConcurrentRuns?.() ?? 2))
+        const workspaceLimit = Math.max(0, Math.floor(this.options.maxConcurrentRunsPerWorkspace?.() ?? 0))
+        const workspace = this.workspaceFor(agent, run)
+        let token: string | undefined
+        let executionHeld = true
+        while (this.canPrepareTargets(entry, run)) {
+          token = this.store.tryAcquireBootstrapLease(run.id, sourcePath, workspace, bootstrapLimit)
+          if (!token) {
+            if (executionHeld) {
+              // Waiting for initialization capacity must not occupy a global or
+              // workspace execution slot. The active drive reacquires it before
+              // opening the Worktree or running the bootstrap command.
+              this.store.releaseExecutionLease(run)
+              executionHeld = false
+            }
+            await new Promise(resolve => setTimeout(resolve, 200))
+            continue
+          }
+          if (!executionHeld) {
+            if (!this.store.tryAcquireExecutionLease(run, runLimit, workspaceLimit, workspace)) {
+              this.store.releaseBootstrapLease(run.id, sourcePath, token)
+              token = undefined
+              await new Promise(resolve => setTimeout(resolve, 200))
+              continue
+            }
+            executionHeld = true
+          }
+          break
+        }
+        if (!token) throw new Error('Run was cancelled while waiting for a Worktree bootstrap slot.')
+        try {
+          return await operation()
+        } finally {
+          this.store.releaseBootstrapLease(run.id, sourcePath, token)
+        }
+      },
       language: () => this.language(),
       save: () => this.store.save(agent, run),
       cleanup: async targets => removeRepositoryTargets(targets).catch(error =>
@@ -887,6 +999,15 @@ export class HeliosService extends TypertRemoteService {
       if (nextStage) nextStage.status = 'pending'
     }
     this.store.save(agent, run)
+    if (target === '@complete' && run.deliveryState === 'pending') {
+      try {
+        // A revalidation that completed with fresh evidence turns the original
+        // human merge request back into a runnable queue job.
+        this.store.requeueRevalidationJobs(run.id)
+      } catch (error) {
+        this.ctx.logger.warn('Helios could not requeue revalidated delivery %s: %o', run.id, error)
+      }
+    }
   }
 
   private drive(agent: Agent, run: RunSnapshot): void {
@@ -906,7 +1027,8 @@ export class HeliosService extends TypertRemoteService {
       return
     }
     const limit = Math.max(1, Math.floor(this.options.maxConcurrentRuns?.() ?? 2))
-    if (!this.store.tryAcquireExecutionLease(run, limit)) {
+    const workspaceLimit = Math.max(0, Math.floor(this.options.maxConcurrentRunsPerWorkspace?.() ?? 0))
+    if (!this.store.tryAcquireExecutionLease(run, limit, workspaceLimit, this.workspaceFor(agent, run))) {
       run.status = 'queued'
       this.store.save(agent, run)
       return
